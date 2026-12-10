@@ -2,15 +2,39 @@
 
 Read this before quoting any number from this repository.
 
-Installer and delta-update measurements through v1.0.2 describe Velopack. The Inno Setup
-updater downloads the full installer for the installed flavour. The size and duration of a
-published in-app update under Inno Setup still need a release-to-release measurement.
+Installer and delta-update measurements through v1.0.2 describe Velopack. The v1.0.3 Inno Setup
+updater downloads the full installer for the installed flavour. The update checks below began from
+unpublished local and QA builds on one Windows PC and one hosted Windows runner. Neither began
+from a previous public stable Inno Setup release, and neither measures the manual migration from
+Velopack. No download duration is reported because the captured times do not bound transfer time.
 
 On 2026-12-10, the local Windows x64 build `1.0.3-local.1` produced a 657,461,086-byte standard
 installer and a 1,754,240,586-byte CUDA installer. The smoke check installed the standard flavour,
 switched to CUDA at the same version, then switched back. All 86 standard and 94 CUDA payload
 files matched their staged SHA-256 hashes. Silent uninstall removed the program and preserved the
 user-data sentinel. The local report is `packaging/installer-smoke.json`.
+
+### v1.0.3 hosted install smoke and in-app update checks
+
+The hosted v1.0.3 release check [verified](https://github.com/jkkma/uindosill/actions/runs/48663714786)
+86 `win` payload files, 94 `win-cuda` files, then 86 `win` files after switching back. It preserved
+the scratch user data on uninstall.
+
+On one local Windows PC, the standard update started from `1.0.3-local.1`. **Check now** offered the
+public v1.0.3 release. **Download and restart** installed the standard asset whose digest matches
+the [release verification report](https://github.com/jkkma/uindosill/releases/download/v1.0.3/release-verification.json).
+The new process replaced PID 19684 with 5336, ran v1.0.3 on channel `win`, preserved the user
+sentinel, and the final **Check now** reported that the app was up to date.
+
+On an independent GitHub-hosted Windows runner, the CUDA update started from `1.0.3-qa.1`, built
+from the v1.0.3 source. **Check now** and **Download and restart** fetched the public CUDA asset and
+its SHA-256 matched the release verification report. The restarted process ran v1.0.3 at the tagged
+commit, retained channel `win-cuda` and the user sentinel, and the final **Check now** reported that
+the app was up to date. The [hosted update run](https://github.com/jkkma/uindosill/actions/runs/48672470220)
+is independent of the local test.
+
+A local CUDA download attempt stalled at 80,740,352 bytes. Retries were slow and were stopped, so a
+completed local CUDA update and its duration remain unproven.
 
 ## What has now actually been run
 

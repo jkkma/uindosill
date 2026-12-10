@@ -142,10 +142,10 @@ own rather than a guess made from a press of Start.
 
 ## Phase 5 — ship — **SHIPPED 2026-10-19, UNSIGNED**
 
-**Installer change, 2026-12-10.** The next release uses Inno Setup. The standard and CUDA installers
-keep their public download names. Installed copies check GitHub Releases for a newer version and
-download the matching full installer on request. Users moving from the Velopack releases must
-uninstall the old copy, keeping their downloaded models, before running the new installer.
+**Installer change, shipped 2026-12-10 in v1.0.3.** This stable release uses Inno Setup. Standard
+and CUDA keep their public download names. Installed copies check GitHub Releases for a newer
+version and download the matching full installer on request. To move from Velopack, uninstall the
+old copy while keeping downloaded models, then run the Inno Setup installer.
 
 The following history describes the Velopack releases.
 
@@ -8206,3 +8206,11 @@ which happened between 2026-10-24 and 2026-11-03. Compared on 2026-11-05, each p
 commit has the same tree as its tag here, so each release was built from exactly the tagged files.
 Commit IDs quoted elsewhere in these documents from before the rewrite no longer resolve. Match them
 by commit subject.
+
+### Shipped 2026-12-10 — v1.0.3
+
+**v1.0.3 is the first stable Inno Setup release.** It was published from commit
+`acb8fe0925b00b2e2ebbfa5c18819056d297fab4`. Windows release run 48663714786 and Linux CI run
+48663714791 succeeded. The published standard and CUDA installers are 657,366,944 and
+1,754,074,934 bytes. Their hashes and the exact source commit are in the
+[release verification report](https://github.com/jkkma/uindosill/releases/download/v1.0.3/release-verification.json).
