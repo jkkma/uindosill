@@ -1133,7 +1133,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     // where the machine could use it, instead of leaving it as a Settings row somebody has to
     // find. Decided 2026-08-30; docs/PHASES.md holds the decision and the alternatives priced.
     //
-    // The flavour is read off the disk rather than off Velopack's channel name, on
+    // The available backend is read off the disk independently of the installer channel, on
     // ParakeetNativeLibrary.BackendsPresentOnDisk's own reasoning: the cuda directory is exactly
     // what that channel adds, and what the build can reach is the question being asked.
 

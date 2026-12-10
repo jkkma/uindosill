@@ -31,6 +31,13 @@ ships without a signing identity.
 Only 64-bit Windows gets an installer. There is no ARM64 build, because upstream publishes no ARM64
 speech-recognition binary and an installer that cannot transcribe is worse than none.
 
+## Upgrading from a Velopack installation
+
+Uindosill now uses Inno Setup for both Windows installers.
+Download the installer for your existing flavour. Close Uindosill and uninstall the old copy in
+Windows Settings. Choose **No** if asked to delete downloaded models. Then run the new installer.
+Subsequent updates download and verify the full installer for your flavour from GitHub Releases.
+
 ## Using it from the command line
 
 **`uindosill-cli-win-x64.zip`** is the command-line tool. It is deliberately not inside either
@@ -83,9 +90,6 @@ updating and reinstalling never touch it. Uninstalling asks you first, naming th
 folder, and keeps the files unless you explicitly answer Yes.
 
 ## Files you should ignore
-
-`UindosillDesktop-*.nupkg` and `releases.*.json` are the update feed. The application fetches them
-for you when it updates itself. There is nothing useful to do with them by hand.
 
 `release-verification.json` records the release files' byte counts, digests and source commit.
 

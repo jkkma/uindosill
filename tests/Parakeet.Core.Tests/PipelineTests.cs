@@ -610,18 +610,16 @@ public class AttributionTests
     }
 
     [Fact]
-    public void TheUpdateFrameworkIsListedWithItsCopyrightLine()
+    public void TheWindowsInstallerIsListedWithItsCopyrightLines()
     {
-        // MIT requires the copyright notice to travel with the binary, and the installer and the
-        // update check are both Velopack code inside the shipped application. The notice surfaces
-        // render Notes, so the copyright line goes there rather than being left in a source comment.
-        var velopack = Assert.Single(
+        var installer = Assert.Single(
             Attributions.Components,
-            c => c.Component.Contains("Velopack", StringComparison.Ordinal));
+            c => c.Component.Contains("Inno Setup", StringComparison.Ordinal));
 
-        Assert.Equal("MIT", velopack.License);
-        Assert.Contains("Velopack Ltd", velopack.Notes ?? string.Empty, StringComparison.Ordinal);
-        Assert.Contains("github.com/velopack/velopack", velopack.Uri.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Inno Setup License", installer.License);
+        Assert.Contains("Jordan Russell", installer.Notes ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("Martijn Laan", installer.Notes ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal("https://jrsoftware.org/files/is/license.txt", installer.Uri.ToString());
     }
 
     [Fact]

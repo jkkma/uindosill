@@ -303,7 +303,7 @@ bill is here:
 - **The installer stopped carrying it as a directory on 2026-09-07, and that is a measurement.** An
   rc.14 → rc.15 in-app update on the maintainer's desktop — three C# files of settings-page wording
   — took **10m 05s**, of which the download was **3 seconds**: a 31.8 MB delta. The rest was file
-  count. The package held **55,342 entries, 55,256 of them the bundle**, and Velopack pays for each
+  count. The package held **55,342 entries, 55,256 of them the bundle**, and Velopack paid for each
   one four times — into the delta-rebuilt package, out of it, into the install directory, then out
   of a temporary tree. One sampled 8-second window showed **929,418 filesystem metadata operations
   against zero bytes read or written**, and the temp tree drained at **191 files/s**. The 2.0 GB of

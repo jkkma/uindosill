@@ -52,7 +52,7 @@
 
 .EXAMPLE
     .\scripts\bundle-python.ps1 -Destination packaging\win\publish\python
-    Assemble into a publish directory, ready for vpk.
+    Assemble into a publish directory, ready for the Windows installer.
 
 .EXAMPLE
     .\scripts\bundle-python.ps1 -Destination out\python -SkipPackages
@@ -106,8 +106,8 @@ $requirements = Join-Path $repo 'python/requirements-bundle.txt'
 
 # The transitive closure, pinned, applied as a pip constraints file. Its own header carries what it
 # is for and what it deliberately leaves out; the short version is that requirements-bundle.txt pins
-# 26 packages and the other 83 used to float, which cost a release job, a reproducible pack digest
-# and 100,079 bytes of installer margin in one afternoon.
+# direct dependencies. Allowing their transitive dependencies to float previously changed the
+# installer size and the CUDA pack digest.
 $lock = Join-Path $repo 'python/requirements-bundle.lock.txt'
 
 function Write-Step([string] $Text) { Write-Host "`n== $Text" -ForegroundColor Cyan }

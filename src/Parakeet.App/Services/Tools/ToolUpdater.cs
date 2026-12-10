@@ -93,8 +93,7 @@ public sealed record ToolStatus
 /// <c>%LOCALAPPDATA%\Uindosill\tools</c>, which <see cref="BundledTools"/> searches <i>before</i>
 /// the vendored copy. The installed build stays exactly as it shipped, an application update cannot
 /// silently revert a tool the user fixed, and deleting that one directory restores the pinned
-/// binaries. Writing into Program Files would need elevation and would be undone by the next
-/// Velopack update besides.
+/// binaries. The installer manages the application directory and the bundled tools it contains.
 /// </para>
 /// </remarks>
 public sealed class ToolUpdater(HttpClient? http = null) : IDisposable

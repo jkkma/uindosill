@@ -100,7 +100,7 @@ carries parakeet.cpp's.
 (CC BY 4.0, the NVIDIA Open Model License, Apache-2.0), they are data this application reads rather
 than works derived from it, and they are downloaded by the user from the model provider rather than
 distributed inside the application. The permissive components — parakeet.cpp, ONNX Runtime,
-Avalonia, NAudio, CommunityToolkit.Mvvm, Velopack, the bundled CPython and its wheels — are all
+Avalonia, NAudio, CommunityToolkit.Mvvm, the bundled CPython and its wheels — are all
 GPL-compatible, which was checked rather than assumed: MIT, BSD and Apache-2.0 are compatible with
 GPLv2-or-later (Apache-2.0 with GPLv3 but not GPLv2, which is why the licence is "or later" rather
 than "version 2" — the combination resolves at GPLv3 where an Apache component is present).
@@ -905,7 +905,7 @@ element-by-element assertion is the one above, on the shared renderer both surfa
 
 ## Dependencies
 
-parakeet.cpp MIT, ggml MIT, Avalonia MIT, NAudio MIT, CommunityToolkit.Mvvm MIT, Velopack MIT, and
+parakeet.cpp MIT, ggml MIT, Avalonia MIT, NAudio MIT, CommunityToolkit.Mvvm MIT, and
 the two typefaces the window is drawn in — Instrument Sans and Chivo Mono — under **OFL-1.1**.
 Listed in `NOTICE.md` and rendered in the same panel.
 
@@ -915,13 +915,8 @@ subsetted to the few hundred glyphs the interface uses. Its copyright notice and
 with every copy, so `licences/InstrumentSans-OFL.txt` and `licences/ChivoMono-OFL.txt` do; the CLI
 zip carries neither font, having no window to draw.
 
-Velopack is the newest and the only one that is not in every artefact: it builds the installer and
-performs the update check, so it ships in the desktop application and not in the CLI zip. Its
-copyright line travels with it — `Attributions.Components` carries
-*Copyright (c) Velopack Ltd. All rights reserved.* in the Notes field, which both surfaces render,
-because MIT requires the notice and not merely the licence name. The licence was read off the
-restored package's own `velopack.nuspec` (`<license type="expression">MIT`) rather than the
-repository, since a package and its repository can disagree about what was actually shipped.
+The Windows installer and uninstaller use Inno Setup. The upstream copyright notices are part of the
+installer binaries. [Inno Setup License](https://github.com/jrsoftware/issrc/blob/is-6_7_4/license.txt).
 
 ## The CUDA runtime is proprietary, and it is redistributable
 

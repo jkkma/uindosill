@@ -18,12 +18,6 @@
 
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 
-    <!-- Packaging and update. 1.2.0 is the latest stable on nuget.org for both this package and the
-         vpk CLI that builds the installer (re-checked 2026-08-18); 1.2.110-ge826545 is a CI
-         prerelease, not a release. The two versions must agree — see scripts/package-windows.ps1,
-         which reads this file rather than carrying a second copy of the number. -->
-    <PackageVersion Include="Velopack" Version="1.2.0" />
-
     <!-- NAudio stays pinned at 2.3.0 although 3.0 is GA: 3.0.0 and 3.0.1 are stable on
          nuget.org (verified 2026-08-23; 3.0.0 went GA 2026-08-15). 3.0 carries an exact-seek
          fix (NAudio PR #1368) and renames WasapiOut to WasapiPlayer, so moving is a measured

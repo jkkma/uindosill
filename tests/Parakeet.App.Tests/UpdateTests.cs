@@ -258,13 +258,8 @@ public class UpdatesViewModelTests
     }
 
     [Fact]
-    public async Task TheLineSaysTheRebuildIsComingAndNotOnlyTheDownload()
+    public async Task TheLineNamesTheDownloadAndVerification()
     {
-        // A delta update downloads in seconds and then rebuilds for minutes, reporting almost
-        // nothing while it does — so a line that says only "Downloading" is describing the short
-        // half and leaves the long one looking like a hang, which is how it was read the first
-        // time a published delta was installed. Held here because it is the wording that carries
-        // it: nothing else on that page says the wait is expected.
         var gate = new TaskCompletionSource();
         var updater = new FakeUpdater { Available = "1.1.0", DownloadGate = gate.Task };
         var viewModel = New(updater);
@@ -273,7 +268,7 @@ public class UpdatesViewModelTests
         var install = viewModel.InstallCommand.ExecuteAsync(null);
 
         Assert.Contains("1.1.0", viewModel.Status, StringComparison.Ordinal);
-        Assert.Contains("rebuild", viewModel.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("verifying", viewModel.Status, StringComparison.OrdinalIgnoreCase);
 
         gate.SetResult();
         await install;
@@ -318,9 +313,7 @@ public class UpdatesViewModelTests
     }
 
     [Theory]
-    // A release candidate looks for release candidates. Every version this project has published
-    // carries a hyphen, and GitHub marks each one a prerelease, so a build that declined to search
-    // them would be searching a set with nothing in it.
+    // A release candidate can find newer release candidates and stable versions.
     [InlineData("1.0.0-rc.9", true)]
     [InlineData("1.0.0-rc.10", true)]
     [InlineData("2.1.3-beta.1", true)]
@@ -338,6 +331,6 @@ public class UpdatesViewModelTests
     [InlineData("   ", false)]
     public void ABuildTracksTheTrainItIsOn(string? version, bool expected)
     {
-        Assert.Equal(expected, VelopackUpdater.TracksPrereleases(version));
+        Assert.Equal(expected, ReleaseVersion.Parse(version)?.IsPrerelease ?? false);
     }
 }

@@ -132,6 +132,9 @@ numpy==2.5.2
 # `diariser/diarizen.py` until 2026-08-27, which is a file that has moved to `attic/`.
 torchaudio==2.11.0
 
+# Both release flavours use this TorchCodec version. Pip selects the CPU or CUDA wheel by index.
+torchcodec==0.17.0
+
 # The second diariser, whole, from PyPI. **One line where there used to be four plus a vendored
 # tree**: 4.x is a released wheel this project can pin rather than a fork it has to carry, so
 # `pyannote.core`, `.database`, `.metrics` and `.pipeline` come in as its dependencies at the

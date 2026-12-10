@@ -12,8 +12,7 @@ namespace Parakeet.App.ViewModels;
 /// The shape is fixed by a decision rather than by taste (<c>docs/PHASES.md</c>, *Decisions taken
 /// 2026-08-16*, item 4): one HTTPS request to GitHub Releases at launch, a visible notice when
 /// there is something newer, download and restart <b>only</b> on a click, and a setting that turns
-/// the check off. Velopack's silent download-and-apply was considered and not chosen, which is why
-/// <c>SetAutoApplyOnStartup(false)</c> is in <c>Program</c>: nothing installs itself here.
+/// the check off.
 /// </para>
 /// <para>
 /// That launch request is the only thing this application does on the network without being asked,
@@ -73,7 +72,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
     /// </summary>
     /// <remarks>
     /// <b>The tab read "This is version not installed." until 2026-08-29.</b> `CurrentVersion`
-    /// falls back to the words "not installed" when Velopack has no installed version, which reads
+    /// falls back to the words "not installed" when no installed version is available, which reads
     /// correctly in the update banner ("This is not installed.") and becomes a broken sentence the
     /// moment it is dropped into "This is version {0}." A fallback that is prose cannot be used
     /// where a number is expected, so the sentence is built here rather than by a StringFormat that
@@ -153,7 +152,13 @@ public sealed partial class UpdatesViewModel : ObservableObject
 
     private async Task CheckAsync(CancellationToken ct)
     {
+        if (!CanCheck)
+        {
+            return;
+        }
+
         IsBusy = true;
+        AvailableVersion = null;
         Status = "Checking for updates…";
 
         try
@@ -195,18 +200,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
         IsBusy = true;
         Progress = 0;
 
-        // **The bar covers more than a download, and it spends most of its time on the part that
-        // moves least.** An update between adjacent versions arrives as a delta — tens of megabytes,
-        // gone in seconds — and is then rebuilt into a whole version against the copy already
-        // installed. That rebuild is minutes of local work reported as a few per cent, and the
-        // extraction after it reports nothing at all. Saying only "Downloading" left the bar
-        // apparently frozen with nothing on screen admitting the download had finished: driven
-        // 2026-09-06, a 31,440,212-byte delta arrived in seconds and the rebuild took 169.7 s, and
-        // it was read as a hang by the person who had built the feature that morning. Naming both
-        // halves is what turns a still bar into the slow half rather than a failure.
-        // `docs/UNPROVEN.md` § *No release has shipped a delta package* has the run.
-        Status = $"Downloading version {AvailableVersion}. Rebuilding the update can take time, "
-            + "and progress may pause while files are prepared.";
+        Status = $"Downloading and verifying the installer for version {AvailableVersion}.";
 
         try
         {
@@ -214,7 +208,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
                 new Progress<int>(p => Progress = p),
                 CancellationToken.None).ConfigureAwait(true);
 
-            Status = "Restarting to finish the update…";
+            Status = "Installing the update. Uindosill will reopen when setup finishes.";
 
             // Before the process is replaced, everything the window would do on a normal close has
             // to happen: stop a running batch, unload the model, and release the native backend

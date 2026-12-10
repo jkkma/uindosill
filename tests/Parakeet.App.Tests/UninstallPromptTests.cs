@@ -13,10 +13,7 @@ namespace Parakeet.App.Tests;
 /// whether somebody reinstalling loses tens of gigabytes to a hurried click.
 /// </para>
 /// <para>
-/// <b>Every path that is not an explicit Yes has to end in keeping.</b> The callback this runs from
-/// was measured once returning in 98 ms having done nothing and was never explained, so the design
-/// rule is that failure lands on the behaviour the product had before the dialog existed. These
-/// assertions are that rule.
+/// The prompt directs people who want to keep their files to choose No.
 /// </para>
 /// </remarks>
 public class UninstallPromptTests
@@ -111,19 +108,6 @@ public class UninstallPromptTests
         Assert.EndsWith("Delete them?", message, StringComparison.Ordinal);
         Assert.Contains("delete", UninstallPrompt.Caption, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("keep", UninstallPrompt.Caption, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void TheQuestionSaysWhatHappensIfNobodyAnswers()
-    {
-        // Measured against a real uninstall: the callback runs inside Velopack's 30-second budget,
-        // an unanswered dialog is closed when that expires, and the uninstall finishes with the
-        // files untouched. Walking away is therefore the safe outcome, and somebody who did not
-        // expect the dialog should be able to read that rather than having to guess at it.
-        var message = UninstallPrompt.Message(25_670_000_000, @"C:\x\Uindosill");
-
-        Assert.Contains("do not answer", message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("kept", message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

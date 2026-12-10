@@ -344,9 +344,7 @@ public static class ParakeetNativeLibrary
     /// <para>
     /// Presence is nonetheless the right signal for choosing a <i>default</i>: the CUDA directory is
     /// exactly what the CUDA channel adds and the default channel omits, so a user who has one has
-    /// gone to the trouble of a 818 MB installer to get it. Reading Velopack's channel name would
-    /// answer a question about how the application was packaged; this answers the question about
-    /// what it can actually reach.
+    /// installed the CUDA build. The on-disk check answers what the application can actually reach.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<ComputeBackend> BackendsPresentOnDisk()

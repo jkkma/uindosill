@@ -103,12 +103,11 @@
     .\scripts\lab.ps1 der -Hypotheses runs\spike-x -System "sherpa-onnx 1.13.5 cpu"
 
 .EXAMPLE
-    # Both installer flavours for a release, each read back against what its channel promises.
-    # Windows only, because vendoring the CUDA drop reads a PE import table.
+    # Both installer flavours for a release. Requires Inno Setup on Windows.
     .\scripts\lab.ps1 package -Version 1.0.0
 
 .EXAMPLE
-    # The default flavour alone: cpu and vulkan, ~82 MB of Setup.exe.
+    # The default flavour alone, with CPU and Vulkan transcription.
     .\scripts\lab.ps1 package -Version 1.0.0 -Channels win
 #>
 
@@ -267,8 +266,7 @@ param(
     [string[]] $Channels,
     [string] $Runtime,
 
-    # A path to a markdown file, not the notes: vpk's --releaseNotes takes a filename.
-    [string] $ReleaseNotes,
+    [string] $InnoSetupCompiler,
     [switch] $SkipVendor,
     [switch] $SkipPublish
 )

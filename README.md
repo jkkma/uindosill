@@ -61,11 +61,15 @@ separate downloads. Local inference needs no cloud AI service; model downloads, 
 updates use the network. The startup update check can be disabled in **Updates**.
 
 Downloaded models live in `%LOCALAPPDATA%\Uindosill`, outside the application folder, and survive
-updates and reinstalls. Uninstall cleanup asks before removing them. Stable installations stay
+updates and reinstalls. Interactive uninstall asks before removing large downloads. Stable installations stay
 on stable releases and retain their standard or CUDA update channel.
 
-See the [release guide](https://github.com/jkkma/uindosill/releases/latest) for the optional
-managed CUDA download for speaker labelling, CLI Python setup, and the files used by the updater.
+**Moving from a Velopack release.** When upgrading to the first Inno Setup release, download the installer for your flavour, close
+Uindosill, then uninstall the old copy from Windows Settings. If asked to delete downloaded models,
+choose **No**. Run the new installer. Future updates use the full installer for the same flavour.
+
+The [release guide](https://github.com/jkkma/uindosill/releases/latest) covers the optional CUDA
+download for speaker labelling and Python setup for the CLI.
 
 ## Engineering worth exploring
 
@@ -78,7 +82,7 @@ the boundaries between runtimes, and the checks that keep plausible output from 
 | **Make long recordings testable** | [`StreamingSegmenter`](src/Parakeet.Core/Segmentation/StreamingSegmenter.cs) cuts on pauses and bounds segment length. The fake engine uses the real pipeline, so parsing, segmentation, cancellation and formatting can be exercised without weights. |
 | **Treat process boundaries as contracts** | [`Parakeet.Engine.Python`](src/Parakeet.Engine.Python) owns interpreter resolution, JSON-lines IPC and child lifetime. An independent [`FakeSidecar`](tools/FakeSidecar) exercises malformed replies, process death and cancellation. Translation policy stays in C#. |
 | **Resolve evidence in code** | [`CitationValidator`](src/Parakeet.Core/Answers/CitationValidator.cs) resolves references against the transcript. [`TidyContract`](src/Parakeet.Core/Tidying/TidyContract.cs) checks edits against spoken words and bounds deletions. |
-| **Verify what gets shipped** | The release process checks pinned downloads, package contents, generated third-party notices, updater feeds and uploaded asset hashes. The [workflow](.github/workflows/release.yml) builds the packages and produces their verification report. |
+| **Verify what gets shipped** | The release process checks pinned downloads, installer payloads, generated third-party notices and release asset hashes. The [workflow](.github/workflows/release.yml) builds the packages and produces their verification report. |
 
 ### Architecture and stack
 
@@ -94,7 +98,7 @@ flowchart LR
     Pipeline --> LLM["llama-server<br/>answers · transcript tidy"]
 ```
 
-**C# / .NET 10** · **Avalonia + CommunityToolkit.Mvvm** · **P/Invoke** · **Python / PyTorch / ONNX Runtime** · **Velopack**
+**C# / .NET 10** · **Avalonia + CommunityToolkit.Mvvm** · **P/Invoke** · **Python / PyTorch / ONNX Runtime** · **Inno Setup**
 
 Audio decoding uses a managed WAVE/RF64 reader and Windows Media Foundation. The self-contained
 Windows app and CLI cross-build from Linux; native speech recognition is shipped for Windows x64.
@@ -107,7 +111,7 @@ The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeof
 
 | Evidence | What it establishes |
 |---|---|
-| **Current source: 1944 tests** | Release build with zero warnings or errors; 1935 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
+| **Current source: 1968 tests** | Release build with zero warnings or errors; 1959 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
 | [**Linux CI for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290354876) | Core isolation, build/tests, Python launch/provider checks, and Windows cross-publishing at the released source commit. |
 | [**Windows bundle checks for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290973886) | Actual CPU and CUDA-overlay package imports, pyannote Pipeline import, CPU tensor arithmetic, and libmpv DLL/API/create/init checks. These do not exercise GPU inference or video playback. |
 | [**Release verification for v1.0.0**](https://github.com/jkkma/uindosill/releases/download/v1.0.0/release-verification.json) | Application asset sizes and hashes, updater feeds, and the exact source commit. Uploaded assets were checked against their local evidence before publication. |
@@ -144,6 +148,17 @@ dotnet build Uindosill.slnx -c Release
 For a container with no toolchain, [`scripts/cloud-setup.sh`](scripts/cloud-setup.sh) provisions
 SDK 10.0.400 and PowerShell 7.6.4. [`AGENTS.md`](AGENTS.md) lists the complete manual checks;
 `pwsh scripts/lab.ps1` lists the available vendoring and measurement tasks.
+
+To build the Windows installers, use PowerShell 7 on Windows x64 with Python 3.12 on PATH.
+Stage the pinned compiler once, then run the same packaging script used by the release workflow.
+
+```powershell
+$compiler = ./scripts/stage-inno-setup.ps1
+./scripts/package-windows.ps1 -Version 1.2.3 -InnoSetupCompiler $compiler
+```
+
+The installers are written to `packaging/releases/`. To build just the standard flavour, pass
+`-Channels win`.
 
 <details>
 <summary><strong>CLI recipes and runtime setup</strong></summary>

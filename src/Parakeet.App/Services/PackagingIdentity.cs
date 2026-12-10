@@ -1,55 +1,79 @@
 using System.Reflection;
-using Parakeet.Core.Models;
 
 namespace Parakeet.App.Services;
 
-/// <summary>
-/// What this application is called by the thing that installs it, and where that puts it.
-/// </summary>
-/// <remarks>
-/// <para>
-/// The id is read out of the assembly rather than written here, because the installer is built
-/// from the MSBuild property and a second literal in C# is a second thing to keep in step. The
-/// property is <c>VelopackPackageId</c> in <c>src/Parakeet.App/Parakeet.App.csproj</c>, which the
-/// packaging script reads with <c>dotnet msbuild -getProperty:</c>; the csproj also emits it as
-/// assembly metadata, which is what this reads back.
-/// </para>
-/// <para>
-/// The reason any of this exists: Velopack's uninstall deletes the install root recursively, and
-/// this product's weights live in <see cref="UserDataPaths.RootDirectory"/>. Those two paths must
-/// never be the same directory, nor one inside the other. <c>InstallRootDirectory</c> is here so a
-/// test can assert that rather than a comment claiming it.
-/// </para>
-/// </remarks>
+/// <summary>The shared identity of the desktop application and its installer.</summary>
 public static class PackagingIdentity
 {
-    /// <summary>The Velopack package id the installer was built with.</summary>
-    public static string PackageId { get; } =
-        typeof(PackagingIdentity).Assembly
-            .GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => string.Equals(a.Key, "VelopackPackageId", StringComparison.Ordinal))
-            ?.Value
-        ?? throw new InvalidOperationException(
-            "The assembly carries no VelopackPackageId metadata. Parakeet.App.csproj sets the "
-            + "property and emits the AssemblyMetadata item; one of the two has been removed.");
+    private const string DesktopExecutable = "Uindosill.exe";
+    private const string ChannelFile = "install-channel.txt";
 
-    /// <summary>
-    /// The directory Velopack installs into on Windows, <c>%LOCALAPPDATA%\{PackageId}</c>, and the
-    /// directory its uninstall removes. Computed here on every platform so a Linux test run checks
-    /// the same arithmetic a Windows machine would.
-    /// </summary>
+    /// <summary>The package ID read by the installer build and stamped on the app assembly.</summary>
+    public static string PackageId { get; } = ReadMetadata("InstallerPackageId");
+
+    internal static string Version { get; } = ReadMetadata("InstallerVersion");
+
+    private static string ReadMetadata(string key) => typeof(PackagingIdentity).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(attribute => string.Equals(attribute.Key, key, StringComparison.Ordinal))
+        .Value ?? throw new InvalidOperationException($"Missing assembly metadata for {key}.");
+
+    /// <summary>The default per-user application directory.</summary>
     public static string InstallRootDirectory()
     {
-        // The same guard UserDataPaths.RootDirectory has, and for the same reason: on a profile with
-        // no local application data this would otherwise return the bare package id — a relative
-        // path — and the test that holds the install root apart from the models directory would be
-        // comparing two paths that are not the ones that ship.
         var localAppData = Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.Create);
+            Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        return Path.Combine(string.IsNullOrEmpty(localAppData) ? Path.GetTempPath() : localAppData,
+            "Programs", PackageId);
+    }
 
-        return string.IsNullOrEmpty(localAppData)
-            ? Path.Combine(Path.GetTempPath(), PackageId)
-            : Path.Combine(localAppData, PackageId);
+    internal static DesktopInstallation? CurrentInstallation() =>
+        OperatingSystem.IsWindows() && Environment.ProcessPath is { } executable
+            ? FindInstallation(InstallRootDirectory(), AppContext.BaseDirectory, executable)
+            : null;
+
+    internal static DesktopInstallation? FindInstallation(string installRoot, string directory, string executable)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (!string.Equals(root, Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot)),
+                StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(Path.Combine(root, DesktopExecutable), Path.GetFullPath(executable),
+                StringComparison.OrdinalIgnoreCase) || !File.Exists(executable))
+        {
+            return null;
+        }
+
+        try
+        {
+            var channelPath = Path.Combine(root, ChannelFile);
+            using var marker = File.OpenRead(channelPath);
+            if (marker.Length > 32)
+            {
+                return null;
+            }
+
+            using var reader = new StreamReader(marker);
+            var channel = reader.ReadToEnd().Trim();
+            if (channel is not ("win" or "win-cuda"))
+            {
+                return null;
+            }
+
+            // The marker selects the channel. The uninstaller pair identifies an installed copy.
+            var hasUninstaller = Directory.EnumerateFiles(root, "unins*.exe").Any(uninstaller =>
+            {
+                var name = Path.GetFileNameWithoutExtension(uninstaller);
+                return name.Length == 8 && !name.AsSpan(5).ContainsAnyExceptInRange('0', '9')
+                    && File.Exists(Path.ChangeExtension(uninstaller, ".dat"));
+            });
+
+            return hasUninstaller ? new DesktopInstallation(root, channel) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
+
+internal sealed record DesktopInstallation(string RootDirectory, string Channel);

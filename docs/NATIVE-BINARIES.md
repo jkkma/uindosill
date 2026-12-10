@@ -513,9 +513,7 @@ beside the binaries and refuses to finish without them, and `build/NativeAssets.
 `native/**/*.txt` and `native/**/*.exe` into the output.
 
 **What this adds to an installer.** About 230 MB, on top of libmpv's 114 MB — ffmpeg alone is
-114 MB of it, which is the single largest thing this product vendors after the models. Nothing has
-been packaged with any of them yet, and what they do together to the channel size and to Velopack's
-deltas is unmeasured — see `docs/UNPROVEN.md`.
+114 MB of it, which is the single largest thing this product vendors after the models. For measured sizes of specific releases, see `docs/UNPROVEN.md`.
 
 **A note on what users do with it.** yt-dlp downloads what its user asks it to. Whether a particular
 download is permitted by a particular site's terms, or by copyright where the user lives, is the

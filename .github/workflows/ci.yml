@@ -61,7 +61,7 @@ jobs:
       - name: Isolated Python must import the selected packages
         run: python3 scripts/check-python-launch.py
 
-      - name: Release feed preparation must preserve strict package checks
+      - name: Release verification must check the full installer and CLI assets
         run: python3 scripts/check-release-assets.py --self-check
 
       - name: Upload test results

@@ -2,6 +2,16 @@
 
 Read this before quoting any number from this repository.
 
+Installer and delta-update measurements through v1.0.2 describe Velopack. The Inno Setup
+updater downloads the full installer for the installed flavour. The size and duration of a
+published in-app update under Inno Setup still need a release-to-release measurement.
+
+On 2026-12-10, the local Windows x64 build `1.0.3-local.1` produced a 657,461,086-byte standard
+installer and a 1,754,240,586-byte CUDA installer. The smoke check installed the standard flavour,
+switched to CUDA at the same version, then switched back. All 86 standard and 94 CUDA payload
+files matched their staged SHA-256 hashes. Silent uninstall removed the program and preserved the
+user-data sentinel. The local report is `packaging/installer-smoke.json`.
+
 ## What has now actually been run
 
 One 30-second clip, once, on one machine. Recorded precisely because it is the only real evidence

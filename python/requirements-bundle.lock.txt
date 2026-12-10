@@ -1,14 +1,8 @@
 # The bundled Python's transitive closure, pinned.
 #
-# WHAT THIS IS. `requirements-bundle.txt` pins the 26 packages this product asks for. It pins
-# nothing they in turn depend on, so the other 83 distributions in the bundle floated: whatever pip
-# resolved on the day. This file is the whole closure at the versions the shipping bundle was built
-# from, 106 entries covering those 83 and the 23 direct pins that are not torch, and it is applied
-# as a pip CONSTRAINTS file rather than as a requirements list. Constraints bind a version if a
-# package is installed and never cause one to be installed, so this cannot quietly add anything to
-# the bundle. The direct pins are repeated here rather than left out because a constraints file is
-# read on its own, and one that silently declined to bind 23 of the 109 would be the more
-# surprising of the two.
+# requirements-bundle.txt pins the direct dependencies. This constraints file also pins the
+# packages they pull in. Pip applies a constraint only when installing the named package.
+# The CPU and CUDA wheel variants are selected separately as described below.
 #
 # WHY. The float cost three things on 2026-08-29, all in one afternoon:
 #

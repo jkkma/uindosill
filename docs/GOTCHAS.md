@@ -97,6 +97,9 @@ platform API — never a hardcoded path — and appends `Uindosill/models`. `UIN
 overrides it for portable installs and tests. A test asserts the directory is not under the install
 directory.
 
+The Inno Setup install root is `%LOCALAPPDATA%\Programs\UindosillDesktop`. Silent uninstall keeps
+the separate data directory. The following notes describe the earlier Velopack installer.
+
 **And the second half of it, which only appeared when there was an installer.** Velopack installs a
 Windows application under `%LOCALAPPDATA%\<package id>` and its uninstall deletes that directory's
 contents recursively — one `remove_dir_contents(&root_path)` in `src/bins/src/commands/uninstall.rs`,
@@ -505,7 +508,7 @@ a measured time.
 
 ## 26. The updater runs your `Main`, and its defaults are not your decisions
 
-Three traps in one place, all of them quiet.
+These notes describe the retired Velopack update path.
 
 **Velopack re-runs the application's own executable to perform install, update and uninstall steps,**
 passing them as command-line arguments. `VelopackApp.Build().Run()` is what recognises those, does
@@ -1118,6 +1121,8 @@ cancels the token and then throws, so the losing order is the only order, and it
 old filter every time.
 
 ## 48. `vpk download github` ignores prereleases, and exits 0 when it has found nothing
+
+This entry records the retired Velopack release workflow.
 
 Velopack's seeding command takes `--pre` — *"Get latest pre-release instead of stable"* — and
 without it considers only stable releases. Every release this project publishes is a prerelease,

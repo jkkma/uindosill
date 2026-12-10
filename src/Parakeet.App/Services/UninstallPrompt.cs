@@ -19,33 +19,8 @@ public enum UninstallChoice
 /// <summary>
 /// Asks, during an uninstall, whether to remove the downloaded models and the bundles beside them.
 /// </summary>
-/// <remarks>
-/// <para>
-/// <b>Why anything is asked at all.</b> This product's data lives outside the install root so an
-/// update cannot destroy it and Velopack's recursive delete cannot reach it (gotcha 8). The price is
-/// that nothing else ever removes it: an uninstall leaves tens of gigabytes behind with no
-/// application left to say what they are. The Models tab now has a button for it, which only helps
-/// somebody who opens the Models tab; this is for the person who goes straight to Installed apps.
-/// </para>
-/// <para>
-/// <b>Why a Win32 message box and not the application's own window.</b> The hook runs from
-/// <c>VelopackApp.Run()</c>, before Avalonia is started and on a build that is about to be deleted.
-/// <c>MessageBoxW</c> is in <c>user32</c>, needs no framework brought up, and returns a value; an
-/// Avalonia dialog here would mean starting a UI toolkit inside an uninstaller.
-/// </para>
-/// <para>
-/// <b>Keep is the default button, deliberately.</b> Reinstalling is the common reason to be on this
-/// screen, and somebody who dismisses the dialog with Escape or Enter should not lose a 25 GiB
-/// download to a keystroke. The wording says so rather than relying on the button order.
-/// </para>
-/// <para>
-/// <b>The whole thing is best effort and fails towards keeping.</b> Every failure here — no
-/// interactive desktop, the call refused, an exception — returns <see cref="UninstallChoice.Keep"/>,
-/// which is exactly the behaviour the product had before this existed. See the register entry for
-/// why that matters: the callback this runs from was measured once returning in 98 ms having done
-/// nothing, and was never explained.
-/// </para>
-/// </remarks>
+/// <remarks>The uninstaller runs this before Avalonia starts. The native dialog defaults to
+/// keeping the files, and cleanup requires an explicit Yes.</remarks>
 public static class UninstallPrompt
 {
     private const uint MbYesNo = 0x00000004;
@@ -64,9 +39,6 @@ public static class UninstallPrompt
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern int MessageBoxW(nint hWnd, string text, string caption, uint type);
-
-    /// <summary>Asks about the canonical data directory, and does nothing else.</summary>
-    public static UninstallChoice Ask() => Ask(UserDataPaths.RootDirectory());
 
     /// <summary>Asks about <paramref name="userDataRoot"/>, returning what to do with it.</summary>
     public static UninstallChoice Ask(string userDataRoot)
@@ -126,21 +98,12 @@ public static class UninstallPrompt
     /// <summary>
     /// The question. Written so the safe answer is the obvious one.
     /// </summary>
-    /// <remarks>
-    /// It leads with what keeping buys rather than with the space deleting frees, because the
-    /// expensive mistake here is one-directional: keeping costs disk that a later visit can
-    /// reclaim, and deleting costs a download measured in tens of gigabytes. The last line says
-    /// what happens if nobody answers, which is not hypothetical: the callback runs inside
-    /// Velopack's 30-second budget, and an unanswered dialog is closed when that expires, leaving
-    /// the files in place.
-    /// </remarks>
     internal static string Message(long bytes, string userDataRoot) =>
         $"Uindosill is being removed. Its downloaded models and runtimes are kept somewhere else, "
         + $"so they are still on this computer: {ByteSize.Describe(bytes)} in {userDataRoot}.\n\n"
         + "If you are reinstalling, or trying a different version, choose No. The files are reused "
         + "as they are and you will not download them again.\n\n"
         + "Choose Yes only if you are done with Uindosill and want the space back.\n\n"
-        + "If you close this, or do not answer it, the files are kept.\n\n"
         + "Delete them?";
 
     private static long MeasureOrZero(DirectoryInfo directory)
@@ -155,7 +118,13 @@ public static class UninstallPrompt
             }
 
             var total = 0L;
-            foreach (var file in directory.EnumerateFiles("*", SearchOption.AllDirectories))
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true,
+            };
+            foreach (var file in directory.EnumerateFiles("*", options))
             {
                 try
                 {

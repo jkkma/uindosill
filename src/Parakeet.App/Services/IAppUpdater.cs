@@ -3,20 +3,8 @@ namespace Parakeet.App.Services;
 /// <summary>
 /// Whether a newer build of this application exists, and the two steps that install one.
 /// </summary>
-/// <remarks>
-/// <para>
-/// A port rather than a direct call into Velopack, for one reason that matters and one that does
-/// not. The one that matters: an update check reaches the network, and every test in this
-/// repository runs with no network — so the window must be drivable with this replaced. The one
-/// that does not: it would let the updater be swapped, which nobody intends to do.
-/// </para>
-/// <para>
-/// Stateful on purpose. <see cref="CheckAsync"/> remembers what it found, and the two steps after
-/// it act on that; the sequence is exactly the one the user is offered — check, then a click to
-/// download, then a restart — and passing the found release back in through the interface would
-/// only mean putting a Velopack type in it.
-/// </para>
-/// </remarks>
+/// <remarks><see cref="CheckAsync"/> remembers the release selected for the subsequent
+/// download and restart. The window can exercise that sequence without network access.</remarks>
 public interface IAppUpdater
 {
     /// <summary>
@@ -38,8 +26,7 @@ public interface IAppUpdater
     Task DownloadAsync(IProgress<int>? progress, CancellationToken ct);
 
     /// <summary>
-    /// Applies the downloaded release and restarts. This does not return: the process is replaced.
-    /// Anything that has to happen before the application exits has to have happened already.
+    /// Starts the verified installer and exits the app. Setup restarts the app after installing.
     /// </summary>
     void ApplyAndRestart();
 }

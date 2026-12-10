@@ -40,8 +40,8 @@
         loose assemblies   84,365-byte delta,  209,965,214-byte full package, ~200 files
         single file        18,518-byte delta,  206,751,439-byte full package,   34 files
 
-      So the update every user downloads is 4.6x smaller, not larger, which is the opposite of what
-      was expected: a relinked 98.5 MB executable diffs well under zstd. Fewer loose assemblies
+      This comparison applies to the former Velopack delta packages. Inno Setup updates use the full
+      installer. Fewer loose assemblies
       beside the executable also means fewer things to side-load in its place.
 
       Trimming and NativeAOT stay off, and those reasons still hold: trimming cannot see through

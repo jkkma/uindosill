@@ -288,9 +288,9 @@ finally { $stream.Dispose() }
 
 Write-Host ("   uindosill.ico: {0:N0} bytes, $($sizes.Count) sizes" -f (Get-Item $icoPath).Length) -ForegroundColor Green
 
-# ── The installer's splash ─────────────────────────────────────────────────────────────────────
+# ── The legacy splash artwork ─────────────────────────────────────────────────────────────────────
 #
-# vpk --splashImage takes one image and shows it while Setup.exe unpacks. The mark alone, on the
+# This is the splash artwork used by earlier installers. The mark alone, on the
 # application's own ground colour: no wordmark, because rendering type here would mean carrying a
 # font rasteriser into this script for one line of text that the window itself already says.
 

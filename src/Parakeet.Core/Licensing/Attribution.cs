@@ -995,19 +995,13 @@ public static class Attributions
                 "Copyright 2019 The Chivo Project Authors. Shipped in the desktop application only; "
                 + "licences/ChivoMono-OFL.txt travels with it.",
         },
-        // Ships in the desktop application only: it is what builds the installer and what checks
-        // for a newer version. The CLI zip carries none of it. The licence was read off the
-        // package as restored — velopack.nuspec 1.2.0 declares `<license type="expression">MIT`
-        // and `Copyright (c) Velopack Ltd. All rights reserved.` — rather than assumed from the
-        // repository, because a package and its repository can disagree.
         new ComponentLicence
         {
-            Component = "Velopack (installer and update framework)",
-            License = "MIT",
-            Uri = new Uri("https://github.com/velopack/velopack"),
-            Notes =
-                "Copyright (c) Velopack Ltd. All rights reserved. Shipped in the desktop application "
-                + "only; the command-line tool carries none of it.",
+            Component = "Inno Setup (Windows desktop installer)",
+            License = "Inno Setup License",
+            Uri = new Uri("https://jrsoftware.org/files/is/license.txt"),
+            Notes = "Copyright (C) 1997-2026 Jordan Russell. All rights reserved. "
+                + "Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.",
         },
         // Ships twice, and one row says so rather than two rows saying half each. Since 2026-08-21
         // it arrives as the `onnxruntime-webgpu` wheel inside the bundled Python, where the diariser

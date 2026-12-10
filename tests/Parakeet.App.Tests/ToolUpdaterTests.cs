@@ -130,8 +130,8 @@ public class ToolUpdaterTests
     [Fact]
     public void UpdatesLandInTheUserProfileAndNotTheInstallDirectory()
     {
-        // Writing beside the application would need elevation and would be reverted by the next
-        // Velopack update. This directory is also what makes the whole thing revertible: delete it
+        // Writing beside the application would be reverted by the next app update.
+        // This directory is also what makes the whole thing revertible: delete it
         // and the pinned binaries are what run again.
         var directory = ToolUpdater.UserToolsDirectory;
 

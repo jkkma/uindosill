@@ -1,65 +1,27 @@
 <#
 .SYNOPSIS
-    Builds the Windows installer for the desktop application with Velopack, one channel at a time,
-    and reads back what it produced.
+    Builds and validates the two Windows desktop installers with Inno Setup.
 
 .DESCRIPTION
-    Phase 5's shape was decided on 2026-08-16 (docs/PHASES.md, *Decisions taken*) and this script is
-    that decision, executed:
+    Packages the self-contained desktop publish with CPU and Vulkan transcription in win, and
+    adds the CUDA transcription backend in win-cuda. Each channel carries its own llama-server
+    drop and pinned bundled weights. The installer records its channel for in-app updates.
 
-      * **Two channels from one publish.** The default channel `win` carries the cpu and vulkan
-        natives; `win-cuda` carries those plus the opt-in CUDA drop. The choice is made at download
-        time, which is what keeps ~730 MB of NVIDIA runtime out of the download almost everybody
-        wants. Velopack records the channel a release was packed with, and an installed copy asks
-        for its own channel without being told — so a CUDA user is never moved onto the default
-        flavour by an update. Since 2026-08-24 both channels also carry the second native stack
-        under native/<rid>/llm/ — the Ask panel's engine: the vulkan `llama-server` drop in the
-        default channel, and (decided later the same day, after the gap was priced on the 5080)
-        the CUDA drop with its cudart-13.3 in win-cuda — per the $llmBackendsFor table below and
-        the decisions recorded beside it.
-      * **The desktop application only.** The CLI ships as the zip beside it on the release, which
-        is the CI artefact as it already exists. Velopack has no PATH feature, so putting the CLI in
-        the installer would be custom code on install and on uninstall.
-      * **A third artefact since 2026-08-21: the bundled Python, zipped on its own.** The installer
-        carries a copy inside its publish and the CLI zip carries none, so a command-line user gets
-        the interpreter here and unpacks it into `%LOCALAPPDATA%\Uindosill`, where `PythonRuntime`
-        looks. It is packed once from the first channel's publish — both channels assemble the same
-        bundle — and read back like everything else.
-      * **Unsigned.** v1.0 ships without a signing identity; `--signParams` and `--signTemplate` are
-        deliberately not passed. Every user will see SmartScreen's unknown-publisher prompt, and
-        docs/PHASES.md records that as an accepted cost rather than an oversight.
-
-    **The one thing that can destroy a user's data, and what stops it.** Velopack installs under
-    `%LOCALAPPDATA%\<package id>` and its uninstall deletes that directory. The downloaded weights
-    live in `%LOCALAPPDATA%\Uindosill\models` — 675 MB for one catalogue entry and several GiB for
-    a full set, with a diariser to come. If the
-    package id were `Uindosill`, uninstalling would delete every one of them. The id therefore comes
-    from the `VelopackPackageId` property in src/Parakeet.App/Parakeet.App.csproj, and this script
-    refuses to run if that id would collide, so the guard is in the thing that actually builds the
-    installer and not only in a test.
-
-    Every channel is read back after it is packed: the release files must exist, and the natives
-    inside the nupkg must be exactly the ones that channel promises — with the LICENSE beside each,
-    because parakeet.cpp is MIT and shipping the binary without its notice is a licence breach that
-    nothing else in the pipeline would report.
+    Both installers are unsigned, install per user under %LOCALAPPDATA%\Programs, and leave user
+    data in its separate directory. The CLI zip is produced by CI. The same Python archive that
+    ships inside each installer is also copied beside them for CLI users.
 
 .EXAMPLE
-    .\scripts\package-windows.ps1 -Version 1.0.0
-    Both channels. Needs Windows: vendoring the CUDA drop reads a PE import table.
+    $compiler = .\scripts\stage-inno-setup.ps1
+    .\scripts\package-windows.ps1 -Version 1.0.0 -InnoSetupCompiler $compiler
 
 .EXAMPLE
-    .\scripts\package-windows.ps1 -Version 1.0.0 -Channels win
-    The default channel alone — cpu and vulkan for transcription, the vulkan ask engine beside
-    them. Runs anywhere pwsh does.
-
-.EXAMPLE
-    # Natives already vendored and the app already published; re-pack only.
-    .\scripts\package-windows.ps1 -Version 1.0.0 -SkipVendor -SkipPublish
+    .\scripts\package-windows.ps1 -Version 1.0.0 -Channels win -SkipVendor -SkipPublish
 #>
 
 [CmdletBinding()]
 param(
-    # The release version. Anything Velopack accepts as a SemVer: 1.0.0, or 1.0.0-rc.1.
+    # The release version, for example 1.0.0 or 1.0.0-rc.1.
     [Parameter(Mandatory = $true)]
     [string] $Version,
 
@@ -82,7 +44,7 @@ param(
 
     [string] $CudaPackVenv,
 
-    # Where the publish, the packages and the release feed land. Gitignored; nothing a build
+    # Where the publish and release assets land. Gitignored; nothing a build
     # produces belongs in the working tree.
     [string] $OutputDirectory,
 
@@ -92,10 +54,8 @@ param(
     [ValidateSet('win-x64')]
     [string] $Runtime = 'win-x64',
 
-    # PATH to a file of markdown release notes — vpk's --releaseNotes takes a filename, not the text,
-    # and rejects text with "--releaseNotes file is not found, but must exist". Checked below,
-    # before anything is downloaded or published.
-    [string] $ReleaseNotes,
+    # Path to ISCC.exe. Defaults to the staged compiler, then ISCC.exe on PATH.
+    [string] $InnoSetupCompiler,
 
     # Reuse whatever is in native/ instead of downloading and verifying it.
     [switch] $SkipVendor,
@@ -110,23 +70,25 @@ Set-StrictMode -Version Latest
 $repo = Split-Path -Parent $PSScriptRoot
 $appProject = Join-Path $repo 'src/Parakeet.App/Parakeet.App.csproj'
 
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repo 'packaging' }
+if (-not $IsWindows) { throw 'Packaging the Windows installers requires Inno Setup on Windows.' }
+$number = '(?:0|[1-9][0-9]*)'
+$identifier = "(?:$number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+if ($Version -cnotmatch "\A$number\.$number\.$number(?:-$identifier(?:\.$identifier)*)?\z") {
+    throw "Expected a release version such as 1.0.0 or 1.0.0-rc.1, got '$Version'."
+}
+$numericVersion = ($Version -split '-', 2)[0]
+if ($numericVersion.Split('.') | Where-Object { $_.Length -gt 5 -or [int] $_ -gt 65535 }) {
+    throw 'Each numeric version component must fit in a Windows version resource (0 through 65535).'
+}
+$Channels = @($Channels | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
 
-# Made absolute once, here. Every cmdlet below honours PowerShell's own location, but
-# [System.IO.Compression.ZipFile]::OpenRead in the read-back is an in-process .NET call and resolves
-# a relative path against [Environment]::CurrentDirectory — which PowerShell does not keep in step
-# with Set-Location. A relative -OutputDirectory therefore packed both channels and then threw on
-# the very last step. New-Item first, because Resolve-Path needs the directory to exist.
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repo 'packaging' }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
-
-if ($ReleaseNotes) {
-    if (-not (Test-Path -LiteralPath $ReleaseNotes -PathType Leaf)) {
-        throw "-ReleaseNotes is the path to a markdown file, and '$ReleaseNotes' is not one. " +
-              "vpk takes a filename here, not the notes themselves."
-    }
-    $ReleaseNotes = (Resolve-Path -LiteralPath $ReleaseNotes).Path
+if ((Get-Item -LiteralPath $OutputDirectory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "The packaging output must be a regular directory: $OutputDirectory"
 }
+$releaseDir = Join-Path $OutputDirectory 'releases'
 
 # Which backend directories each channel is allowed to carry. This table is the whole difference
 # between the two downloads, and the read-back at the end checks the package against it.
@@ -184,71 +146,53 @@ $companionDrops = @(
 function Write-Step([string] $Text) { Write-Host "`n== $Text" -ForegroundColor Cyan }
 function Write-Note([string] $Text) { Write-Host "   $Text" -ForegroundColor DarkGray }
 
-function Get-MsBuildProperty([string] $Project, [string] $Name) {
-    $output = & dotnet msbuild $Project "-getProperty:$Name" -nologo 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Could not read $Name from ${Project}:`n$output" }
+function Remove-StagedDirectory([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
 
-    # -getProperty prints the bare value for one property and a JSON object for several. Take both,
-    # so this keeps working if a caller ever asks for two at once.
-    $text = ($output -join "`n").Trim()
-    if ($text.StartsWith('{')) { return ($text | ConvertFrom-Json).Properties.$Name }
-
-    # The bare form is one line, but a restore notice or a NuGet warning can land in front of it and
-    # would otherwise be spliced onto the value — and this value becomes a directory name. Take the
-    # last non-empty line, which is the value in every case, and refuse anything with whitespace in
-    # it rather than passing it to vpk.
-    $value = @($text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)[0].Trim()
-    if ($value -match '\s') {
-        throw "Reading $Name from $Project produced '$value', which is not a single token. Full output:`n$text"
+    $directory = Get-Item -LiteralPath $Path -Force
+    $outputRoot = [IO.Path]::TrimEndingDirectorySeparator($OutputDirectory)
+    $rootPrefix = $outputRoot + [IO.Path]::DirectorySeparatorChar
+    if (-not $directory.PSIsContainer -or
+        -not $directory.FullName.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove a directory outside ${OutputDirectory}: $Path"
     }
-    return $value
+    for ($parent = $directory; $parent.FullName -ine $outputRoot; $parent = $parent.Parent) {
+        if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to remove a directory through a link: $($parent.FullName)"
+        }
+    }
+    Remove-Item -LiteralPath $directory.FullName -Recurse -Force
 }
 
 Write-Step 'Identity'
 
-$packId = Get-MsBuildProperty $appProject 'VelopackPackageId'
-$packTitle = Get-MsBuildProperty $appProject 'VelopackPackageTitle'
-$assemblyName = Get-MsBuildProperty $appProject 'AssemblyName'
-$mainExe = "$assemblyName.exe"
-
-if (-not $packId) {
-    throw "Parakeet.App.csproj sets no VelopackPackageId. That property is the install directory name."
+$identity = & dotnet msbuild $appProject '-getProperty:InstallerPackageId,InstallerPackageTitle,AssemblyName' -nologo
+if ($LASTEXITCODE -ne 0) { throw "Could not read the installer identity from $appProject." }
+$properties = ($identity -join "`n" | ConvertFrom-Json).Properties
+$packId = $properties.InstallerPackageId
+$packTitle = $properties.InstallerPackageTitle
+$mainExe = "$($properties.AssemblyName).exe"
+if ($packId -cne 'UindosillDesktop' -or -not $packTitle -or -not $properties.AssemblyName) {
+    throw "$appProject must set InstallerPackageId to the fixed Inno AppId UindosillDesktop and provide a title and assembly name."
 }
 
-Write-Note "package id  $packId    (installs to %LOCALAPPDATA%\$packId)"
+Write-Note "package id  $packId    (installs to %LOCALAPPDATA%\Programs\$packId)"
 Write-Note "title       $packTitle"
 Write-Note "main exe    $mainExe"
 
-# The refusal that protects the weights. LocalModelStore puts them under
-# %LOCALAPPDATA%\<data directory>\models and Velopack's uninstall deletes %LOCALAPPDATA%\<package id>
-# — so these two names must differ, and must still differ after the case folding or punctuation
-# stripping an installer might apply. A unit test asserts the same thing against the same property
-# (tests/Parakeet.App.Tests/PackagingTests.cs); it is repeated here because this script is what
-# actually builds the installer.
-#
-# The data directory's name is READ rather than repeated. Hardcoding it here would put a second copy
-# in the one place whose entire job is to notice when the two names collide — and a guard carrying a
-# stale copy of what it guards fails open, silently, on the day the name changes.
+# Read the user-data directory from the application, so this check holds if its name changes.
 $userDataSource = Join-Path $repo 'src/Parakeet.Core/Models/UserDataPaths.cs'
 $dataNameMatch = [regex]::Matches(
     (Get-Content -LiteralPath $userDataSource -Raw),
     'const\s+string\s+DirectoryName\s*=\s*"([^"]+)"')
-
 if ($dataNameMatch.Count -ne 1) {
-    throw "Expected exactly one 'const string DirectoryName' in $userDataSource, found " +
-          "$($dataNameMatch.Count). That constant is what the package id is checked against; this " +
-          "cannot run without it."
+    throw "Expected exactly one user-data DirectoryName in $userDataSource."
 }
 $dataDirectoryName = $dataNameMatch[0].Groups[1].Value
-foreach ($candidate in @($packId, $packId.ToLowerInvariant(), ($packId -replace '[^A-Za-z0-9]', ''))) {
-    if ($candidate -ieq $dataDirectoryName) {
-        throw "REFUSING TO BUILD. The package id '$packId' normalises to '$candidate', which is the " +
-              "directory holding the user's downloaded models (%LOCALAPPDATA%\$dataDirectoryName). " +
-              "Velopack's uninstall deletes the install directory, so this installer would delete " +
-              "every model that user has downloaded. Change VelopackPackageId in $appProject."
-    }
+if ($dataDirectoryName -in @('Programs', $packId)) {
+    throw "The installer or legacy install directory overlaps %LOCALAPPDATA%\$dataDirectoryName, which holds user data."
 }
-Write-Note "checked: uninstalling %LOCALAPPDATA%\$packId cannot reach %LOCALAPPDATA%\$dataDirectoryName"
+Write-Note "checked: application files and %LOCALAPPDATA%\$dataDirectoryName have separate roots"
 
 # Which catalogue entries travel inside the installer, read out of the file that decides it rather
 # than repeated here — the same rule as the data directory name above, for the same reason. The pins
@@ -293,75 +237,32 @@ $bundledIdsFor = @{
 $catalogue = Get-Content -LiteralPath (Join-Path $repo 'src/Parakeet.Core/Models/models.json') -Raw |
     ConvertFrom-Json
 
-# The mark, checked before anything is built rather than discovered by vpk halfway through: both
-# files are committed, and a missing one means somebody moved them without running make-icon.ps1.
 $brandIcon = Join-Path $repo 'brand/uindosill.ico'
-$brandSplash = Join-Path $repo 'brand/uindosill-splash.png'
-foreach ($art in @($brandIcon, $brandSplash)) {
-    if (-not (Test-Path -LiteralPath $art -PathType Leaf)) {
-        throw "$art is missing. Run scripts/make-icon.ps1 to regenerate the mark, and commit what it writes."
-    }
+if (-not (Test-Path -LiteralPath $brandIcon -PathType Leaf)) {
+    throw "$brandIcon is missing. Run scripts/make-icon.ps1 to regenerate it."
 }
 
 Write-Step 'Tooling'
 
-# The vpk CLI and the Velopack package the app links against build two halves of one artefact — the
-# Setup stub, and the runtime that talks to it — so a mismatch is a mismatch between the installer
-# and the thing it installs. The package version is read from Directory.Packages.props rather than
-# repeated here.
-$packagesProps = Join-Path $repo 'Directory.Packages.props'
-$velopackPin = ([xml](Get-Content -LiteralPath $packagesProps -Raw)).
-    SelectSingleNode("//PackageVersion[@Include='Velopack']")
-if (-not $velopackPin) {
-    # Checked before the property is read: under Set-StrictMode -Version Latest, reaching for
-    # .Version on the null node throws first and this message never appears.
-    throw "Directory.Packages.props pins no Velopack PackageVersion."
-}
-$packageVersion = $velopackPin.Version
-
-# --skip-updates because vpk checks nuget.org for a newer vpk on every invocation and prints about
-# it; and the whole output is searched rather than a fixed window for the same reason — one
-# prepended line would otherwise turn "your tool is out of date" into "could not read the version".
-$vpkBanner = (& dotnet vpk --help --skip-updates 2>&1 | Out-String)
-$vpkMatch = [regex]::Match($vpkBanner, 'Velopack CLI\s+([0-9][^\s,]*)')
-if (-not $vpkMatch.Success) {
-    throw "Could not find a version in vpk's output. Is the tool restored? Try: dotnet tool restore`n$vpkBanner"
-}
-$vpkVersion = $vpkMatch.Groups[1].Value
-
-if ($vpkVersion -ne $packageVersion) {
-    throw "vpk is $vpkVersion but the app links Velopack $packageVersion. They build two halves of " +
-          "one artefact and must match. Fix .config/dotnet-tools.json or Directory.Packages.props."
-}
-Write-Note "vpk $vpkVersion, Velopack package $packageVersion — matched"
-
-if (($Channels -contains 'win-cuda') -and (-not $SkipVendor) -and (-not $IsWindows)) {
-    throw "The win-cuda channel cannot be vendored here: scripts/vendor-cuda.ps1 reads a PE import " +
-          "table against System32 and is Windows-only. Build it on Windows, or pass -SkipVendor if " +
-          "native/$Runtime/cuda is already in place."
-}
-
-# Delta packages are compressed with zstd. On Windows vpk uses the copy bundled in its own package;
-# everywhere else it wants `zstd` on PATH — and if it is missing it does not fail, it warns and falls
-# back to bsdiff, which in the 1.2.0 line produces patches Update.exe cannot apply
-# (velopack/velopack#1008, "vpk pack generates .bsdiff delta patches incompatible with Update.exe
-# (v1.2.0 through v1.2.110)"). A silent degradation that only shows up as a failed update on someone
-# else's machine is worth a loud check here. It is a warning rather than a throw because a release
-# whose deltas fall back to a full download still installs correctly.
-if (-not $IsWindows) {
-    $zstd = Get-Command zstd -ErrorAction SilentlyContinue
-    if (-not $zstd) {
-        Write-Warning ("zstd is not on PATH. vpk will fall back to bsdiff deltas, which Update.exe " +
-                       "cannot apply in the 1.2.0 line (velopack/velopack#1008): every user would " +
-                       "silently re-download the whole application instead of a patch. " +
-                       "Install it (apt install zstd) or pack on Windows, which bundles its own.")
+if (-not $InnoSetupCompiler) {
+    $stagedCompiler = Join-Path $repo 'packaging/inno-setup/ISCC.exe'
+    if (Test-Path -LiteralPath $stagedCompiler -PathType Leaf) {
+        $InnoSetupCompiler = $stagedCompiler
     }
     else {
-        Write-Note "zstd $((& zstd --version) -replace '.*v([0-9.]+).*', '$1') on PATH — deltas will use it"
+        $command = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+        if ($command) { $InnoSetupCompiler = $command.Source }
     }
 }
+if (-not $InnoSetupCompiler -or -not (Test-Path -LiteralPath $InnoSetupCompiler -PathType Leaf)) {
+    throw 'Run scripts/stage-inno-setup.ps1 or pass the path to ISCC.exe with -InnoSetupCompiler.'
+}
+$InnoSetupCompiler = (Resolve-Path -LiteralPath $InnoSetupCompiler).Path
+$installerScript = Join-Path $repo 'build/uindosill.iss'
+New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+Write-Note "Inno Setup compiler: $InnoSetupCompiler"
 
-$built = @()
+$failures = @()
 
 # ---- The bundled Python, assembled once and shipped as one file. --------------------------------
 #
@@ -399,7 +300,6 @@ foreach ($channel in $Channels) {
     $backends = $backendsFor[$channel]
     $channelRoot = Join-Path $OutputDirectory $channel
     $publishDir = Join-Path $channelRoot 'publish'
-    $releaseDir = Join-Path $OutputDirectory 'releases'
 
     Write-Step "Channel '$channel' — backends: $($backends -join ', ')"
 
@@ -428,7 +328,7 @@ foreach ($channel in $Channels) {
     }
 
     if (-not $SkipPublish) {
-        if (Test-Path -LiteralPath $publishDir) { Remove-Item -LiteralPath $publishDir -Recurse -Force }
+        Remove-StagedDirectory $publishDir
 
         & dotnet publish (Join-Path $repo 'src/Parakeet.App') `
             --configuration Release -r $Runtime -o $publishDir --nologo "-p:Version=$Version"
@@ -452,14 +352,11 @@ foreach ($channel in $Channels) {
         throw "$publishDir has no $mainExe. Publishing produced something this cannot package."
     }
 
-    # Check native PE version resources on Windows, where FileVersionInfo can read them.
-    # This also catches a reused publish whose version differs from the requested package.
-    if ($IsWindows) {
-        $productVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($mainExePath).ProductVersion
-        $publishedVersion = ($productVersion -split '\+')[0]
-        if ($publishedVersion -ne $Version) {
-            throw "$mainExe reports version '$productVersion', but this package is $Version. Republish with -p:Version=$Version."
-        }
+    # A reused publish must carry the requested version as well.
+    $productVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($mainExePath).ProductVersion
+    $publishedVersion = ($productVersion -split '\+')[0]
+    if ($publishedVersion -cne $Version) {
+        throw "$mainExe reports version '$productVersion', but this package is $Version. Republish with -p:Version=$Version."
     }
 
     $mainExeBytes = (Get-Item -LiteralPath $mainExePath).Length
@@ -479,14 +376,18 @@ foreach ($channel in $Channels) {
     # archive copied in first would be deleted by the very next run with -SkipPython.
     $bundleDir = $bundleStagingDir
     if ($SkipPython) {
+        foreach ($name in @('python-bundle.zip', 'python-bundle.json')) {
+            $staleBundle = Join-Path $publishDir $name
+            if (Test-Path -LiteralPath $staleBundle -PathType Leaf) {
+                Remove-Item -LiteralPath $staleBundle -Force
+            }
+        }
         Write-Note 'not bundling Python: -SkipPython — speaker labelling and translation will be dead in this build'
     }
     elseif (-not $bundleAssembled) {
         # Never reused between runs. The staging directory is outside the publish now, so nothing
         # else clears it, and a bundle left over from a previous version would ship silently.
-        if (Test-Path -LiteralPath $bundleStagingRoot) {
-            Remove-Item -LiteralPath $bundleStagingRoot -Recurse -Force
-        }
+        Remove-StagedDirectory $bundleStagingRoot
 
         & (Join-Path $PSScriptRoot 'bundle-python.ps1') -Destination $bundleStagingDir
         if ($LASTEXITCODE -ne 0) { throw "Assembling the bundled Python failed for channel '$channel'." }
@@ -501,13 +402,13 @@ foreach ($channel in $Channels) {
     # — is checkable in a way an --exclude regex is not.
     $nativeRoot = Join-Path $publishDir "native/$Runtime"
     if (Test-Path -LiteralPath $nativeRoot) {
-        foreach ($present in Get-ChildItem -LiteralPath $nativeRoot -Directory) {
+        foreach ($present in Get-ChildItem -LiteralPath $nativeRoot -Directory -Force) {
             # Only a backend this channel does not promise. Anything else under native/<rid>/ is a
             # drop every channel carries — or something added later that this script has never
             # heard of, which is not a reason to delete it. See $everyBackend.
             if ($present.Name -in $everyBackend -and $present.Name -notin $backends) {
                 Write-Note "dropping native/$Runtime/$($present.Name) — not in channel '$channel'"
-                Remove-Item -LiteralPath $present.FullName -Recurse -Force
+                Remove-StagedDirectory $present.FullName
             }
         }
     }
@@ -529,10 +430,10 @@ foreach ($channel in $Channels) {
     $llmBackends = $llmBackendsFor[$channel]
     $llmRoot = Join-Path $nativeRoot 'llm'
     if (Test-Path -LiteralPath $llmRoot) {
-        foreach ($present in Get-ChildItem -LiteralPath $llmRoot -Directory) {
+        foreach ($present in Get-ChildItem -LiteralPath $llmRoot -Directory -Force) {
             if ($present.Name -in $everyBackend -and $present.Name -notin $llmBackends) {
                 Write-Note "dropping native/$Runtime/llm/$($present.Name) — not in channel '$channel'"
-                Remove-Item -LiteralPath $present.FullName -Recurse -Force
+                Remove-StagedDirectory $present.FullName
             }
         }
     }
@@ -782,199 +683,72 @@ foreach ($channel in $Channels) {
             -Destination (Join-Path $publishDir 'python-bundle.json') -Force
     }
 
+    # The publish is the exact input to Inno Setup. Verify the channel exclusions before compiling.
+    $llmInside = @(Get-ChildItem -LiteralPath $llmRoot -Directory -Force | Select-Object -ExpandProperty Name)
+    $unexpectedLlm = @($llmInside | Where-Object { $_ -notin $llmBackends })
+    if ($unexpectedLlm) {
+        throw "Channel '$channel' would ship unexpected llama-server backends: $($unexpectedLlm -join ', ')."
+    }
+    foreach ($model in $catalogue.models) {
+        if ($model.id -in $bundledModelIds -and $model.id -notin $bundledIdsFor[$channel] -and
+            (Test-Path -LiteralPath (Join-Path $bundledDir $model.fileName))) {
+            throw "Channel '$channel' excludes $($model.fileName), but the publish contains it."
+        }
+    }
+
+    $channelMarker = Join-Path $publishDir 'install-channel.txt'
+    $inventoryPath = Join-Path $publishDir 'install-files.txt'
+    $paths = @(
+        Get-ChildItem -LiteralPath $publishDir -Recurse -Force |
+            ForEach-Object {
+                if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "A linked path cannot enter the installer payload: $($_.FullName)"
+                }
+                if (-not $_.PSIsContainer) { [IO.Path]::GetRelativePath($publishDir, $_.FullName) }
+            } | Where-Object { $_ -notin @('install-channel.txt', 'install-files.txt') }
+        'install-channel.txt'
+        'install-files.txt'
+    )
+    Set-Content -LiteralPath $channelMarker -Value $channel -Encoding ascii
+    $paths | Sort-Object | Set-Content -LiteralPath $inventoryPath -Encoding utf8
+
     Write-Step "Packing '$channel' $Version"
+    $installerBase = "$packId-$channel-Setup"
+    $stagingDir = Join-Path $channelRoot 'installer'
+    New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
+    $stagedInstaller = Join-Path $stagingDir "$installerBase.exe"
+    if (Test-Path -LiteralPath $stagedInstaller -PathType Leaf) {
+        Remove-Item -LiteralPath $stagedInstaller -Force
+    }
 
-    # `[win]` is a System.CommandLine directive, not a flag, and it is what enables cross-building a
-    # Windows package from a non-Windows host — `--runtime win-x64` alone names the RID and on Linux
-    # is refused with "Not Supported". It is accepted on Windows too (verified against vpk 1.2.0),
-    # so it is passed unconditionally rather than behind an $IsWindows test.
-    $packArgs = @(
-        'vpk', '[win]', 'pack'
-        '--packId', $packId
-        '--packVersion', $Version
-        '--packDir', $publishDir
-        '--packTitle', $packTitle
-        '--packAuthors', 'Uindosill contributors'
-        '--mainExe', $mainExe
-        '--outputDir', $releaseDir
-        '--runtime', $Runtime
-        '--channel', $channel
-        # The mark, for Setup.exe and for the Add/Remove Programs row — the same file the
-        # application compiles into its own executable, so the installer and the thing it installs
-        # cannot drift apart. Generated by scripts/make-icon.ps1 and committed.
-        '--icon', $brandIcon
-        # Shown while Setup.exe unpacks. Velopack's installer asks no questions by design — there
-        # is no directory to choose and nothing to configure — so the splash is the whole of what a
-        # user sees, and an unbranded grey box is the difference between "installing" and "what is
-        # this". The mark alone: the window says the name a second later.
-        '--splashImage', $brandSplash
-        # vpk checks nuget.org for a newer vpk on every run. A packaging step that reaches the
-        # network to talk about itself is a packaging step that fails when nuget.org does.
-        '--skip-updates'
+    $compilerArgs = @(
+        '/Qp'
+        "/O$stagingDir"
+        "/F$installerBase"
+        "/DPackageId=$packId"
+        "/DPackageTitle=$packTitle"
+        "/DMainExe=$mainExe"
+        "/DProductVersion=$Version"
+        "/DNumericVersion=$numericVersion"
+        "/DBrandIcon=$brandIcon"
+        "/DPublishDir=$publishDir"
+        $installerScript
     )
-    if ($ReleaseNotes) { $packArgs += @('--releaseNotes', $ReleaseNotes) }
-
-    # No --framework: this publish is self-contained, and passing one would have Setup.exe download
-    # a runtime the application does not need — it is also the only thing that would make Setup.exe
-    # touch the network at all. No --signParams and no --signTemplate: v1.0 is unsigned by decision.
-    & dotnet @packArgs
-    if ($LASTEXITCODE -ne 0) { throw "vpk pack failed for channel '$channel'." }
-
-    $built += [PSCustomObject]@{
-        Channel = $channel; Backends = $backends; ReleaseDir = $releaseDir; PublishDir = $publishDir
-    }
-}
-
-Write-Step 'Reading the packages back'
-
-# Nothing above proves what is inside the nupkg, and the difference between the two channels is
-# exactly that. Both are opened and their native payload listed against the table at the top.
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-$failures = @()
-
-foreach ($entry in $built) {
-    $channel = $entry.Channel
-
-    # Velopack suffixes every file of a non-default channel and leaves the default channel's names
-    # bare, which is what lets both live on one GitHub release without colliding. Observed, not
-    # assumed — see docs/UNPROVEN.md.
-    $suffix = if ($channel -eq 'win') { '' } else { "-$channel" }
-
-    $expected = @(
-        "$packId-$Version$suffix-full.nupkg"
-        "$packId-$channel-Setup.exe"
-        "releases.$channel.json"
-    )
-
-    Write-Host "`n   channel '$channel'" -ForegroundColor Green
-
-    foreach ($name in $expected) {
-        $path = Join-Path $entry.ReleaseDir $name
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            $failures += "channel '$channel': $name was not produced."
-            continue
-        }
-
-        # Length as well as existence: packaging/releases is never cleaned between runs, so an
-        # interrupted earlier run can leave a zero-byte file that Test-Path is perfectly happy with.
-        $size = (Get-Item -LiteralPath $path).Length
-        if ($size -eq 0) {
-            $failures += "channel '$channel': $name is zero bytes — left by an interrupted run, not built by this one."
-            continue
-        }
-        Write-Host ("     {0,-54} {1,13:N0} bytes" -f $name, $size)
+    & $InnoSetupCompiler @compilerArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedInstaller -PathType Leaf)) {
+        throw "Inno Setup did not produce an installer for channel '$channel'."
     }
 
-    $nupkg = Join-Path $entry.ReleaseDir "$packId-$Version$suffix-full.nupkg"
-    if (-not (Test-Path -LiteralPath $nupkg)) { continue }
-
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($nupkg)
-    try {
-        $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-
-        $directories = @($names |
-            ForEach-Object { if ($_ -match "native/$Runtime/([^/]+)/") { $Matches[1] } } |
-            Sort-Object -Unique)
-
-        # Backend directories only. The companions — tools, ffmpeg, mpv — live beside them and are
-        # checked below on their own terms; counting them here would report every one of them as a
-        # backend this channel does not promise, which is the same conflation that made the prune
-        # delete them.
-        $inside = @($directories | Where-Object { $_ -in $everyBackend })
-
-        $missing = @($entry.Backends | Where-Object { $_ -notin $inside })
-        $extra = @($inside | Where-Object { $_ -notin $entry.Backends })
-
-        if ($missing) {
-            $failures += "channel '$channel': the package is missing backend(s) $($missing -join ', ')."
-        }
-        if ($extra) {
-            $failures += "channel '$channel': the package carries backend(s) $($extra -join ', ') that " +
-                         "this channel does not promise — the point of two channels is that the default " +
-                         "download does not contain CUDA."
-        }
-
-        foreach ($backend in $entry.Backends) {
-            foreach ($file in @('parakeet.dll', 'LICENSE')) {
-                $wanted = "native/$Runtime/$backend/$file"
-                if (-not ($names | Where-Object { $_.EndsWith($wanted) })) {
-                    $failures += "channel '$channel': $wanted is not inside the package. parakeet.cpp is " +
-                                 "MIT and its LICENSE has to travel with the binary."
-                }
-            }
-        }
-
-        # And the three companions, inside the package rather than merely on disk before it. This is
-        # the check that would have stopped v1.0.0-rc.3: everything upstream of it passed while the
-        # package carried no yt-dlp, no ffmpeg and no libmpv.
-        foreach ($drop in $companionDrops) {
-            foreach ($file in $drop.Files) {
-                $wanted = "native/$Runtime/$($drop.Directory)/$file"
-                if (-not ($names | Where-Object { $_.EndsWith($wanted) })) {
-                    $failures += "channel '$channel': $wanted is not inside the package, so it would " +
-                                 "ship without $($drop.Feature)."
-                }
-            }
-        }
-
-        # The second stack, against its own half of the channel table: exactly the promised llm
-        # drops, no others, each with llama-server.exe and the MIT text inside the package.
-        # Deliberately NOT filtered to $everyBackend: the prune deletes only names it knows,
-        # which is the direction that fails safely — so this check is what keeps a drop under a
-        # name nothing here recognises from shipping in every channel unflagged.
-        $llmInside = @($names |
-            ForEach-Object { if ($_ -match "native/$Runtime/llm/([^/]+)/") { $Matches[1] } } |
-            Sort-Object -Unique)
-        $llmPromised = $llmBackendsFor[$channel]
-
-        foreach ($backend in @($llmPromised | Where-Object { $_ -notin $llmInside })) {
-            $failures += "channel '$channel': the package is missing llm backend '$backend', so its " +
-                         "Ask panel's engine would never be available."
-        }
-        foreach ($backend in @($llmInside | Where-Object { $_ -notin $llmPromised })) {
-            $failures += "channel '$channel': the package carries llm backend '$backend' that this " +
-                         "channel does not promise."
-        }
-
-        foreach ($backend in $llmPromised) {
-            foreach ($file in @('llama-server.exe', 'LICENSE')) {
-                $wanted = "native/$Runtime/llm/$backend/$file"
-                if (-not ($names | Where-Object { $_.EndsWith($wanted) })) {
-                    $failures += "channel '$channel': $wanted is not inside the package. llama.cpp is " +
-                                 "MIT and its notice has to travel with the binaries."
-                }
-            }
-        }
-
-        # And the bundled weights, for the same reason: the opt-ins they serve degrade politely to
-        # "not installed yet", so a package that lost them would look exactly like a working one.
-        foreach ($id in $bundledIdsFor[$channel]) {
-            $entry = @($catalogue.models | Where-Object { $_.id -eq $id })[0]
-            $wanted = "models/$($entry.fileName)"
-            if (-not ($names | Where-Object { $_.EndsWith($wanted) })) {
-                $failures += "channel '$channel': $wanted is not inside the package, so '$($entry.displayName)' " +
-                             "would be a download again rather than something the installer carries."
-            }
-        }
-
-        # The excluded weight's absence is checked as positively as the others' presence: a weight
-        # that slipped back into win-cuda is the 2 GiB upload failure coming back silently.
-        foreach ($id in @($bundledModelIds | Where-Object { $_ -notin $bundledIdsFor[$channel] })) {
-            $entry = @($catalogue.models | Where-Object { $_.id -eq $id })[0]
-            $wanted = "models/$($entry.fileName)"
-            if ($names | Where-Object { $_.EndsWith($wanted) }) {
-                $failures += "channel '$channel': $wanted is inside the package, and the channel table " +
-                             "excludes it — that is the release asset limit decision not being applied."
-            }
-        }
-
-        Write-Host "     natives inside the package: $($inside -join ', ')"
-        Write-Host "     ask engine inside the package: llm/$($llmInside -join ', llm/')"
-        Write-Host "     companions inside the package: $((@($directories | Where-Object { $_ -notin $everyBackend -and $_ -ne 'llm' })) -join ', ')"
-        Write-Host "     weights inside the package: $($bundledIdsFor[$channel] -join ', ')"
+    $size = (Get-Item -LiteralPath $stagedInstaller).Length
+    if ($size -eq 0 -or $size -ge 2GB) {
+        throw "$installerBase.exe is $size bytes. Release assets must be nonempty and under 2 GiB."
     }
-    finally { $zip.Dispose() }
+    $installerVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($stagedInstaller).ProductVersion.TrimEnd()
+    if ($installerVersion -cne $Version) {
+        throw "$installerBase.exe reports version '$installerVersion', but this package is $Version."
+    }
+    Move-Item -LiteralPath $stagedInstaller -Destination $releaseDir -Force
+    Write-Host ("     {0,-54} {1,13:N0} bytes" -f "$installerBase.exe", $size)
 }
 
 Write-Step 'Packing the bundled Python as its own download'
@@ -993,12 +767,15 @@ Write-Step 'Packing the bundled Python as its own download'
 # building it twice would mean two artefacts that can disagree, and the one a user hand-unpacks
 # would be the one nobody checked against an install. The checks below therefore run over the file
 # the installer ships, which is the point.
-$bundleZip = Join-Path (Join-Path $OutputDirectory 'releases') 'uindosill-python-win-x64.zip'
+$bundleZip = Join-Path $releaseDir 'uindosill-python-win-x64.zip'
 
 # `$bundleAssembled` rather than the file's existence: `packaging/` is not cleaned between runs, so
 # an archive left by a previous build sits at that path and a `-SkipPython` run would publish it —
 # a stale bundle, in a release whose installers deliberately carry none.
 if (-not $bundleAssembled) {
+    if (Test-Path -LiteralPath $bundleZip -PathType Leaf) {
+        Remove-Item -LiteralPath $bundleZip -Force
+    }
     Write-Note 'no bundled Python was assembled, so no bundle download was packed (-SkipPython)'
 }
 else {
@@ -1022,6 +799,9 @@ else {
         }
 
         $size = (Get-Item -LiteralPath $bundleZip).Length
+        if ($size -eq 0 -or $size -ge 2GB) {
+            $failures += "The Python zip is $size bytes. Release assets must be nonempty and under 2 GiB."
+        }
         Write-Host ("     {0,-54} {1,13:N0} bytes" -f 'uindosill-python-win-x64.zip', $size)
         Write-Host "     $($names.Count) entries, the same archive the installer carries"
     }

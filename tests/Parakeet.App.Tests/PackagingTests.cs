@@ -3,20 +3,7 @@ using Parakeet.Core.Models;
 
 namespace Parakeet.App.Tests;
 
-/// <summary>
-/// The one thing about packaging that can destroy a user's data, held down by a test rather than
-/// by a comment.
-/// </summary>
-/// <remarks>
-/// Velopack installs a Windows application under <c>%LOCALAPPDATA%\{package id}</c> and its
-/// uninstall deletes that directory recursively, with no exclusion for anything an application put
-/// inside it. This product downloads 700 MB to 1.3 GiB of weights into
-/// <c>%LOCALAPPDATA%\Uindosill\models</c>, and a ~474 MB diariser is joining them. If the package
-/// id were "Uindosill", uninstalling would delete all of it, and nothing in the build would say so.
-/// Nothing removes that directory now: the uninstall hook that did was withdrawn on 2026-08-23
-/// (<c>docs/PHASES.md</c>), so this separation is once again the only thing standing between an
-/// uninstall and a user's weights.
-/// </remarks>
+/// <summary>The desktop installation's identity, layout, and separation from user data.</summary>
 public class PackagingIdentityTests
 {
     [Fact]
@@ -26,8 +13,7 @@ public class PackagingIdentityTests
 
         Assert.False(
             string.Equals(PackagingIdentity.PackageId, dataDirectoryName, StringComparison.OrdinalIgnoreCase),
-            $"The Velopack package id is '{PackagingIdentity.PackageId}' and the data directory is "
-            + $"'{dataDirectoryName}'. Equal means uninstall deletes every downloaded model.");
+            $"The installer package ID '{PackagingIdentity.PackageId}' matches the data directory name.");
     }
 
     [Fact]
@@ -61,10 +47,9 @@ public class PackagingIdentityTests
     [Fact]
     public void ARecursiveDeleteOfTheInstallRootLeavesTheModelsWhereTheyAre()
     {
-        // Not an assertion about strings: the two directories are rebuilt under a temporary root
-        // using the real path arithmetic, a model file is written, and the delete Velopack's
-        // uninstall performs is actually run against the install root.
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // Use the same relative directories as an installed copy under a temporary profile root.
+        var localAppData = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
         Assert.False(
             string.IsNullOrEmpty(localAppData),
             "This profile has no local application data directory, so neither path under test is the "
@@ -79,11 +64,10 @@ public class PackagingIdentityTests
             var install = Path.Combine(root, installRelative);
             var models = Path.Combine(root, modelsRelative);
 
-            // A plausible install: Velopack's own layout, plus files nothing knows about.
-            Directory.CreateDirectory(Path.Combine(install, "current", "native", "win-x64", "cpu"));
-            Directory.CreateDirectory(Path.Combine(install, "packages"));
-            File.WriteAllText(Path.Combine(install, "Update.exe"), "stub");
-            File.WriteAllText(Path.Combine(install, "current", "Uindosill.exe"), "stub");
+            Directory.CreateDirectory(Path.Combine(install, "native", "win-x64", "cpu"));
+            File.WriteAllText(Path.Combine(install, "unins000.exe"), "stub");
+            File.WriteAllText(Path.Combine(install, "unins000.dat"), "stub");
+            File.WriteAllText(Path.Combine(install, "Uindosill.exe"), "stub");
 
             Directory.CreateDirectory(models);
             var weights = Path.Combine(models, "parakeet-tdt-0.6b-v3-f16.gguf");
@@ -92,7 +76,7 @@ public class PackagingIdentityTests
             Directory.Delete(install, recursive: true);
 
             Assert.False(Directory.Exists(install));
-            Assert.True(File.Exists(weights), "The installer's own recursive delete took the weights with it.");
+            Assert.True(File.Exists(weights), "Removing the installation directory took the weights with it.");
             Assert.Equal("1.34 GiB of somebody's afternoon", File.ReadAllText(weights));
         }
         finally
@@ -101,6 +85,35 @@ public class PackagingIdentityTests
             {
                 Directory.Delete(root, recursive: true);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData("win", true)]
+    [InlineData("win-cuda", true)]
+    [InlineData("win-arm64", false)]
+    [InlineData(null, false)]
+    public void TheRunningImageAndInstallerFilesEstablishTheChannel(string? channel, bool expected)
+    {
+        var directory = TestTemp.NewDirectory("uindosill-redirected-install");
+        var executable = Path.Combine(directory, "Uindosill.exe");
+        File.WriteAllText(executable, "stub");
+        File.WriteAllText(Path.Combine(directory, "unins003.exe"), "stub");
+        if (channel is not null)
+        {
+            File.WriteAllText(Path.Combine(directory, "install-channel.txt"), $"{channel}\r\n");
+        }
+
+        Assert.Null(PackagingIdentity.FindInstallation(directory, directory, executable));
+        File.WriteAllText(Path.Combine(directory, "unins003.dat"), "stub");
+        Assert.Null(PackagingIdentity.FindInstallation(directory, directory, Path.Combine(directory, "dotnet.exe")));
+        Assert.Null(PackagingIdentity.FindInstallation(Path.Combine(directory, "elsewhere"), directory, executable));
+        var installation = PackagingIdentity.FindInstallation(directory, directory, executable);
+        Assert.Equal(expected, installation is not null);
+        if (expected)
+        {
+            Assert.Equal(directory, installation!.RootDirectory);
+            Assert.Equal(channel, installation.Channel);
         }
     }
 

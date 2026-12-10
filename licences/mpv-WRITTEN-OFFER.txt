@@ -82,7 +82,7 @@ Not everything in this application is GPL, and the GPL does not claim it.
     application's About window — Settings, then About Uindosill, then the
     Licences pane — and by `uindosill notice`.
 
-  · parakeet.cpp, ONNX Runtime, Avalonia, NAudio, CommunityToolkit.Mvvm, Velopack
+  · parakeet.cpp, ONNX Runtime, Avalonia, NAudio, CommunityToolkit.Mvvm
     and the bundled CPython and its packages carry their own permissive licences,
     which are compatible with the GPL and are listed in the same place.
 
