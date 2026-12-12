@@ -137,6 +137,21 @@ jobs:
             fi
           done
 
+      # An unchanged single-file bundle can skip the step that discovers loose files.
+      # A second publish must keep the native decoder, runtime libraries and notices.
+      - name: Check that republishing preserves the Windows runtime files
+        if: matrix.rid == 'win-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for project in Cli App; do
+            dir="out/${project,,}-win-x64"
+            find "$dir" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/before.txt"
+            dotnet publish "src/Parakeet.$project" -c Release -r win-x64 -o "$dir" --no-restore
+            find "$dir" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/after.txt"
+            diff -u "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt"
+          done
+
       # The vendoring step above put the natives in native/; this checks they came out the other
       # side, in both apps, in the layout the loader searches. LICENSE is asserted alongside the
       # binary because transcribe.cpp is MIT and build/NativeAssets.targets exists partly to carry that

@@ -29,6 +29,7 @@
     <None Include="$(MSBuildThisFileDirectory)../licences/*"
           Link="licences/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest"
+          ExcludeFromSingleFile="true"
           Visible="false" />
   </ItemGroup>
 

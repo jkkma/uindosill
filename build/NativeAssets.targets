@@ -41,6 +41,7 @@
                    $(MSBuildThisFileDirectory)../native/win-x64/cuda/**"
           Link="native/%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest"
+          ExcludeFromSingleFile="true"
           Visible="false" />
   </ItemGroup>
 

@@ -11,7 +11,7 @@
     from the other direction. targets is imported at the BOTTOM, after the project body.
 
     Verify with: dotnet publish src/Parakeet.Cli -c Release -r win-x64 -o out
-    A self-contained publish has hundreds of files. Eleven means this stopped working.
+    CI checks the executable size and the native libraries shipped beside it.
   -->
   <!--
     Gated on RuntimeIdentifier as well as IsPublishableApp. A plain `dotnet build` sets no RID, and
@@ -57,5 +57,22 @@
 
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <!--
+    When the .NET SDK skips an unchanged single-file bundle, it also skips discovering
+    which files the bundler left outside it. Publish cleanup then deletes those files.
+    Keep package natives and sidecars in the publish list on every invocation. The
+    vendored libraries and notices carry the same metadata on their None items.
+  -->
+  <Target Name="KeepLoosePublishFiles" BeforeTargets="_ComputeFilesToBundle"
+          Condition="'$(IsPublishableApp)' == 'true' and '$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(ResolvedFileToPublish.AssetType)' == 'native'
+                                        or '%(ResolvedFileToPublish.Extension)' == '.pdb'
+                                        or '%(ResolvedFileToPublish.RelativePath)' == 'cuda-pack.json'">
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 
 </Project>
