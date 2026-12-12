@@ -27,7 +27,7 @@ so.
 
 ```bash
 dotnet build Uindosill.slnx -c Release   # must be 0 warnings: TreatWarningsAsErrors is on
-dotnet test  Uindosill.slnx -c Release   # 1962 tests, no weights, no display, no network
+dotnet test  Uindosill.slnx -c Release   # 1972 tests, no weights, no display, no network
 python3 scripts/check-diariser-auto.py   # what the diariser's `auto` elects; CI runs it too
 python3 scripts/check-python-launch.py   # isolated package precedence and UTF-8; no weights
 python3 scripts/check-test-counts.py     # the counts above, against the run that just happened
@@ -53,7 +53,7 @@ exit code is the number of errors, each named:
 pwsh -NoProfile -Command '$e = @(); Get-ChildItem scripts/*.ps1 | ForEach-Object { $t = $err = $null; [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$err) > $null; $e += $err }; $e | ForEach-Object { "{0}: {1}" -f $_.Extent.File, $_.Message }; exit $e.Count'
 ```
 
-**Nine of those 1962 tests skip themselves.** Two are platform-specific: the Media Foundation
+**Nine of those 1972 tests skip themselves.** Two are platform-specific: the Media Foundation
 extension list, and the uninstall cleanup's link test, which needs developer mode on Windows and so
 skips on Windows and runs on Linux. The other seven are asked for by name, because a count that
 depends on what is installed cannot be written into a document CI checks:
@@ -121,8 +121,9 @@ dotnet run --project tools/measure-lines -c Release   # exit code is the number 
 unverified code — an earlier handoff said the sandbox had no SDK, and acting on that would have
 shipped a red build.
 
-What a container still cannot do is transcribe anything real: that needs the Windows natives and
-a model, neither of which is in the clone. `--fake` exercises the whole pipeline without them.
+A Linux x64 container can transcribe WAV files on CPU with the matching transcribe.cpp
+libraries and Cohere weights. See [the native pins](docs/NATIVE-BINARIES.md) and
+[model pins](docs/MODELS.md). The clone omits both. Use `--fake` for a run without them.
 
 The Windows release workflow runs `scripts/check-installed-release.ps1` on a disposable runner.
 It captures the staged payload hashes, installs the standard flavour, switches to CUDA and back

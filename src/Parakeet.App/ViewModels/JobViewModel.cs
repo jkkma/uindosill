@@ -378,18 +378,25 @@ public sealed partial class JobViewModel : ObservableObject
     /// <summary>
     /// Puts the row back to waiting, so the file can be run again.
     /// </summary>
-    /// <remarks>
-    /// Everything a run left on the row goes, not only the state: a row that says "Waiting" while
-    /// still showing the last run's transcript, its progress bar full and its old output files
-    /// listed is describing a run that is no longer happening.
-    /// </remarks>
-    public void Reset()
+    /// <param name="keepTranscript">Keep the last successful result visible until a new one is ready.</param>
+    public void Reset(bool keepTranscript = false)
     {
         State = JobState.Pending;
-        Status = "Waiting";
         Progress = 0;
         IsIndeterminate = false;
         Error = null;
+        if (keepTranscript && Document is not null)
+        {
+            Status = "Waiting · previous transcript shown";
+            return;
+        }
+
+        Status = "Waiting";
+        ClearTranscript();
+    }
+
+    private void ClearTranscript()
+    {
         Warning = null;
         SpeakerProvenance = null;
         TranslationProvenance = null;
@@ -439,6 +446,20 @@ public sealed partial class JobViewModel : ObservableObject
         IsIndeterminate = false;
         Progress = 100;
         Error = result.Error;
+        if (Document is not null)
+        {
+            if (result.Document is null)
+            {
+                Status = result.State == JobState.Cancelled
+                    ? "Cancelled · previous transcript kept"
+                    : "Failed · previous transcript kept";
+                return;
+            }
+
+            // A successful retry may have different optional passes and speaker identities.
+            ClearTranscript();
+        }
+
         OutputFiles.Clear();
         OutputFiles.AddRange(result.OutputFiles);
 

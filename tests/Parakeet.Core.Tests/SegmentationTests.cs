@@ -88,6 +88,24 @@ public class StreamingSegmenterTests
         }
     }
 
+    [Theory]
+    [InlineData(5000)] // A 30 ms frame would round the cap up to 5.01 seconds.
+    [InlineData(120)]  // The default onset and pre-roll together exceed this cap.
+    public void ShortFixedWindowsStayWithinTheCapAndKeepEverySample(int milliseconds)
+    {
+        var samples = TestAudio.Build((6, true));
+        var options = VoiceActivityOptions.Disabled with
+        {
+            MaxSegmentLength = TimeSpan.FromMilliseconds(milliseconds),
+            ForcedSplitSearchWindow = TimeSpan.Zero,
+        };
+
+        var (segments, _) = Run(samples, options);
+
+        Assert.All(segments, segment => Assert.True(segment.Duration <= options.MaxSegmentLength));
+        Assert.Equal(samples.Length, segments.Sum(segment => segment.Samples.Length));
+    }
+
     [Fact]
     public void ForcedCutsAreContiguousSoNoAudioIsLost()
     {

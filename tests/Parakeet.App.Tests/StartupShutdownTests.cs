@@ -218,6 +218,28 @@ public class StartupShutdownTests
         Assert.Equal(1, muxer.CallCount);
     }
 
+    [Fact]
+    public async Task JsonExportIncludesTheQuantisationReportedByTheLoadedEngine()
+    {
+        var provider = new GatedProvider();
+        provider.Engine.FinishLoad.TrySetResult();
+        var (main, tone) = Create(provider);
+        var queue = main.Transcribe;
+        queue.OutputDirectory = Path.GetDirectoryName(tone)!;
+        queue.AddFiles([tone]);
+        foreach (var format in queue.Formats)
+        {
+            format.IsSelected = format.Id == "json";
+        }
+
+        await queue.StartCommand.ExecuteAsync(null);
+        queue.SelectedJob = Assert.Single(queue.Jobs);
+        await queue.ExportFilesCommand.ExecuteAsync(null);
+
+        using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(Path.ChangeExtension(tone, ".json")));
+        Assert.Equal("q8_0", json.RootElement.GetProperty("quantisation").GetString());
+    }
+
     private static (MainWindowViewModel Main, string Tone) Create(GatedProvider provider, IMediaUrlFetcher? fetcher = null)
     {
         var directory = TestTemp.NewDirectory("uindosill-startup-shutdown");
@@ -242,7 +264,7 @@ public class StartupShutdownTests
         public int DecodeCount { get; private set; }
         public EngineCapabilities Capabilities { get; } = new()
         {
-            EngineName = "controlled", ModelId = "controlled", Backend = ComputeBackend.Cpu,
+            EngineName = "controlled", ModelId = "controlled", Backend = ComputeBackend.Cpu, Quantisation = "q8_0",
         };
 
         public async ValueTask LoadAsync(CancellationToken ct = default)

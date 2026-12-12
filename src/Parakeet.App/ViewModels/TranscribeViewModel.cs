@@ -407,6 +407,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsModelLoaded));
                 OnPropertyChanged(nameof(CanStart));
+                OnPropertyChanged(nameof(CanRunAgain));
                 OnPropertyChanged(nameof(StartHint));
 
                 // A load changes which recogniser is resident, and since 2026-09-04 that decides
@@ -750,6 +751,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(IsModelInstalled));
         OnPropertyChanged(nameof(CanStart));
+        OnPropertyChanged(nameof(CanRunAgain));
         OnPropertyChanged(nameof(StartHint));
     }
 
@@ -1233,7 +1235,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// for why that is a button of its own rather than something Start decides.
     /// </summary>
     public bool CanRunAgain => !_isShuttingDown && !IsRunning && !IsFetchingUrl
-        && Jobs.Any(job => job.State == JobState.Completed);
+        && Jobs.Any(job => job.State == JobState.Completed) && (IsModelLoaded || IsModelInstalled);
 
     /// <summary>
     /// True when there is an engine to run with: a session holding a model, or the sessionless
@@ -1545,7 +1547,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Puts every row back to waiting and runs the whole queue again.
+    /// Runs the whole queue again, keeping each transcript until its replacement is ready.
     /// </summary>
     /// <remarks>
     /// Start runs what has not been run, so once every row says "Done" it is disabled, and there
@@ -1556,22 +1558,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// second copy of every output file.
     /// </remarks>
     [RelayCommand]
-    private Task RunAgainAsync()
-    {
-        if (_isShuttingDown || IsRunning || IsFetchingUrl || !HasJobs)
-        {
-            return Task.CompletedTask;
-        }
-
-        foreach (var job in Jobs)
-        {
-            job.Reset();
-        }
-
-        RefreshQueueState();
-        RefreshTranscriptPane();
-        return StartAsync();
-    }
+    private Task RunAgainAsync() => RunAsync(rerun: true);
 
     [RelayCommand]
     private void Cancel() => _cancellation?.Cancel();
@@ -1600,14 +1587,16 @@ public sealed partial class TranscribeViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task StartAsync()
+    private Task StartAsync() => RunAsync(rerun: false);
+
+    private async Task RunAsync(bool rerun)
     {
         if (_isShuttingDown || IsRunning || IsFetchingUrl || Jobs.Count == 0)
         {
             return;
         }
 
-        if (!HasWorkToDo)
+        if (!rerun && !HasWorkToDo)
         {
             StatusMessage = "Every file here is transcribed already: press 'Run again' to run them a second time.";
             return;
@@ -1621,7 +1610,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         try
         {
             IsRunning = true;
-            await StartCoreAsync(_selection(), cancellation.Token).ConfigureAwait(true);
+            await StartCoreAsync(_selection(), rerun, cancellation.Token).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -1636,7 +1625,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         }
     }
 
-    private async Task StartCoreAsync(EngineSelection selection, CancellationToken ct)
+    private async Task StartCoreAsync(EngineSelection selection, bool rerun, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (_session is not null)
@@ -1880,12 +1869,9 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
             StatusMessage = null;
 
-            // What has not been transcribed, which is not the same as what is in the queue. A row
-            // that finished keeps its transcript, its outputs and its "Done"; the alternative is
-            // that adding a fourth file to a queue of three re-decodes the three, which costs
-            // minutes a file and leaves 'name (2).txt' beside every original. Failed and cancelled
-            // rows are in here: pressing Start after a failure is how a person retries one.
-            var pending = Jobs.Where(vm => vm.State != JobState.Completed).ToList();
+            // Only Run again includes completed rows. Start retries failed and cancelled
+            // recordings alongside new files, leaving successful rows alone.
+            var pending = Jobs.Where(vm => rerun || vm.State != JobState.Completed).ToList();
             var alreadyDone = Jobs.Count - pending.Count;
 
             // Empty formats is the writer's documented "in memory only": a run produces the
@@ -1897,18 +1883,19 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 Formats = [],
             }).ToList();
 
-            foreach (var vm in pending)
-            {
-                vm.Reset();
-            }
-
-            RefreshTranscriptPane();
-
             // The user's count, carried into every file of the batch. Built once here rather than
             // per file so a batch cannot end up with two files labelled under different rules, and
             // built even when the opt-in is off, where it is never read.
             var speakerOptions = new SpeakerLabellingOptions { SpeakerCount = SpeakerCount };
             speakerOptions.Validate();
+            ct.ThrowIfCancellationRequested();
+
+            foreach (var vm in pending)
+            {
+                vm.Reset(keepTranscript: true);
+            }
+
+            RefreshTranscriptPane();
 
             var runner = new BatchTranscriptionRunner(
                 (job, _, token) => RunJobAsync(engine, labeller, translator, tidier, job, options, speakerOptions, token));
@@ -1973,7 +1960,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
     private TranscriptionOptions BuildOptions()
     {
-        var cap = TimeSpan.FromSeconds(Math.Clamp(MaxSegmentSeconds, 5, 60));
+        var cap = TimeSpan.FromSeconds(Math.Clamp(MaxSegmentSeconds, 5, 30));
         var vad = (UseFixedWindows ? VoiceActivityOptions.Disabled : VoiceActivityOptions.Default) with
         {
             MaxSegmentLength = cap,
@@ -2008,6 +1995,9 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
         await using var audio = AudioSources.Open(job.InputPath);
 
+        // Keep the last finished transcript (including speaker edits) visible through a retry.
+        // Streaming replacement lines into it would leave a mixture if the retry failed.
+        var replacing = vm.Document is not null;
         var progress = new Progress<TranscriptionProgress>(vm.Apply);
         var segments = new List<TranscriptSegment>();
 
@@ -2036,7 +2026,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
         var landed = new System.Collections.Concurrent.ConcurrentQueue<(int Index, TidyOutcome Outcome)>();
         await using var stage = tidier is null
             ? null
-            : new TidyStage(tidier, TidyOptions.Default, (index, outcome) => landed.Enqueue((index, outcome)), ct);
+            : new TidyStage(tidier, TidyOptions.Default,
+                replacing ? null : (index, outcome) => landed.Enqueue((index, outcome)), ct);
 
         // Per segment index, the rows drawn for it, so a tidied line can find the spoken rows it
         // replaces; and the outcomes that landed before their segment was drawn at all.
@@ -2089,6 +2080,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
         void Publish()
         {
+            if (replacing)
+            {
+                return;
+            }
+
             vm.Transcript = text.ToString();
 
             // Appended rather than rebuilt: the collection is what the pane is bound to, and
@@ -2147,7 +2143,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
         await foreach (var segment in engine.TranscribeAsync(audio, options, progress, ct).ConfigureAwait(true))
         {
             segments.Add(segment);
-            text.Append(segment.Text).Append(' ');
+            if (!replacing)
+            {
+                text.Append(segment.Text).Append(' ');
+            }
+
             stage?.Enqueue(segment);
 
             if (lastPublished.ElapsedMilliseconds >= TranscriptRefreshMilliseconds)
@@ -2299,6 +2299,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             var completion = stage.CompleteAsync();
             while (await Task.WhenAny(completion, Task.Delay(TranscriptRefreshMilliseconds, ct)).ConfigureAwait(true) != completion)
             {
+                ct.ThrowIfCancellationRequested();
                 var pending = stage.Pending;
                 vm.BeginPass(pending == 1 ? "Tidying the last line" : $"Tidying, {pending} lines to go");
                 Publish();
@@ -2352,6 +2353,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
         // The pane switcher is drawn for a row that has more than one document; a row whose
         // translation failed has one, so it gets no switcher rather than two panes of the same text.
+        ct.ThrowIfCancellationRequested();
         vm.Complete(result, translated ? transcribed : null);
         RefreshTranscriptPane();
 

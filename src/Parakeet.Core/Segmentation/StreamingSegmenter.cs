@@ -103,7 +103,8 @@ public sealed class StreamingSegmenter
         _minSilenceFrames = FramesFor(_options.MinSilenceDuration, minimum: 1);
         _preRollFrames = FramesFor(_options.PaddingBefore, minimum: 0);
         _postRollFrames = FramesFor(_options.PaddingAfter, minimum: 0);
-        _maxSegmentFrames = Math.Max(2, FramesFor(_options.MaxSegmentLength, minimum: 2));
+        // Round down so the final whole frame cannot extend a decode past the cap.
+        _maxSegmentFrames = Math.Max(2, (int)Math.Floor(_options.MaxSegmentLength.TotalSeconds * sampleRate / _frameSamples));
         _minSegmentFrames = FramesFor(_options.MinSegmentLength, minimum: 1);
         _splitSearchFrames = Math.Clamp(FramesFor(_options.ForcedSplitSearchWindow, minimum: 1), 1, _maxSegmentFrames - 1);
 
@@ -173,6 +174,9 @@ public sealed class StreamingSegmenter
 
         if (_state == State.Speech || _speechRun > 0)
         {
+            // A short final utterance may still be waiting for the onset threshold.
+            SplitAtCap(completed);
+
             // In fixed-window mode this branch always holds — every frame is speech by fiat —
             // and the flag says so rather than claiming a detection nothing made.
             EmitFrames(_frameDb.Count, completed, speechDetected: _options.Enabled);
@@ -295,6 +299,11 @@ public sealed class StreamingSegmenter
         {
             ProcessSpeechFrame(isSpeech, completed);
         }
+
+        if (_state == State.Speech)
+        {
+            SplitAtCap(completed);
+        }
     }
 
     /// <summary>
@@ -381,13 +390,16 @@ public sealed class StreamingSegmenter
                 _state = State.Idle;
                 _speechRun = 0;
                 _silenceRun = 0;
-                return;
             }
         }
+    }
 
-        if (_frameDb.Count >= _maxSegmentFrames)
+    private void SplitAtCap(List<AudioSegment> completed)
+    {
+        // Onset and pre-roll can already span several short windows when the gate opens.
+        while (_frameDb.Count >= _maxSegmentFrames)
         {
-            var cut = FindQuietestFrame(_frameDb.Count - _splitSearchFrames, _frameDb.Count);
+            var cut = FindQuietestFrame(_maxSegmentFrames - _splitSearchFrames, _maxSegmentFrames);
 
             // A cap cut mid-utterance is still detected speech — the clock placed the cut, the
             // detector affirmed the content — so the flag follows the mode, not the cut: in

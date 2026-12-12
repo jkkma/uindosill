@@ -121,7 +121,7 @@ internal static class Commands
                 Name = "max-segment",
                 TakesValue = true,
                 ValueName = "seconds",
-                Help = "Segment length cap in seconds. Default 30. Raising it is a correctness risk.",
+                Help = "Segment length cap in seconds. Default and maximum 30.",
             },
             new OptionSpec
             {

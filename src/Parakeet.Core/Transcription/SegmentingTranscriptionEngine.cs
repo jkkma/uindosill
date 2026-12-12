@@ -75,6 +75,13 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
 
         await LoadAsync(ct).ConfigureAwait(false);
 
+        // A requested cap can shorten the decoder's window, never extend it.
+        var limit = Capabilities.MaxSingleDecodeLength;
+        if (options.MaxSegmentLength > limit)
+        {
+            options = options with { MaxSegmentLength = limit };
+        }
+
         var vad = options.SegmentationOptions();
 
         // One detector stream per recording, at the recording's own rate, closed with it: the

@@ -266,7 +266,9 @@ public sealed class BatchTranscriptionRunner
 
             try
             {
-                results.Add(await _run(job, jobProgress, ct).ConfigureAwait(false));
+                // Each callback must start on the caller's context. The desktop callback updates
+                // bound collections and creates its progress reporter there for every recording.
+                results.Add(await _run(job, jobProgress, ct).ConfigureAwait(true));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

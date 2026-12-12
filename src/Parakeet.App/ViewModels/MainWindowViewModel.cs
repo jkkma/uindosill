@@ -143,15 +143,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             () => new EngineSelection
             {
                 Backend = Backend,
-
-                // The highlighted row only when it is one that can transcribe, and the catalogue's
-                // recommendation otherwise. The Models list holds the diariser and the translator
-                // too, and highlighting one of those to read its licence used to make this
-                // selection name a model Start cannot run — which mattered the moment Start began
-                // loading for itself rather than refusing.
-                Model = Models.SelectedDescriptor is { Task: ModelTask.Transcription } chosen
-                    ? chosen
-                    : modelCatalog.Recommended,
+                Model = Models.SelectedRecogniser ?? modelCatalog.Recommended,
             },
             Session,
             fetcher,
@@ -251,6 +243,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             if (e.PropertyName == nameof(ModelsViewModel.Selected))
             {
+                Transcribe.RefreshModelAvailability();
                 Transcribe.RefreshTranslationAvailability();
             }
         };

@@ -8,6 +8,31 @@ namespace Parakeet.Core.Tests;
 
 public class FakeEngineTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALongerRequestedWindowCannotExceedTheEngineLimit(bool detectSpeech)
+    {
+        var audio = new ArrayAudioSource(TestAudio.Build((65, true)));
+        await using var engine = new FakeTranscriptionEngine();
+        var options = new TranscriptionOptions
+        {
+            MaxSegmentLength = TimeSpan.FromSeconds(60),
+            VoiceActivity = detectSpeech ? VoiceActivityOptions.Default : VoiceActivityOptions.Disabled,
+        };
+
+        var document = await TranscriptionRunner.RunAsync(engine, audio, options);
+
+        Assert.True(document.Segments.Count >= 3);
+        Assert.All(document.Segments, segment =>
+            Assert.InRange(segment.Duration, TimeSpan.Zero, engine.Capabilities.MaxSingleDecodeLength));
+        Assert.Equal(audio.Duration, document.Segments[^1].End);
+        for (var i = 1; i < document.Segments.Count; i++)
+        {
+            Assert.Equal(document.Segments[i - 1].End, document.Segments[i].Start);
+        }
+    }
+
     [Fact]
     public async Task ProducesOneSegmentPerUtteranceWithShiftedWordTimings()
     {

@@ -2199,7 +2199,7 @@
                 <CheckBox Content="Fixed windows instead of speech detection"
                           IsChecked="{Binding UseFixedWindows}" />
                 <TextBlock Text="Segment cap" Classes="secondary" VerticalAlignment="Center" />
-                <NumericUpDown Value="{Binding MaxSegmentSeconds}" Minimum="5" Maximum="60"
+                <NumericUpDown Value="{Binding MaxSegmentSeconds}" Minimum="5" Maximum="30"
                                Increment="5" Width="110" FormatString="0 's'" />
               </StackPanel>
 
@@ -2232,7 +2232,7 @@
                    The cap is also applied to fixed windows. -->
               <TextBlock Name="SegmentationNote" Classes="fine meta" MaxWidth="640"
                          HorizontalAlignment="Left"
-                         Text="Speech detection splits at pauses. Fixed windows split at regular intervals. The default cap is 30 seconds." />
+                         Text="Speech detection splits at pauses. Fixed windows split at regular intervals. Each segment is at most 30 seconds." />
             </StackPanel>
 
               <!-- **All that is left of the reference line.** The identifiers went on 2026-09-07

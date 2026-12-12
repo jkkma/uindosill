@@ -163,8 +163,9 @@ public class OptionTabTests
         var cap = window.GetVisualDescendants().OfType<NumericUpDown>()
             .Single(n => n.FormatString == "0 's'");
 
-        cap.Value = 45;
-        Assert.Equal(45, viewModel.Transcribe.MaxSegmentSeconds);
+        Assert.Equal(30m, cap.Maximum);
+        cap.Value = 20;
+        Assert.Equal(20, viewModel.Transcribe.MaxSegmentSeconds);
 
         // The two extra passes are NOT here — they went back to the Transcribe tab beside the
         // queue they run over, and a copy surviving here would be two boxes for one setting.

@@ -544,6 +544,17 @@ public sealed partial class ModelsViewModel : ObservableObject
 
     public ModelDescriptor? SelectedDescriptor => Selected?.Descriptor;
 
+    // Browsing a translator or other optional model must leave the recogniser choice intact.
+    internal ModelDescriptor? SelectedRecogniser { get; private set; }
+
+    partial void OnSelectedChanged(ModelViewModel? value)
+    {
+        if (value is { IsTranscriptionModel: true })
+        {
+            SelectedRecogniser = value.Descriptor;
+        }
+    }
+
     /// <summary>
     /// What is in memory right now, in one line, naming the backend the engine reported rather
     /// than the one that was requested. Those differ when the native loader falls back, and the

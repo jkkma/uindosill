@@ -1194,6 +1194,200 @@ public class TranscribeViewModelTests
         Assert.Equal("Finished 2 files. 1 already transcribed and left alone.", viewModel.StatusMessage);
     }
 
+    [AvaloniaFact]
+    public async Task ASecondRecordingOpenedInAskCanFinishInTheBatch()
+    {
+        var directory = TestTemp.NewDirectory("asr-batch");
+        // Force the first job to yield, as the native decoder does.
+        var provider = new FakeEngineProvider(new FakeEngineOptions
+        {
+            PerSegmentDelay = TimeSpan.FromMilliseconds(100),
+        });
+        var main = new MainWindowViewModel(provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+        var window = new MainWindow { DataContext = main };
+        window.Show();
+        try
+        {
+            var queue = main.Transcribe;
+            queue.AddFiles([WriteWav(directory, "first.wav"), WriteWav(directory, "second.wav")]);
+            window.FindControl<RadioButton>("TabAsk")!.IsChecked = true;
+            main.Ask.IsRecordingsDrawerOpen = true;
+            window.UpdateLayout();
+            var drawer = window.FindControl<Border>("RecordingsDrawer")!;
+            drawer.GetVisualDescendants().OfType<ListBox>().Single().SelectedIndex = 1;
+            Assert.Same(queue.Jobs[1], main.Ask.SelectedRecording);
+            window.FindControl<RadioButton>("TabTranscribe")!.IsChecked = true;
+
+            await queue.StartCommand.ExecuteAsync(null);
+
+            Assert.Equal(JobState.Completed, queue.Jobs[0].State);
+            var second = queue.Jobs[1];
+            Assert.True(second.State == JobState.Completed, $"Second file {second.State}. {second.Error}");
+            Assert.True(second.CanExport);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public async Task ARefusedRerunRetainsTheLastExportableTranscript()
+    {
+        var directory = TestTemp.NewDirectory("asr-retry");
+        var provider = new FakeEngineProvider();
+        var main = new MainWindowViewModel(provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+        var queue = main.Transcribe;
+        queue.AddFiles([WriteWav(directory, "recording.wav")]);
+        await queue.StartCommand.ExecuteAsync(null);
+        var job = Assert.Single(queue.Jobs);
+        var original = job.Document;
+        Assert.NotNull(original);
+
+        await main.Session.UnloadAsync();
+        provider.ModelAvailable = false;
+        queue.RefreshModelAvailability();
+        Assert.False(queue.CanRunAgain);
+        // Exercise the command too, in case availability changed after the button was enabled.
+        await queue.RunAgainCommand.ExecuteAsync(null);
+
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.Same(original, job.Document);
+        Assert.True(job.CanExport);
+        Assert.NotEmpty(job.Lines);
+    }
+
+    [Fact]
+    public async Task AFailedRerunKeepsEditsAndOutputsUntilTheRetrySucceeds()
+    {
+        var (queue, directory) = Create();
+        var path = WriteWav(directory, "recording.wav");
+        queue.LabelSpeakers = true;
+        queue.SpeakerCount = 2;
+        queue.TranslateToEnglish = true;
+        queue.TidyUpTranscript = true;
+        queue.AddFiles([path]);
+        await queue.StartCommand.ExecuteAsync(null);
+        var job = Assert.Single(queue.Jobs);
+        queue.SelectedJob = job;
+        job.Speakers[0].Name = "Guest";
+        var original = job.Document;
+        var previousLine = job.Lines[0];
+        await queue.ExportFilesCommand.ExecuteAsync(null);
+        var outputs = job.OutputFiles.ToArray();
+        Assert.NotEmpty(outputs);
+
+        File.Delete(path);
+        queue.LabelSpeakers = false;
+        queue.TranslateToEnglish = false;
+        queue.TidyUpTranscript = false;
+        await queue.RunAgainCommand.ExecuteAsync(null);
+
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.NotEmpty(job.Error!);
+        Assert.True(queue.CanExportFiles);
+        Assert.Same(original, job.Document);
+        Assert.Same(previousLine, job.Lines[0]);
+        Assert.Equal("Guest", job.Speakers[0].Name);
+        Assert.Equal(outputs, job.OutputFiles);
+        Assert.True(job.HasTranslation);
+        Assert.True(job.HasTidy);
+
+        WriteWav(directory, "recording.wav");
+        await queue.StartCommand.ExecuteAsync(null);
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.NotSame(original, job.Document);
+        Assert.Empty(job.Speakers);
+        Assert.Empty(job.OutputFiles);
+        Assert.False(job.HasTranslation);
+        Assert.False(job.HasTidy);
+        Assert.Empty(job.TranslatedLines);
+        Assert.Empty(job.TidiedLines);
+    }
+
+    [AvaloniaFact]
+    public async Task CancellingARerunKeepsBothTheActiveAndWaitingTranscripts()
+    {
+        var directory = TestTemp.NewDirectory("asr-cancel");
+        var provider = new FakeEngineProvider(new FakeEngineOptions { PerSegmentDelay = TimeSpan.FromMilliseconds(100) });
+        var queue = new TranscribeViewModel(provider, () => new EngineSelection());
+        queue.AddFiles([WriteWav(directory, "first.wav"), WriteWav(directory, "second.wav")]);
+        await queue.StartCommand.ExecuteAsync(null);
+        var originals = queue.Jobs.Select(job => job.Document).ToArray();
+        var first = queue.Jobs[0];
+        first.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(JobViewModel.State) && first.State == JobState.Running)
+            {
+                queue.CancelCommand.Execute(null);
+            }
+        };
+
+        await queue.RunAgainCommand.ExecuteAsync(null);
+
+        Assert.All(queue.Jobs, (job, index) =>
+        {
+            Assert.Equal(JobState.Cancelled, job.State);
+            Assert.Same(originals[index], job.Document);
+            Assert.True(job.CanExport);
+            Assert.NotEmpty(job.Lines);
+        });
+    }
+
+    [AvaloniaFact]
+    public void BrowsingTheTranslatorKeepsTheChosenRecogniserAndJapanesePrompt()
+    {
+        var directory = TestTemp.NewDirectory("asr-choice");
+        var store = new LocalModelStore(directory);
+        var catalogue = ModelCatalog.Default;
+        var translator = catalogue.TranslationModels.Single(m => m.Languages.Contains("ja"));
+        foreach (var file in translator.Files)
+        {
+            var path = store.PathFor(translator, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "present");
+        }
+
+        // Only the alternative recogniser is installed. Falling back to the recommendation
+        // while browsing the translator would disable Start before the first load.
+        var model = catalogue.Recommended!;
+        var alternative = model with
+        {
+            Id = "alternative",
+            Files = [model.Files[0] with { FileName = "alternative.gguf" }],
+        };
+        File.WriteAllText(store.PathFor(alternative, alternative.Files[0]), "present");
+        var main = new MainWindowViewModel(new EngineProvider(store, () => true), store, catalogue, player: new FakeMediaPlayer());
+        var choice = new ModelViewModel(alternative, installed: true, hasStoredFiles: true);
+        main.Models.Models.Add(choice);
+        var window = new MainWindow { DataContext = main };
+        window.Show();
+        try
+        {
+            var queue = main.Transcribe;
+            queue.AddFiles([WriteWav(directory, "recording.wav")]);
+            var languages = window.FindControl<ComboBox>("SpokenLanguage")!;
+            languages.SelectedItem = TranscribeViewModel.SpokenLanguages.Single(c => c.Code == "ja");
+            Assert.False(queue.CanStart);
+            main.Models.Selected = choice;
+            Assert.True(queue.CanStart);
+            Assert.True(queue.CanTranslate);
+            queue.TranslateToEnglish = true;
+            main.Models.Selected = main.Models.Models.Single(m => m.Id == translator.Id);
+            window.UpdateLayout();
+
+            var start = window.GetVisualDescendants().OfType<Button>().Single(b => b.Content is "Start");
+            Assert.True(start.IsEnabled, queue.StartHint);
+            Assert.Equal("ja", queue.SpokenLanguage.Code);
+            Assert.True(queue.CanTranslate, queue.TranslationHint);
+            Assert.True(queue.TranslateToEnglish);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     [Fact]
     public async Task AFinishedQueueTurnsStartOffAndSaysWhichButtonRunsItAgain()
     {
