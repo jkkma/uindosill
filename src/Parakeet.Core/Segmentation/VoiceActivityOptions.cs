@@ -3,12 +3,6 @@ namespace Parakeet.Core.Segmentation;
 /// <summary>
 /// Settings for cutting audio into decodable pieces.
 /// </summary>
-/// <remarks>
-/// This is not a quality knob. Parakeet degrades on long single-pass audio and glues text
-/// across chunk boundaries well before the point where it collapses, so a file-transcription
-/// product that hands the model a whole recording produces quietly wrong output on exactly
-/// the inputs it exists to serve.
-/// </remarks>
 public sealed record VoiceActivityOptions
 {
     public static VoiceActivityOptions Default { get; } = new();
@@ -114,16 +108,12 @@ public sealed record VoiceActivityOptions
             throw new ArgumentOutOfRangeException(nameof(MaxSegmentLength), MaxSegmentLength, "Segment cap must hold at least four frames.");
         }
 
-        // Refused rather than warned about. Chunk-boundary text gluing on Parakeet is reported
-        // at 2.5-minute chunks and the model degrades outright past roughly 24 minutes, so a cap
-        // in this range does not produce a slower transcript — it produces a wrong one.
         if (MaxSegmentLength > TimeSpan.FromMinutes(5))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(MaxSegmentLength),
                 MaxSegmentLength,
-                "Segment caps beyond five minutes are past the point where Parakeet is known to degrade. " +
-                "The product cap is 30 seconds.");
+                "Segments longer than five minutes are unsupported. The default is 30 seconds.");
         }
 
         if (PaddingBefore < TimeSpan.Zero || PaddingAfter < TimeSpan.Zero)

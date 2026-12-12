@@ -17,13 +17,7 @@ public class ModelCatalogTests
         Assert.NotEmpty(catalog.Models);
         Assert.NotNull(catalog.Recommended);
 
-        // Which entry has which licence is not incidental: the transcription weights are CC BY 4.0,
-        // the translator is Apache-2.0, whose section 4(a) wants a copy of the licence rather than a
-        // link, and the two diarisers do not agree with each other. Asserting the exact set rather
-        // than "some licence is present" is what makes adding another a deliberate act.
-        Assert.All(
-            catalog.TranscriptionModels,
-            m => Assert.Equal("CC-BY-4.0", m.License));
+        Assert.Equal("Apache-2.0", Assert.Single(catalog.TranscriptionModels).License);
         // **The translators are asserted by id too, since 2026-09-04**, because the two are under
         // different licences and the second is the catalogue's first ShareAlike entry: CC BY-SA 4.0
         // section 3(b) binds the export this project publishes, where Apache-2.0 binds nothing of
@@ -165,7 +159,7 @@ public class ModelCatalogTests
                 {
                   "id": "collide", "family": "f", "displayName": "d", "quantisation": "f16",
                   "fileName": "a.gguf", "url": "https://example.invalid/a.gguf",
-                  "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3",
+                  "license": "Apache-2.0", "attributionId": "cohere-transcribe-2.0",
                   "languages": ["en"]
                 }
               ],
@@ -307,15 +301,14 @@ public class ModelCatalogTests
             catalog.TranslationModels.Select(m => m.Id));
         Assert.All(catalog.TranslationModels, m => Assert.False(m.Recommended));
 
-        // Each recogniser has exactly one translator that reads what it writes, and the token each
-        // needs in front of a source is declared: the many-to-one checkpoint's, and none for the
-        // single-direction one. A translator chosen by the wrong list would decode without a
-        // complaint, which is why the pairing is pinned here rather than left to the lists.
-        var european = catalog.TranslationModelsFor(catalog.Get("tdt-0.6b-v3-f16").Languages);
+        // Cohere covers languages from both translators as well as unsupported languages.
+        Assert.Empty(catalog.TranslationModelsFor(catalog.Recommended!.Languages));
+        Assert.Empty(catalog.TranslationModelsFor(["ar"]));
+        var european = catalog.TranslationModelsFor(["de"]);
         Assert.Equal(">>eng<<", Assert.Single(european).TargetToken);
         Assert.Equal("opus-mt-tc-bible-big-mul-en-fp32", european[0].Id);
 
-        var japanese = catalog.TranslationModelsFor(catalog.Get("parakeet-tdt-ctc-0.6b-ja-q8_0").Languages);
+        var japanese = catalog.TranslationModelsFor(["ja"]);
         Assert.Null(Assert.Single(japanese).TargetToken);
         Assert.Equal("fugumt-ja-en-fp32", japanese[0].Id);
 
@@ -660,7 +653,7 @@ public class LocalModelStoreTests
     [Theory]
     // A catalogue entry is that entry's to remove, through its descriptor — otherwise the two
     // removal paths could come to disagree about what an entry consists of.
-    [InlineData("tdt-0.6b-v3-f16.gguf")]
+    [InlineData("cohere-transcribe-2.0-Q8_0.gguf")]
     // Not weights at all. A stray file beside the models is not this method's to delete.
     [InlineData("notes.txt")]
     // Anything carrying a separator is refused rather than normalised, because this deletes.
@@ -673,7 +666,7 @@ public class LocalModelStoreTests
 
         // The catalogue-claimed name is written so the refusal is about the claim rather than
         // about the file being absent.
-        var claimed = Path.Combine(temp.Path, "tdt-0.6b-v3-f16.gguf");
+        var claimed = Path.Combine(temp.Path, "cohere-transcribe-2.0-Q8_0.gguf");
         File.WriteAllText(claimed, "weights");
 
         Assert.False(store.RemoveSideloaded(name, ModelCatalog.Default));
@@ -716,8 +709,8 @@ public class ModelInstallerTests
         Quantisation = "q8_0",
         Files = files,
         DirectoryName = directory,
-        License = "CC-BY-4.0",
-        AttributionIds = [Attributions.ParakeetTdt06BV3],
+        License = "Apache-2.0",
+        AttributionIds = [Attributions.CohereTranscribe2],
     };
 
     private static string Sha256Of(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
@@ -1072,7 +1065,7 @@ public class ModelInstallerTests
             {
               "id": "single-file", "family": "f", "displayName": "d", "quantisation": "q",
               "fileName": "nested/model.gguf", "url": "https://example.invalid/model.gguf",
-              "license": "CC-BY-4.0", "attributionIds": ["nvidia-parakeet-tdt-0.6b-v3"]
+              "license": "Apache-2.0", "attributionIds": ["cohere-transcribe-2.0"]
             }
           ]
         }

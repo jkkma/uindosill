@@ -197,7 +197,7 @@ public sealed record AppSettings
     /// <remarks>
     /// <para>
     /// <b>Separate from <see cref="Backend"/>, and it cannot be folded into it.</b> That one is the
-    /// recogniser's, whose backends are parakeet.cpp's — Vulkan, CUDA, CPU. The diariser is the
+    /// recogniser's, whose backends are transcribe.cpp's — Vulkan, CUDA, CPU. The diariser is the
     /// torch pyannote pipeline, whose providers are <c>cpu</c>, <c>cuda</c> and <c>webgpu</c> —
     /// the last through two ONNX graphs the application derives for itself. The two sets overlap
     /// only in the word "CPU" and mean different runtimes even there. One control offering the

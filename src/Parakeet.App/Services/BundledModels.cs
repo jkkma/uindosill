@@ -16,7 +16,7 @@ namespace Parakeet.App.Services;
 /// </para>
 /// <para>
 /// <b>What does not fit, and why the rule survives.</b> A GitHub release asset must be under 2 GiB.
-/// The recogniser is 1.34 GiB and the translator 1.34 GiB, so either one pushes the CUDA channel
+/// The recogniser is 2.19 GiB and the translator 1.34 GiB, so either one pushes the CUDA channel
 /// past that limit and both together push every channel past it. Those two stay downloads because
 /// of arithmetic, not principle.
 /// </para>

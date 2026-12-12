@@ -2,18 +2,20 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <RootNamespace>Parakeet.Engine.ParakeetCpp</RootNamespace>
+    <RootNamespace>Parakeet.Engine.Cohere</RootNamespace>
     <IsPackable>false</IsPackable>
     <!-- LibraryImport source generation. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- Owns the transcribe.cpp ABI for Cohere Transcribe 2. Audio supplies the 16 kHz resampler. -->
   <ItemGroup>
+    <ProjectReference Include="../Parakeet.Audio/Parakeet.Audio.csproj" />
     <ProjectReference Include="../Parakeet.Core/Parakeet.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Parakeet.Engine.ParakeetCpp.Tests" />
+    <InternalsVisibleTo Include="Parakeet.Engine.Cohere.Tests" />
   </ItemGroup>
 
 </Project>

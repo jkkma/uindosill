@@ -42,11 +42,6 @@ public sealed record FakeEngineOptions
 /// An engine that produces canned text on the real pipeline: real reading, real segmentation,
 /// real progress, real cancellation, no model.
 /// </summary>
-/// <remarks>
-/// Built early on purpose. Without it nothing downstream of the engine is testable until a
-/// 670 MB file is in place, and CI can never exercise the application end to end — which is
-/// how a UI ships with a job queue nobody has ever run.
-/// </remarks>
 public sealed class FakeTranscriptionEngine : SegmentingTranscriptionEngine
 {
     private readonly FakeEngineOptions _options;
@@ -141,7 +136,7 @@ public sealed class FakeTranscriptionEngine : SegmentingTranscriptionEngine
         // Both flags, because they answer different questions: EmitWordTimestamps is this fake's
         // own knob for simulating a model that produces no word timings, while WordTimestamps is
         // the caller's request on the options record — and the real engine honours the request
-        // (ParakeetCppEngine returns no words when it is off). A fake that emitted words anyway
+        // (CohereEngine returns no words when it is off). A fake that emitted words anyway
         // would pass tests, over word-dependent behaviour, that the real path fails; that is
         // exactly the fake-more-forgiving-than-the-device gap this class exists to close.
         if (!_options.EmitWordTimestamps || !options.WordTimestamps)

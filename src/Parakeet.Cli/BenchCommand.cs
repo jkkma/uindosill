@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Parakeet.Audio;
 using Parakeet.Core.Transcription;
-using Parakeet.Engine.ParakeetCpp;
+using Parakeet.Engine.Cohere;
 
 namespace Parakeet.Cli;
 
@@ -52,11 +52,11 @@ internal static class BenchCommand
         }
 
         var warmUp = !parsed.HasFlag("no-warmup");
-        var options = TranscriptionOptions.Default with { Language = parsed.Value("language") };
+        var options = TranscriptionOptions.Default with { Language = EngineFactory.ParseLanguage(parsed.Value("language")) };
 
         context.WriteLine($"file:     {path}");
         context.WriteLine($"machine:  {Environment.OSVersion.VersionString}, {Environment.ProcessorCount} logical processors");
-        context.WriteLine($"threads:  not settable, the parakeet.cpp ABI takes no thread count (recommended policy would be {DecodeThreadPlanner.Recommended()})");
+        context.WriteLine($"threads:  {DecodeThreadPlanner.Recommended()} (CPU)");
         context.WriteLine($"warm-up:  {(warmUp ? "yes" : "NO — the first pass below is inflated by arena allocation and graph construction")}");
         context.WriteLine();
         context.WriteLine("batch  pass  audio      decode     RTF     peak RSS");
@@ -81,11 +81,12 @@ internal static class BenchCommand
             var loadStopwatch = Stopwatch.StartNew();
             await engine.LoadAsync(ct).ConfigureAwait(false);
             loadStopwatch.Stop();
+            context.WriteLine($"engine:   {engine.Capabilities.EngineName}, {engine.Capabilities.ModelId}, backend {engine.Capabilities.Backend}");
 
             // Cold load is reported on its own line, never folded into a decode number: a
             // combined figure is the single easiest way to publish a real-time factor that
             // nobody else can reproduce.
-            var warmUpNote = engine is ParakeetCppEngine { WarmUpDuration: { } warm }
+            var warmUpNote = engine is CohereEngine { WarmUpDuration: { } warm }
                 ? string.Create(CultureInfo.InvariantCulture, $", warm-up decode {warm.TotalSeconds:0.000} s")
                 : string.Empty;
 
@@ -128,9 +129,7 @@ internal static class BenchCommand
 
         context.WriteLine();
         context.WriteLine(
-            "Numbers from one machine describe one machine. Nothing here has been measured against real weights " +
-            "on real Windows hardware, and no independent Parakeet benchmark on a 4–8 core mobile chip exists to " +
-            "compare against, so treat any figure you did not produce yourself as marketing.");
+            "Compare results only for the same recording, model, backend and machine.");
 
         return anyFailure ? ExitCodes.PartialFailure : ExitCodes.Success;
     }

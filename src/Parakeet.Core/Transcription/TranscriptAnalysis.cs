@@ -3,11 +3,8 @@ using System.Globalization;
 namespace Parakeet.Core.Transcription;
 
 /// <summary>
-/// The writing systems this model's languages are written in. parakeet-tdt-0.6b-v3 covers 25
-/// European languages, which between them need Latin, Cyrillic and Greek and nothing else, so
-/// those are the three worth telling apart. Anything else is <see cref="Other"/> rather than
-/// guessed at, and a run of digits or punctuation is <see cref="None"/> rather than forced into
-/// a script it does not have.
+/// Script categories used for transcript diagnostics. Letters outside the three named
+/// groups share <see cref="Other"/>. Digits and punctuation have no script here.
 /// </summary>
 public enum TextScript
 {
@@ -48,9 +45,7 @@ public sealed record TranscriptAnomaly
 /// <para><b>This measures the text, not the audio.</b> A script disagreement says the decoder
 /// emitted Cyrillic where the rest of the transcript is Latin. It does not say the speaker
 /// changed language, and on a model that mis-detects, the mis-detection is exactly what you are
-/// looking at. Read it as "look here", never as a language identification — the ABI reports no
-/// detected language at all (the decode JSON is text, frame_sec, words, tokens), so there is
-/// nothing here to identify one with.</para>
+/// looking at. The recogniser does not report a detected language in auto mode.</para>
 ///
 /// <para>No new threshold is invented. The confidence cutoff is
 /// <see cref="TranscriptionOptions.LowConfidenceThreshold"/>, the one knob the project already

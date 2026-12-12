@@ -5,7 +5,8 @@ using Parakeet.Audio;
 using Parakeet.Core.Models;
 using Parakeet.Core.Segmentation;
 using Parakeet.Core.Transcription;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere;
+using Parakeet.Engine.Cohere.Interop;
 using Parakeet.Engine.Python;
 using Parakeet.Engine.SileroVad;
 
@@ -145,15 +146,11 @@ internal static class DoctorCommand
         if (!anyWorking)
         {
             context.WriteLine(
-                "No backend loaded. Vendor a pinned parakeet.cpp release into native/<rid>/<backend> " +
-                "(docs/NATIVE-BINARIES.md) or set " + ParakeetNativeLibrary.DirectoryEnvironmentVariable + ".");
+                "No backend loaded. Vendor transcribe.cpp into native/<rid>/asr " +
+                "(docs/NATIVE-BINARIES.md) or set " + TranscribeNativeLibrary.DirectoryEnvironmentVariable + ".");
         }
 
-        context.WriteLine(
-            "A backend reported as 'crashed at load' is the AVX2 static-initialiser failure: the binary was built " +
-            "with an instruction-set baseline this CPU does not have, and it dies before any code of ours runs. " +
-            "Rebuild it with GGML_NATIVE=OFF (or GGML_CPU_ALL_VARIANTS for runtime dispatch); no amount of " +
-            "handling in this process can catch it.");
+        context.WriteLine("A probe checks module and device availability. Run a transcription to verify inference.");
 
         return ExitCodes.Success;
     }
@@ -253,9 +250,10 @@ internal static class DoctorCommand
                 $"crashed at load (exit {process.ExitCode}); see the note below");
         }
 
+        // ggml can log successfully loaded CPU modules before a GPU probe fails.
         var message = stderr.Trim();
-        var firstLine = message.Split('\n', 2)[0];
-        return $"unavailable: {(firstLine.Length == 0 ? "no message" : firstLine)}";
+        var lastLine = message[(message.LastIndexOf('\n') + 1)..];
+        return $"unavailable: {(lastLine.Length == 0 ? "no message" : lastLine)}";
     }
 
     /// <summary>The child half of <see cref="ProbeAsync"/>.</summary>
@@ -265,28 +263,10 @@ internal static class DoctorCommand
 
         try
         {
-            ParakeetNativeLibrary.Configure(backend, allowFallback: false, parsed.Value("native-dir"));
-            var abi = ParakeetNativeLibrary.EnsureLoadedAndCompatible();
-            context.WriteLine($"abi {abi} from {ParakeetNativeLibrary.LoadedPath}");
-
-            // Outside the C ABI, so a re-vendored build can silently lack it — and then a CUDA
-            // process is back to aborting on exit. Said here, where the binary is identified,
-            // and only when it is missing: every vendored build so far has it.
-            if (ParakeetNativeLibrary.ShutdownBackendAvailable == false)
-            {
-                context.WriteLine(
-                    "  no pk::shutdown_backend export: on cuda the process will abort with 0xC0000409 at " +
-                    "exit after a good run (docs/GOTCHAS.md, gotcha 19)");
-            }
-
+            context.WriteLine(TranscribeNativeLibrary.Probe(backend, parsed.Value("native-dir")));
             return ExitCodes.Success;
         }
-        catch (ParakeetNativeLoadException ex)
-        {
-            context.WriteError(ex.Message);
-            return ExitCodes.RuntimeError;
-        }
-        catch (ParakeetAbiMismatchException ex)
+        catch (CohereException ex)
         {
             context.WriteError(ex.Message);
             return ExitCodes.RuntimeError;

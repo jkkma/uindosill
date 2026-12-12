@@ -1,7 +1,7 @@
 using Parakeet.Core.Transcription;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere.Interop;
 
-namespace Parakeet.Engine.ParakeetCpp.Tests;
+namespace Parakeet.Engine.Cohere.Tests;
 
 /// <summary>
 /// The bf16 Vulkan workaround. None of these load a model — what is checked is the plumbing that
@@ -9,7 +9,7 @@ namespace Parakeet.Engine.ParakeetCpp.Tests;
 /// </summary>
 public class VulkanWorkaroundTests
 {
-    private const string Variable = ParakeetCppEngine.VulkanDisableBFloat16Variable;
+    private const string Variable = CohereEngine.VulkanDisableBFloat16Variable;
 
     [Fact]
     public void TheWorkaroundIsOnByDefault()
@@ -22,7 +22,7 @@ public class VulkanWorkaroundTests
         // apart, inside either arm's own spread — and byte-identical transcripts. So the default
         // is the setting that loads on every device measured so far, and this test pins it: a
         // silent flip back would strand the desktop app on the AMD laptop, which has no flag to pass.
-        var options = new ParakeetCppOptions { ModelPath = "x.gguf" };
+        var options = new CohereOptions { ModelPath = "x.gguf" };
 
         Assert.True(options.DisableVulkanBFloat16);
     }
@@ -30,7 +30,7 @@ public class VulkanWorkaroundTests
     [Fact]
     public async Task NothingIsReportedAsAppliedBeforeALoadIsAttempted()
     {
-        await using var engine = new ParakeetCppEngine(new ParakeetCppOptions
+        await using var engine = new CohereEngine(new CohereOptions
         {
             ModelPath = "x.gguf",
             Backend = ComputeBackend.Vulkan,

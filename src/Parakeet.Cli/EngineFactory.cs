@@ -1,7 +1,7 @@
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
-using Parakeet.Engine.ParakeetCpp;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere;
+using Parakeet.Engine.Cohere.Interop;
 
 namespace Parakeet.Cli;
 
@@ -20,7 +20,7 @@ internal sealed record EngineRequest
 
     /// <summary>
     /// Set GGML_VK_DISABLE_BFLOAT16 before loading. Vulkan only, on by default; see
-    /// ParakeetCppOptions and <see cref="EngineFactory.ParseVulkanBFloat16"/>.
+    /// CohereOptions and <see cref="EngineFactory.ParseVulkanBFloat16"/>.
     /// </summary>
     public bool DisableVulkanBFloat16 { get; init; } = true;
 
@@ -48,6 +48,16 @@ internal sealed class CliUsageException : Exception
 
 internal static class EngineFactory
 {
+    public static string? ParseLanguage(string? value)
+    {
+        var code = value?.Trim().ToLowerInvariant();
+        if (code is null or "" or "auto") return null;
+        var languages = ModelCatalog.Default.Recommended!.Languages;
+        return languages.Contains(code, StringComparer.Ordinal)
+            ? code
+            : throw new CliUsageException($"Unsupported --language '{value}'. Choose auto or {string.Join(", ", languages)}.");
+    }
+
     public static ITranscriptionEngine Create(CliContext context, EngineRequest request)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -60,7 +70,7 @@ internal static class EngineFactory
 
         var (path, descriptor) = ResolveModel(context, request);
 
-        return new ParakeetCppEngine(new ParakeetCppOptions
+        return new CohereEngine(new CohereOptions
         {
             ModelPath = path,
             Backend = request.Backend,
@@ -164,5 +174,5 @@ internal static class EngineFactory
     /// What <c>--backend</c> resolves to when it is not given. Shares its rule with the window's
     /// first-run default so one install does not disagree with itself about which tier it runs.
     /// </summary>
-    public static ComputeBackend DefaultBackend() => ParakeetNativeLibrary.PreferredBackendOnDisk();
+    public static ComputeBackend DefaultBackend() => TranscribeNativeLibrary.PreferredBackendOnDisk();
 }

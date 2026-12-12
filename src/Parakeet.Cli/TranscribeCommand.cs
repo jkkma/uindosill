@@ -62,7 +62,7 @@ internal static class TranscribeCommand
 
         // The speech detector, resolved before the ASR engine for the reason the diariser is below:
         // "download the speech-detection model" is the answer to --vad neural, and it should arrive
-        // before 1.34 GiB of weights load rather than after. One detector for the whole command —
+        // before the ASR weights load rather than after. One detector for the whole command —
         // every file opens its own stream on it — disposed with the command.
         using var speechDetector = SpeechDetectorFactory.Create(context, parsed);
         var options = BuildOptions(parsed) with { SpeechDetector = speechDetector };
@@ -283,7 +283,7 @@ internal static class TranscribeCommand
 
         var options = new TranscriptionOptions
         {
-            Language = parsed.Value("language"),
+            Language = EngineFactory.ParseLanguage(parsed.Value("language")),
             ThreadCount = threads,
             MaxSegmentLength = maxSegment,
             VoiceActivity = parsed.HasFlag("no-vad")
@@ -327,7 +327,7 @@ internal static class TranscribeCommand
     /// <summary>Which translation model the flags ask for, resolved the same way twice.</summary>
     /// <remarks>
     /// Built in one place because <c>--translate</c> resolves its model twice: once up front so a
-    /// missing translator is reported before 1.34 GiB of ASR weights load, and once for real after.
+    /// missing translator is reported before the ASR weights load, and once for real after.
     /// Two copies of this would be two chances for the pre-flight check to resolve a different
     /// model from the one that runs.
     /// </remarks>
@@ -343,7 +343,7 @@ internal static class TranscribeCommand
             Backend = parsed.Value("translate-backend"),
             AllowUnverifiedBackend = parsed.HasFlag("translate-backend-unverified"),
             RecogniserId = recogniserId,
-            RecogniserLanguages = recogniserLanguages,
+            RecogniserLanguages = EngineFactory.ParseLanguage(parsed.Value("language")) is { } source ? [source] : recogniserLanguages,
         };
     }
 
@@ -451,15 +451,8 @@ internal static class TranscribeCommand
     }
 
     /// <summary>
-    /// Says that <c>--language</c> did not reach the translator, when both were given.
+    /// The spoken language can select a translator. Its target is always English.
     /// </summary>
-    /// <remarks>
-    /// The two flags are one letter apart in a help listing and a mile apart in what they do, and
-    /// the plausible misreading — that <c>--language en</c> asks for English out — is exactly the
-    /// one that would leave somebody waiting for a translation that was never requested. It is a
-    /// hint to the speech model about what it is listening to; it reaches the ABI, no catalogue
-    /// model applies it, and no translator ever sees it.
-    /// </remarks>
     private static void WarnAboutLanguageHint(CliContext context, ParsedCommandLine parsed)
     {
         if (parsed.Value("language") is not { Length: > 0 } hint)
@@ -468,9 +461,7 @@ internal static class TranscribeCommand
         }
 
         context.WriteError(
-            $"--language {hint} is a hint to the speech model about the audio, not a translation target: the " +
-            "translator is many-to-one into English and is never told what it is reading. --translate is what asks " +
-            "for English.");
+            $"--language {hint} specifies the spoken language, not a translation target. --translate writes English.");
     }
 
     /// <summary>
@@ -539,12 +530,8 @@ internal static class TranscribeCommand
     /// to ask for it. On stderr, with the other notices, so a piped transcript is unaffected.
     /// </para>
     /// <para>
-    /// The load is not incidental to the check, it is the check. A parakeet.cpp engine reports the
-    /// backend it was <em>asked</em> for until <c>LoadAsync</c> rewrites the capability from what
-    /// the native loader resolved, so a comparison made against a freshly constructed engine
-    /// compares the request against itself and can never fire. It was written that way on
-    /// 2026-08-20 and was dead until 2026-08-21 — the failure above, going unreported by the line
-    /// written to report it.
+    /// Cohere reports the backend only after loading the model. Compare it with the
+    /// requested backend then, so a GPU fallback is visible to the caller.
     /// </para>
     /// </remarks>
     internal static async ValueTask<string?> LoadAndDescribeBackendAsync(
@@ -599,8 +586,7 @@ internal static class TranscribeCommand
         }
 
         context.WriteError(
-            "--threads was given but this engine ignores it: the parakeet.cpp ABI takes no thread count on any " +
-            "entry point, so ggml decides. The value is recorded in the run summary and nowhere else.");
+            "--threads was given but this engine takes no thread count.");
     }
 
     internal static async Task<JobResult> RunOneAsync(
@@ -931,12 +917,7 @@ internal static class TranscribeCommand
     }
 
     /// <summary>
-    /// Points at the segments worth re-reading. Both signals come from data the engine already
-    /// reported, and neither is a correctness claim: a script change says the decoder emitted a
-    /// different alphabet there, which on this checkpoint is what its own language detection
-    /// looks like from the outside. Nothing in the CLI can constrain that — <c>--language</c>
-    /// reaches the ABI and a non-prompt model ignores it — so saying where it happened is the
-    /// whole of what the tool can honestly do.
+    /// Script changes describe the decoded text. They cannot identify the language of the audio.
     /// </summary>
     /// <remarks>
     /// Internal rather than private so a test can hold the property the caller depends on: this
@@ -965,8 +946,7 @@ internal static class TranscribeCommand
 
             parts.Add(
                 (script.Count == 1 ? "One segment changed script" : $"{script.Count} segments changed script") +
-                $": {where}. That describes the text, not the speech: the model chose another language for that " +
-                "stretch, and --language cannot constrain it on this checkpoint.");
+                $": {where}. That describes the text, not the speech. Check the spoken language if unexpected.");
         }
 
         var low = anomalies.Count(a => a.Kind is TranscriptAnomalyKind.LowConfidence);

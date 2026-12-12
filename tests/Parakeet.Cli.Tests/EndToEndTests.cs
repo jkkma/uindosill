@@ -339,7 +339,7 @@ public class EndToEndTests
     }
 
     [Fact]
-    public async Task ThreadsOptionSaysPlainlyThatItDoesNothing()
+    public async Task FakeEngineReportsThatItIgnoresThreads()
     {
         using var harness = new Harness();
         var input = harness.WriteWav("clip.wav", (0.4, false), (1.5, true));
@@ -583,7 +583,7 @@ public class EndToEndTests
                   "sha256": null,
                   "verified": false,
                   "license": "CC-BY-4.0",
-                  "attributionId": "nvidia-parakeet-tdt-0.6b-v3",
+                  "attributionId": "cohere-transcribe-2.0",
                   "languages": ["en"]
                 }
               ]
@@ -619,7 +619,7 @@ public class EndToEndTests
         await harness.RunAsync("notice");
         var output = harness.Out.ToString();
 
-        Assert.Contains("NVIDIA Corporation", output, StringComparison.Ordinal);
+        Assert.Contains("Cohere and Cohere Labs", output, StringComparison.Ordinal);
         Assert.Contains("Modified:", output, StringComparison.Ordinal);
         Assert.Contains("without warranties", output, StringComparison.Ordinal);
         Assert.Contains("creativecommons.org/licenses/by/4.0", output, StringComparison.Ordinal);
@@ -710,7 +710,7 @@ public class EndToEndTests
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("cold load", output, StringComparison.Ordinal);
         Assert.Contains("RTF", output, StringComparison.Ordinal);
-        Assert.Contains("not settable", output, StringComparison.Ordinal);
+        Assert.Contains("threads:", output, StringComparison.Ordinal);
     }
 
     /// <summary>

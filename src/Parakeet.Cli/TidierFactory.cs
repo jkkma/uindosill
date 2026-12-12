@@ -25,7 +25,7 @@ internal sealed record TidierRequest
 
 /// <summary>
 /// Resolves the tidier behind <c>--tidy</c>, on <c>TranslatorFactory</c>'s terms: every way the
-/// resolution can fail wants its own sentence, and it wants it before 1.34 GiB of recogniser
+/// resolution can fail wants its own sentence, and it wants it before 2.19 GiB of recogniser
 /// weights have loaded rather than after a three-hour decode.
 /// </summary>
 internal static class TidierFactory

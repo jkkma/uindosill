@@ -13,7 +13,7 @@ also what lets every test run on Linux with no weights present.
 ```
 Parakeet.Core           contracts + pure logic          (no dependencies at all)
    ▲     ▲     ▲     ▲
-   │     │     │     └── Parakeet.Engine.ParakeetCpp    (the only project that binds a native library)
+   │     │     │     └── Parakeet.Engine.Cohere         (transcribe.cpp and 16 kHz input)
    │     │     └──────── Parakeet.Engine.Python         (a child process; the diariser and the translator)
    │     └────────────── Parakeet.Audio                 (WAVE reader + Media Foundation, one net10.0)
    └──────────────────── Parakeet.Cli / Parakeet.App
@@ -21,16 +21,14 @@ Parakeet.Core           contracts + pure logic          (no dependencies at all)
 
 **One project per engine boundary, and that is the pattern rather than a coincidence.**
 `Parakeet.Core` declares `ITranscriptionEngine`, `ISpeakerLabeller` and `ITranscriptTranslator` and
-knows nothing about what implements any of them; parakeet.cpp's interop is in one project and the
+knows nothing about what implements any of them; transcribe.cpp's interop is in one project and the
 bundled Python's is in another, so neither can leak into the other or into anything above them.
 
 **What the second of those owns is a process rather than a library**, which is why two models share
 it. The diariser and the translator both moved into a bundled Python on 2026-08-21, and everything
 about that — finding the interpreter, the line protocol, the lifetime of the child — is one boundary
 rather than two. `Parakeet.Engine.Python` therefore also references `Parakeet.Audio`, because the
-host keeps the decode and the resampling and hands the child a finished WAV. It references no ONNX
-Runtime, and **neither does anything else in the solution: no .NET project here runs a graph any
-more.**
+host keeps the decode and the resampling and hands the child a finished WAV. The separate Silero adapter runs an ONNX graph in process.
 
 The C# implementations of both models are in `attic/` — unbuilt, unreferenced, and not in
 `Uindosill.slnx`. Between them they were about 7,400 lines reimplementing an arrival-order speaker
@@ -110,11 +108,9 @@ has no words, and translating first would coarsen every label rather than fail v
 contract — one segment out per segment in, times and speaker unchanged, no word timings carried
 across — because each of those failures produces a file that looks entirely correct.
 
-`EngineCapabilities` is not decoration. It carries `SupportsDecodeCancellation` and
-`SupportsThreadCount`, both **false** for parakeet.cpp, both verified against the header rather than
-assumed. A UI that offers a control the engine ignores is worse than one that offers nothing — and
-the same rule is what turned `TranslatorCapabilities.SupportsCancellation` false when the translator
-crossed a process boundary. See *The process boundary* below.
+`EngineCapabilities` reports thread control and cooperative cancellation for Cohere.
+The engine sets the session thread count and checks the run token from a native abort
+callback. Speaker labelling and translation each report their own capabilities.
 
 ## Where the work actually happens
 
@@ -126,16 +122,14 @@ engine implementation supplies `Capabilities`, `LoadAsync` and `DecodeAsync` and
 That is why `FakeTranscriptionEngine` is worth its weight: it inherits the same base, so CI exercises
 the real reading, the real segmentation, the real progress reporting, the real cancellation and the
 real formatters — everything except the model. Build the fake engine early. Without it nothing
-downstream is testable until a 670 MB file is in place, which is how a job queue ships having never
-been run.
+downstream would be testable without downloading the recogniser.
 
 ## Segmentation is not a tuning knob
 
 `StreamingSegmenter` is the correctness-critical class in this repository.
 
-Parakeet degrades on long single-pass audio, so a file-transcription product that hands the model a
-whole recording produces quietly wrong output on exactly the inputs it exists to serve. The segmenter
-therefore has two rules it never breaks:
+The segmenter keeps the native batch bounded even on long recordings.
+It follows two rules.
 
 1. **Audio classified as speech is never dropped — and audio the gate keeps out is counted.**
    Tested. The second half is the honest limit of the first: an energy gate cannot tell quiet
@@ -169,33 +163,19 @@ quietest nearby frame: one implementation, not two, and no detector is loaded un
 
 ## The interop layer
 
-`Parakeet.Engine.ParakeetCpp` is the only project that binds a native library of this product's own.
+`Parakeet.Engine.Cohere` owns the source-generated `LibraryImport` bindings for
+transcribe.cpp. The loader checks the pinned version and struct sizes before initialising
+the CPU and requested GPU modules. Module registration is process-wide. Changing the
+GPU backend requires a restart. [Native binaries](NATIVE-BINARIES.md) documents the layout.
 
-- `[LibraryImport]` source-generated bindings, not `DllImport`.
-- `SafeHandle` for `parakeet_ctx*`, so a context cannot be collected mid-decode or leaked on throw.
-- Returned `char*` is declared as `IntPtr` and marshalled by hand with `Marshal.PtrToStringUTF8`,
-  then freed with `parakeet_capi_free_string` **in a `finally`**. The default string marshaller
-  would free it with `CoTaskMemFree` — a different allocator — and corrupt the heap. The strings are
-  `malloc`'d; `dup_to_c` in the upstream source confirms it.
-- `parakeet_capi_last_error` returns a pointer owned by the context. It is read, never freed.
-- `parakeet_capi_abi_version()` is checked at load and a mismatch is refused loudly. Guessing across
-  ABI versions corrupts memory rather than failing cleanly.
-- Calls on one context are serialised by a semaphore, because the upstream C API has no
-  synchronisation of any kind.
-- The batch entry point's unvalidated precondition — the sum of the per-clip lengths must equal the
-  number of floats in the concatenated buffer — is upheld by constructing both from the same loop.
+A `SafeHandle` owns a model and its session. Load, warm-up, decode and disposal share a
+semaphore. The model must report the `cohere_v2` architecture. Its actual backend goes into
+the transcript, including when an unavailable GPU request falls back to CPU.
 
-The native library is found by an explicit resolver that searches `native/<rid>/<backend>/` in a
-documented order (requested backend, then CPU — with Vulkan interposed only for a CPU request, and
-never falling *into* CUDA) and reports every path
-it tried when it fails. See `docs/NATIVE-BINARIES.md`.
-
-**Nothing else in the solution loads a native library of ours, and nothing loads ONNX Runtime at
-all.** The translator's natives are ONNX Runtime's — the diariser's were too until 2026-08-27, and it
-is torch on both stages now — and since 2026-08-21 they are
-`pip`'s business inside a child interpreter rather than this repository's: no project references
-`Microsoft.ML.OnnxRuntime`, no RID-specific asset has to be resolved for one, and everything above
-applies to exactly one library. What replaced that reference is a process.
+The adapter resamples each mono clip to 16 kHz with `Parakeet.Audio.Resampler`. It pins
+the buffers only during the batch call and copies the borrowed UTF-8 text and word offsets
+before session reuse. The base engine lifts these offsets onto the original timeline.
+Incomplete alignment falls back to the full decoded text at segment granularity.
 
 ## The process boundary
 

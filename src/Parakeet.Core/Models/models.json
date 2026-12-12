@@ -1,35 +1,14 @@
 ﻿{
   "schema": 1,
   "comment": [
-    "Model catalogue. Every entry here is pinned: the file name, byte size and SHA-256 were read",
-    "from the mudler/parakeet-cpp-gguf file listing, where the LFS oid is the SHA-256 of the blob.",
-    "ModelInstaller checks every download against these digests and moves nothing into place that",
-    "does not match.",
-    "",
-    "The f16 digest was independently corroborated: a copy installed and used for three hours of",
-    "audio hashed to the same value the repository publishes.",
-    "",
-    "An entry added later with \"sha256\": null still works, but it downloads unverified and both",
-    "the CLI and the UI say so on its face. See docs/MODELS.md before adding one.",
+    "The installer checks downloads against the pinned byte counts and SHA-256 digests.",
+    "The Cohere Transcribe 2 Q8_0 GGUF is pinned to the handy-computer conversion.",
     "",
     "**\"displayName\" says what an entry does; \"family\" and \"id\" say what it is.** The names here are",
     "the ones a person reading the Models tab needs - Speech recognition, Speaker labelling, English",
     "translation - and the upstream artefact identifier is shown beside them rather than instead of",
     "them. Before 2026-08-20 the display name WAS the identifier, which meant the tab answered a",
     "question nobody had while leaving the obvious one unanswered.",
-    "",
-    "That worked while there was exactly one entry per task. The second transcription entry arrived",
-    "on 2026-09-04, and the naming decision this comment demanded was taken rather than deferred:",
-    "both entries are named for what they hear - European speech recognition, Japanese speech",
-    "recognition - and neither is a suffix on the other. Transcription is the one task with no chip",
-    "beside the name in the Models tab, so the name is all a reader gets; leaving one of them called",
-    "\"Speech recognition\" would have implied it heard Japanese too, which is the kind of false label",
-    "this catalogue exists to avoid. Only one transcription entry is \"recommended\", so what a default",
-    "install offers has not moved.",
-    "",
-    "Renaming here does not touch attribution. The licence notices name their own material in",
-    "Licensing/Attribution.cs, with creator, source URL and modification notice, and never read",
-    "displayName - so CC BY still identifies the weights by the name NVIDIA published them under.",
     "",
     "**\"notes\" is text for the person using the application.** It is rendered into the Models tab",
     "and printed by `uindosill models`, so it is a product surface rather than a place to record a",
@@ -55,25 +34,7 @@
     "staging folder and renames that into place once every file has been sized and hashed, so an",
     "interrupted download is never something an engine can be handed. Resume is per file.",
     "",
-    "Weights are CC BY 4.0 (NVIDIA). Redistribution is permitted and the notice obligations are in",
-    "Licensing/Attribution.cs - they are not satisfied by attribution alone.",
-    "",
-    "**One transcription entry, unquantised, and that is a decision rather than a starting point.**",
-    "Until 2026-08-20 this catalogue offered f16 and four quantisations of it - q8_0, q6_k, q5_k and",
-    "q4_k - and the maintainer withdrew the four. The product offers the best checkpoint available",
-    "and nothing below it.",
-    "",
-    "What that costs is on the record rather than waved away: all four scored within 0.08 points of",
-    "f16 on the one corpus they were measured against, so this is not a quality argument. It is a",
-    "product one - a ladder asks every user to make a size-against-accuracy choice they have no way",
-    "to evaluate, and the answer was the same entry every time. docs/UNPROVEN.md keeps the ladder",
-    "measurement, which is a dated record of files that were real and still are; it is not restated",
-    "here as though those files were on offer.",
-    "",
-    "Do not add a quantisation back without reversing the decision in docs/PHASES.md first. The",
-    "digests under deferred below include quantised files, and that is not a contradiction: those",
-    "are recorded digests for a later version, not entries, and this build can neither install nor",
-    "select any of them.",
+    "Offer one Q8_0 transcription model. See docs/MODELS.md for its source.",
     "",
     "An entry may carry \"task\": \"transcription\" (the default when absent), \"diarisation\", \"voice-activity\" or",
     "\"translation\". A non-transcription entry installs through the same URL, size and digest checks",
@@ -110,63 +71,22 @@
   ],
   "models": [
     {
-      "id": "tdt-0.6b-v3-f16",
-      "family": "parakeet-tdt-0.6b-v3",
-      "displayName": "European speech recognition",
-      "quantisation": "f16",
-      "fileName": "tdt-0.6b-v3-f16.gguf",
-      "url": "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main/tdt-0.6b-v3-f16.gguf",
-      "sizeBytes": 1441046400,
-      "sha256": "8ba47343e1e919895aca90e099150a01ed203ee0942d8ed31e27295efc5abb22",
+      "id": "cohere-transcribe-2.0-q8_0",
+      "family": "cohere-transcribe-2.0",
+      "displayName": "Cohere Transcribe 2 Q8_0 speech recognition",
+      "quantisation": "q8_0",
+      "fileName": "cohere-transcribe-2.0-Q8_0.gguf",
+      "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+      "sizeBytes": 2352361856,
+      "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
       "verified": true,
-      "license": "CC-BY-4.0",
-      "attributionId": "nvidia-parakeet-tdt-0.6b-v3",
+      "license": "Apache-2.0",
+      "attributionId": "cohere-transcribe-2.0",
       "recommended": true,
       "languages": [
-        "bg",
-        "cs",
-        "da",
-        "de",
-        "el",
-        "en",
-        "es",
-        "et",
-        "fi",
-        "fr",
-        "hr",
-        "hu",
-        "it",
-        "lt",
-        "lv",
-        "mt",
-        "nl",
-        "pl",
-        "pt",
-        "ro",
-        "ru",
-        "sk",
-        "sl",
-        "sv",
-        "uk"
+        "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"
       ],
-      "notes": "Transcribes 25 European languages and detects the spoken language automatically.\n\nClear speech and good microphones give the best results. Strong accents, overlapping speakers and phone-quality audio are more difficult.\n\n1.34 GiB download. No smaller or faster variant is offered for European speech."
-    },
-    {
-      "id": "parakeet-tdt-ctc-0.6b-ja-q8_0",
-      "family": "parakeet-tdt_ctc-0.6b-ja",
-      "displayName": "Japanese speech recognition",
-      "quantisation": "q8_0",
-      "fileName": "parakeet-tdt_ctc-0.6b-ja.q8_0.gguf",
-      "url": "https://huggingface.co/Singla0009/Parakeet-TDT-0.6B-Japanese-GGUF/resolve/main/parakeet-tdt_ctc-0.6b-ja.q8_0.gguf",
-      "sizeBytes": 927021280,
-      "sha256": "e4de4f3e7d7f255edb8606d954fbe83e0df61b0f88839e8af7e53b0ea52dec8b",
-      "verified": true,
-      "license": "CC-BY-4.0",
-      "attributionId": "nvidia-parakeet-tdt-ctc-0.6b-ja",
-      "languages": [
-        "ja"
-      ],
-      "notes": "Transcribes Japanese speech into Japanese text with punctuation. Choose this model for Japanese recordings; the European model does not support Japanese, and this model supports Japanese only.\n\nJapanese subtitles use up to 13 characters per line, avoid starting lines with full stops or commas and remain visible through following pauses. Japanese transcripts have no word timings, so word-by-word highlighting is unavailable.\n\n884 MiB download."
+      "notes": "Transcribes speech locally in Arabic, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Mandarin Chinese, Polish, Portuguese, Spanish and Vietnamese. Detects the spoken language automatically or uses your selection.\n\n2.19 GiB download. Word timings are available when alignment preserves the text. Translation into English requires a supported source language and a separate model."
     },
     {
       "id": "pyannote-speaker-diarization-community-1",
@@ -312,7 +232,7 @@
         "uk"
       ],
       "targetToken": ">>eng<<",
-      "notes": "Translates the European speech model's transcript into English using the recognised text. It does not process the audio. Uindosill selects the translator to match your speech model; Japanese uses its own translator.\n\nEnglish transcripts pass through unchanged. Translated text supports standard subtitles, but has no individual word timings for word-by-word subtitles.\n\n1.34 GiB download, installed as one set of files."
+      "notes": "Translates European languages into English. Select the spoken language before translating.\n\nEnglish transcripts pass through unchanged. Translated text supports standard subtitles, but has no individual word timings for word-by-word subtitles.\n\n1.34 GiB download, installed as one set of files."
     },
     {
       "id": "fugumt-ja-en-fp32",
@@ -384,7 +304,7 @@
       "languages": [
         "ja"
       ],
-      "notes": "Translates the Japanese speech model's transcript into English using the recognised text. It does not process the audio. Uindosill selects it when you use Japanese speech recognition. This translator supports Japanese only; the European translator does not support Japanese.\n\nTranslated text supports standard subtitles, but has no individual word timings for word-by-word subtitles.\n\n361 MiB download, installed as one set of files."
+      "notes": "Translates Japanese into English. Select Japanese as the spoken language before translating.\n\nTranslated text supports standard subtitles, but has no individual word timings for word-by-word subtitles.\n\n361 MiB download, installed as one set of files."
     },
     {
       "id": "silero-vad-v5.1.2",
@@ -485,7 +405,7 @@
       "license": "Apache-2.0",
       "attributionId": "google-gemma-4-e4b-it-qat-gguf",
       "recommended": false,
-      "notes": "Removes fillers, stutters and false starts while transcription runs. Enable Clean up the transcript on Transcribe. It keeps only words from the original transcript, in their original order, and shows the cleaned version beside the original.\n\n4.0 GiB download, including its helper. It runs alongside the speech model and shares graphics memory with it. Both fit on the tested 16 GB laptop with Vulkan, but running them together slowed transcription.\n\nA small helper model is included to speed up cleanup. It is installed and enabled automatically."
+      "notes": "Removes fillers, stutters and false starts while transcription runs. Enable Clean up the transcript on Transcribe. It keeps only words from the original transcript, in their original order, and shows the cleaned version beside the original.\n\n4.0 GiB download, including its helper. It runs alongside the speech model and shares graphics memory with it. Running both models requires additional memory.\n\nA small helper model is included to speed up cleanup. It is installed and enabled automatically."
     }
   ],
   "deferredComment": [

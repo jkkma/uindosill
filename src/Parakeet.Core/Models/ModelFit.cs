@@ -5,10 +5,8 @@ namespace Parakeet.Core.Models;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This exists for <see cref="ModelTask.Answering"/> and would be pointless without it. Every
-/// other task's weights are between 2 MiB and 1.34 GiB, so "will it run here" has never been a
-/// question worth asking; an answering model is tens of gigabytes and the honest answer on a
-/// small machine is no.
+/// The heuristic applies only to <see cref="ModelTask.Answering"/>. Other engines have
+/// different memory requirements for weights, activations and decoder buffers.
 /// </para>
 /// <para>
 /// <b>The rule is a heuristic anchored to two measurements, not a model of the allocator.</b> On

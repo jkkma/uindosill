@@ -4,8 +4,8 @@ using Parakeet.Core.Segmentation;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Tidying;
 using Parakeet.Core.Translation;
-using Parakeet.Engine.ParakeetCpp;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere;
+using Parakeet.Engine.Cohere.Interop;
 using Parakeet.Engine.Python;
 using Parakeet.Engine.LlamaServer;
 using Parakeet.Engine.SileroVad;
@@ -28,7 +28,7 @@ public sealed record EngineSelection
 /// An interface rather than a constructor call so the headless UI tests exercise the real
 /// window, the real job queue and the real formatters against the canned engine. Without this
 /// seam the only way to test the application is to install the catalogue's full recogniser
-/// weights — 1.34 GiB — in CI.
+/// weights — 2.19 GiB — in CI.
 /// </remarks>
 public interface IEngineProvider
 {
@@ -189,11 +189,7 @@ public interface IEngineProvider
     /// downloaded — is one the user can act on from the tab next door.
     /// </summary>
     /// <remarks>
-    /// A question about the recogniser since 2026-09-04, when the catalogue gained a second
-    /// translation entry: the European recogniser's transcripts go to the many-to-one checkpoint
-    /// and the Japanese recogniser's to the Japanese one, chosen by
-    /// <see cref="ModelCatalog.TranslationModelsFor"/>. Null is a recogniser nobody has chosen —
-    /// the catalogue's recommendation stands in for it, exactly as it does for Start.
+    /// An explicit spoken language narrows the recogniser's list to that language for this lookup.
     /// </remarks>
     bool SupportsTranslation(ModelDescriptor? recogniser);
 
@@ -243,10 +239,7 @@ public interface IEngineProvider
     bool IsBackendFixed => false;
 
     /// <summary>
-    /// Frees whatever the engine technology keeps alive for the whole process, once every engine
-    /// it created has been disposed. For parakeet.cpp that is the process-global compute backend,
-    /// which on CUDA must be released while the driver is still up or the process aborts on exit
-    /// (gotcha 19). Called by <see cref="ModelSession.DisposeAsync"/>, which is to say at shutdown.
+    /// Called at shutdown once all engines have been disposed.
     /// </summary>
     void ReleaseBackend();
 }
@@ -256,7 +249,7 @@ public sealed class EngineProvider : IEngineProvider
     private readonly IModelStore _store;
     private readonly Lazy<(bool Found, string? Reason)> _python;
 
-    public bool IsBackendFixed => ParakeetNativeLibrary.LoadedPath is not null;
+    public bool IsBackendFixed => TranscribeNativeLibrary.LoadedPath is not null;
 
     /// <summary>
     /// <paramref name="hasBundledPython"/> answers "is there an interpreter to run the engines in",
@@ -352,7 +345,7 @@ public sealed class EngineProvider : IEngineProvider
                 ? _store.PathFor(model)
                 : throw new InvalidOperationException("No model selected.");
 
-        return new ParakeetCppEngine(new ParakeetCppOptions
+        return new CohereEngine(new CohereOptions
         {
             ModelPath = path,
             Backend = selection.Backend,
@@ -471,7 +464,7 @@ public sealed class EngineProvider : IEngineProvider
             ModelId = model.Id,
 
             // The Settings tab's own control, not the Models tab's backend list. That one is
-            // parakeet.cpp's — Vulkan, CUDA, CPU — and naming it here would offer the diariser
+            // transcribe.cpp's — Vulkan, CUDA, CPU — and naming it here would offer the diariser
             // backends it has no path to; the two runtimes overlap only in the word "CPU". This
             // window passed a hardcoded `auto` until the separate setting existed.
             //
@@ -537,7 +530,7 @@ public sealed class EngineProvider : IEngineProvider
                 "Download the speech detection model in Models."),
             ModelTask.Tidying => (TidyingModel is not null,
                 "Download the transcript cleanup model in Models."),
-            // Not every task runs in the sidecar — transcription is parakeet.cpp — so an unhandled
+            // Not every task runs in the sidecar — transcription is transcribe.cpp — so an unhandled
             // one returns nothing rather than falling through to a sentence about a Python it does
             // not use, which would tell somebody to reinstall over a feature that is working.
             _ => (true, null),
@@ -724,7 +717,9 @@ public sealed class EngineProvider : IEngineProvider
             if (matching.Count != 1)
             {
                 whyNot = matching.Count == 0
-                    ? $"No translation model reads what {recogniser.DisplayName} writes."
+                    ? recogniser.Languages.Count > 1
+                        ? "Choose a spoken language to select an English translator."
+                        : $"English translation is unavailable for {recogniser.Languages[0]}."
                     : $"{matching.Count} translation models read what {recogniser.DisplayName} writes, and nothing " +
                       "here chooses between them.";
                 return null;
@@ -835,7 +830,8 @@ public sealed class EngineProvider : IEngineProvider
     /// A no-op until a model has been loaded in this process — the native library is not loaded
     /// before then, so there is nothing to release and nothing is touched.
     /// </summary>
-    public void ReleaseBackend() => ParakeetNativeLibrary.TryShutdownBackend();
+    // The engine releases its session and model together. ggml registration lasts for the process.
+    public void ReleaseBackend() { }
 }
 
 /// <summary>Hands out the canned engine. Used by tests and by the demo mode.</summary>

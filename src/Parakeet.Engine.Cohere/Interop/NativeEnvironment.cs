@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Parakeet.Engine.ParakeetCpp.Interop;
+namespace Parakeet.Engine.Cohere.Interop;
 
 /// <summary>
 /// Sets an environment variable so that <c>getenv</c> inside a loaded native library can see it.

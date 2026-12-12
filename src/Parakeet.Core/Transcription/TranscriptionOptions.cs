@@ -16,11 +16,7 @@ public enum DecoderMode
 }
 
 /// <summary>
-/// Beam search settings. Deliberately not surfaced to end users: measured across 80 real
-/// production captures, beam search on Parakeet TDT changed 19 transcripts and every
-/// single change was a loss (dropped closing sentences, dropped list items, and a word
-/// invented over near-silence that greedy correctly returned empty). Greedy is the product
-/// behaviour; this exists so the difference can be reproduced in diagnostics.
+/// Legacy diagnostics for engines with a configurable beam. Cohere rejects these overrides.
 /// </summary>
 public sealed record BeamSearchOptions
 {
@@ -50,15 +46,12 @@ public sealed record TranscriptionOptions
     /// </summary>
     /// <remarks>
     /// Honoured only by engines whose <see cref="EngineCapabilities.SupportsThreadCount"/> is
-    /// true. The parakeet.cpp ABI has no thread parameter, so on that engine this is recorded
-    /// and reported but does not reach the decoder.
+    /// true.
     /// </remarks>
     public int? ThreadCount { get; init; }
 
     /// <summary>
-    /// Hard cap on the audio handed to one decode call. Not a tuning knob: Parakeet
-    /// degrades on long single-pass audio, so a file-transcription product that does not
-    /// segment produces quietly wrong output on exactly the inputs it exists to serve.
+    /// Limit the duration of an individual decode to keep working memory bounded.
     /// </summary>
     public TimeSpan MaxSegmentLength { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -124,8 +117,7 @@ public sealed record TranscriptionOptions
             throw new ArgumentOutOfRangeException(
                 nameof(MaxSegmentLength),
                 MaxSegmentLength,
-                "Segments longer than five minutes are past the point where Parakeet is known to degrade; " +
-                "the product cap is 30 seconds.");
+                "Segments longer than five minutes are unsupported. The default is 30 seconds.");
         }
 
         if (ThreadCount is { } threads && threads < 1)

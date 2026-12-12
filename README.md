@@ -30,18 +30,22 @@ or ask a question and jump back to the passage behind the answer.
 
 | Capability | What you get |
 |---|---|
-| **Transcription** | Timestamped speech recognition through [parakeet.cpp](https://github.com/mudler/parakeet.cpp), on CPU, Vulkan or CUDA. The default model covers 25 European languages; Japanese is a separate, optional model. |
+| **Transcription** | [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) runs locally through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). One model supports 14 languages, automatic language detection and word timestamps. |
 | **Playback and search** | Clickable transcript cues, the current line highlighted during playback, a find box, and video through libmpv. Links queue the audio for transcription and stream the picture on the Ask tab. |
 | **Speaker labels and translation** | Optional pyannote speaker labels and Marian / FuguMT English translations, displayed beside the original transcript with its timing preserved. |
 | **Questions with citations** | A local llama-server answers questions and summarises the recording. Citations resolve transcript segment IDs to times in application code; unresolved references stay visibly unresolved. |
 | **A separate tidied copy** | Optional removal of fillers and false starts. A checked edit contract rejects unsupported rewrites and excessive deletions, while preserving the original transcript. |
-| **Useful exports** | Plain text, Markdown, SRT, VTT, word-timed VTT, timestamped JSON and speaker-turn RTTM. Translation does not carry word timings; Japanese word-timed VTT has no word tags. |
+| **Useful exports** | Plain text, Markdown, SRT, VTT, word-timed VTT, timestamped JSON and speaker-turn RTTM. Translations and incomplete alignments use segment timing. |
 
 Generated answers can omit topics or misstate details. Citations make an answer easier to check;
 they do not establish that it is correct. Model quality and its measured limits are recorded in
 [UNPROVEN.md](docs/UNPROVEN.md).
 
 ## Try Uindosill
+
+**Cohere Transcribe 2 is in the source build.** The v1.0.3 downloads still use Parakeet.
+[Build from source](#build-and-try-the-pipeline) for Cohere and download the 2.19 GiB
+Q8_0 model in **Models**. Existing speech model files remain on disk.
 
 **Windows x64. Choose the standard installer unless you specifically want NVIDIA CUDA.**
 
@@ -92,7 +96,7 @@ dependency on any adapter.
 ```mermaid
 flowchart LR
     Hosts["Avalonia desktop · CLI"] --> Pipeline["C# pipeline and contracts<br/>Parakeet.Core"]
-    Pipeline --> ASR["parakeet.cpp<br/>CPU · Vulkan · CUDA"]
+    Pipeline --> ASR["Cohere Transcribe 2<br/>CPU · Vulkan · CUDA"]
     Pipeline --> VAD["Silero VAD<br/>ONNX Runtime · CPU"]
     Pipeline --> Python["Python sidecar<br/>pyannote · Marian · FuguMT"]
     Pipeline --> LLM["llama-server<br/>answers · transcript tidy"]
@@ -103,7 +107,7 @@ flowchart LR
 Audio decoding uses a managed WAVE/RF64 reader and Windows Media Foundation. The self-contained
 Windows app and CLI cross-build from Linux; native speech recognition is shipped for Windows x64.
 The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeoffs, and
-[engine selection](docs/ENGINE-CHOICE.md) records why parakeet.cpp was chosen.
+[engine selection](docs/ENGINE-CHOICE.md) describes how local recognition works.
 
 ## Validation and release evidence
 
@@ -111,7 +115,7 @@ The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeof
 
 | Evidence | What it establishes |
 |---|---|
-| **Current source: 1968 tests** | Release build with zero warnings or errors; 1959 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
+| **Current source: 1962 tests** | Release build with zero warnings or errors; 1953 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
 | [**Linux CI for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290354876) | Core isolation, build/tests, Python launch/provider checks, and Windows cross-publishing at the released source commit. |
 | [**Windows bundle checks for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290973886) | Actual CPU and CUDA-overlay package imports, pyannote Pipeline import, CPU tensor arithmetic, and libmpv DLL/API/create/init checks. These do not exercise GPU inference or video playback. |
 | [**Release verification for v1.0.0**](https://github.com/jkkma/uindosill/releases/download/v1.0.0/release-verification.json) | Application asset sizes and hashes, updater feeds, and the exact source commit. Uploaded assets were checked against their local evidence before publication. |
@@ -139,13 +143,18 @@ dotnet test Uindosill.slnx -c Release
 dotnet run --project src/Parakeet.Cli -c Release -- transcribe --fake -f srt,json recording.wav
 ```
 
-Real transcription requires Windows, the [pinned native libraries](docs/NATIVE-BINARIES.md), and
-a [model](docs/MODELS.md). Vendor before building so the native files are copied into the output:
+To run the real recogniser on Windows, stage the [native libraries](docs/NATIVE-BINARIES.md)
+before building, then install the [Cohere weights](docs/MODELS.md).
 
 ```powershell
 pwsh scripts/vendor-natives.ps1
 dotnet build Uindosill.slnx -c Release
+dotnet run --project src/Parakeet.Cli -c Release -- models download cohere-transcribe-2.0-q8_0
+dotnet run --project src/Parakeet.Cli -c Release -- transcribe --backend cpu recording.wav
 ```
+
+A Linux x64 build can transcribe WAV files with a matching native directory.
+Only the model download requires a network connection. No API key is needed for ASR.
 
 For a container with no toolchain, [`scripts/cloud-setup.sh`](scripts/cloud-setup.sh) provisions
 SDK 10.0.400 and PowerShell 7.6.4. [`AGENTS.md`](AGENTS.md) lists the complete manual checks;
@@ -165,13 +174,13 @@ The installers are written to `packaging/releases/`. To build just the standard 
 <details>
 <summary><strong>CLI recipes and runtime setup</strong></summary>
 
-The following commands assume the released CLI is on your PATH. `doctor` probes the native
+The following commands assume the CLI built from this source is on your PATH. `doctor` probes the native
 speech-recognition backends in child processes, lists installed models and reports supported
 audio extensions. It does not probe the Python engines; those report availability at load.
 
 ```powershell
 uindosill doctor
-uindosill models download tdt-0.6b-v3-f16
+uindosill models download cohere-transcribe-2.0-q8_0
 uindosill transcribe -f srt,txt *.mp4
 uindosill bench recording.wav
 
@@ -181,7 +190,7 @@ uindosill transcribe --speakers -f srt,rttm meeting.wav
 uindosill diarise --backend cuda meeting.wav
 
 # Translation models are separate downloads; see the model catalogue.
-uindosill transcribe --translate --translate-backend webgpu call.mp4
+uindosill transcribe --language de --translate --translate-backend webgpu call.mp4
 uindosill translate --backend cpu segments.txt
 ```
 
@@ -196,8 +205,12 @@ of the recogniser's `--backend`. Standalone `diarise` and `translate` use `--bac
 single engine. `uindosill --help` lists the commands; add `--help` after a command for its options.
 
 Speech detection defaults to Silero wherever its model is installed. `--vad energy` selects the
-loudness gate and `--no-vad` uses fixed windows with quiet-frame cuts. Japanese subtitle layout
-follows kinsoku rules with a configurable line length; its recogniser does not supply word boundaries.
+loudness gate. Try `--no-vad` if short phrases disappear around pauses. It uses fixed windows
+with quiet-frame cuts. Japanese subtitle layout
+follows kinsoku rules with a configurable line length. Choose **Spoken language** or pass
+`--language` to guide recognition on short clips. Automatic detection returns no language label,
+so select a supported source language for translation. If aligned words cannot reproduce the
+transcript, subtitles preserve the full text with segment timing.
 
 </details>
 

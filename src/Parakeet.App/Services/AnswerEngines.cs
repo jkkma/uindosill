@@ -260,6 +260,8 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
             .Where(model => model.Task != ModelTask.Answering)
             .SelectMany(model => model.Files)
             .Select(file => file.FileName)
+            // Upgrades leave previously downloaded speech models in this folder.
+            .Concat(["tdt-0.6b-v3-f16.gguf", "parakeet-tdt_ctc-0.6b-ja.q8_0.gguf", "cohere-transcribe-2.0-F16.gguf"])
             .Where(name => !answering.Contains(name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }

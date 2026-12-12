@@ -4,8 +4,22 @@ Weights live under `%LOCALAPPDATA%\Uindosill\models` on Windows, and the platfor
 elsewhere — resolved through `Environment.SpecialFolder.LocalApplicationData`, never hardcoded, so
 folder redirection and roaming profiles keep working. `UINDOSILL_MODELS_DIR` overrides it.
 
-Never the install directory: a **downloaded** model there is destroyed by every update, which turns
-each patch into a 670 MB re-download.
+## Speech recognition
+
+Download **Cohere Transcribe 2 Q8_0** once (2.19 GiB). It runs locally with the
+[transcribe.cpp native library](NATIVE-BINARIES.md). Upgrading from F16 or Parakeet requires
+the new download. The old files stay on disk until you remove them.
+
+The [model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) lists Arabic
+(`ar`), Dutch (`nl`), English (`en`), French (`fr`), German (`de`), Greek (`el`), Italian
+(`it`), Japanese (`ja`), Korean (`ko`), Mandarin Chinese (`zh`), Polish (`pl`), Portuguese
+(`pt`), Spanish (`es`) and Vietnamese (`vi`). The default is automatic. Select the spoken
+language for short clips or when translating into English. The translator must cover that
+language. Automatic mode does not return a language code.
+
+Allow extra memory for decoder buffers and any optional models.
+
+## Installation
 
 **Speech detection ships inside the installer**, and it is a different thing from a download:
 its model (2.2 MiB, MIT) sits in `models/` beside the executable, so that opt-in is live on a
@@ -19,8 +33,7 @@ one would have chosen for the user; the entry itself was retired on 2026-08-27. 
 could not be bundled in any case: `pyannote/speaker-diarization-community-1` is a gated repository,
 so **speaker labelling is dead on a fresh install until the user fetches it**, which needs a free
 Hugging Face account and an accepted user agreement.
-Speech recognition and English translation are 1.34 GiB each and stay downloads: a GitHub release
-asset must be under 2 GiB, and either one puts the CUDA installer past it.
+Speech recognition and translation models are separate downloads.
 
 A copy you downloaded always wins over the copy the installer carried. That is what keeps the Models
 tab meaningful — the entry it installs, updates and removes is the one the application then loads —
@@ -42,9 +55,9 @@ difference is the whole point, and `docs/PHASES.md` has the full account.
 ```bash
 uindosill models list
 uindosill models path
-uindosill models download tdt-0.6b-v3-f16
-uindosill models verify   tdt-0.6b-v3-f16
-uindosill models remove   tdt-0.6b-v3-f16
+uindosill models download cohere-transcribe-2.0-q8_0
+uindosill models verify   cohere-transcribe-2.0-q8_0
+uindosill models remove   cohere-transcribe-2.0-q8_0
 ```
 
 ## Choosing the Ask model
@@ -64,11 +77,9 @@ The answer's model line identifies the model that actually answered.
 `src/Parakeet.Core/Models/models.json` is an embedded resource, not code, so pinning a digest is a
 reviewable data change rather than a code change.
 
-**Every entry is pinned.** File name, byte size and SHA-256 were read from the
-`mudler/parakeet-cpp-gguf` file listing, where the LFS `oid` *is* the SHA-256 of the blob.
-`ModelInstaller` compares both the digest and the exact byte count, and moves nothing into place
-that disagrees. The file names — which had been conventional guesses — are confirmed by the same
-listing.
+The [Cohere Q8_0 GGUF](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209)
+is pinned to an immutable revision. The downloaded file matched the SHA-256 and byte count in
+`models.json`. `ModelInstaller` checks both before moving any file into place.
 
 **`pyannote-speaker-diarization-community-1` was the exception until 2026-08-27, and what ended it
 is worth recording.** Its repository is gated, and an *unauthenticated* read serves the file listing
@@ -91,8 +102,7 @@ separate question and `docs/UNPROVEN.md` holds it.
 
 | Entry | Bytes | SHA-256 |
 |---|---|---|
-| `tdt-0.6b-v3-f16` | 1,441,046,400 | `8ba47343…fc5abb22` |
-| `parakeet-tdt-ctc-0.6b-ja-q8_0` | 927,021,280 | `e4de4f3e…a52dec8b` |
+| `cohere-transcribe-2.0-q8_0` | 2,352,361,856 | `5541edf2…1507d9ca` |
 | `opus-mt-tc-bible-big-mul-en-fp32` | nine files | per file; see `models.json` |
 | `fugumt-ja-en-fp32` | nine files | per file; see `models.json` |
 | `silero-vad-v5.1.2` | 2,327,524 | `2623a295…5bdd788f` |
@@ -100,30 +110,6 @@ separate question and `docs/UNPROVEN.md` holds it.
 | `gemma-4-12b-it-qat-ud-q4-k-xl` | two files | per file; see `models.json` |
 | `gemma-4-26b-a4b-it-ud-q4-k-xl` | two files | per file; see `models.json` |
 | `gemma-4-e4b-it-qat-ud-q4-k-xl` | two files | per file; see `models.json` |
-
-**The European recogniser remains f16; the Japanese recogniser and Gemma entries are quantised.**
-The European catalogue offered f16 plus four quantisations of it until 2026-08-20, when the four
-were withdrawn — a product decision recorded in
-`docs/PHASES.md`, not a quality finding. Their digests are kept here because a pin that was once
-shipped is worth not re-deriving, and because the measurements below are about these exact files:
-
-| Withdrawn 2026-08-20 | Bytes | SHA-256 |
-|---|---|---|
-| `tdt-0.6b-v3-q8_0` | 940,663,680 | `4d69a4a6…cd07d757` |
-| `tdt-0.6b-v3-q6_k` | 812,700,512 | `5fe7e463…d2d717aa` |
-| `tdt-0.6b-v3-q5_k` | 741,867,360 | `5ebd1d55…0646c2e4` |
-| `tdt-0.6b-v3-q4_k` | 675,200,864 | `993d73fe…8b1d5ee8` |
-
-Do not add one back without reversing the decision in `docs/PHASES.md` first.
-
-The f16 digest has independent corroboration the rest do not: a copy installed from that URL and
-used to transcribe 30 seconds, ten minutes and 2 h 55 m of audio — three bit-identical runs —
-hashes to exactly the value the repository publishes. For the withdrawn four, the pin meant the
-download matched what upstream served, which is what a digest is for and is not a claim about
-accuracy. **Pinning is not measurement**: a digest says the bytes are the ones upstream serves, and
-says nothing whatever about what they transcribe. q8_0 through q4_k were *diffed* against f16 on
-nearly three hours of real speech — see the section below and `docs/UNPROVEN.md` — but that is
-divergence, not accuracy.
 
 ### The diarisation entry is a different upstream, and it used to be a different licence
 
@@ -200,7 +186,7 @@ asks for the gate, and a transcript's JSON names what cut it (`speechDetector`).
 
 ### Pins recorded for v3, deliberately unreachable
 
-The same repository carries `tdt`, `rnnt` and `ctc` at 0.6b and 1.1b, a `tdt-0.6b-v2`, and two
+The old `mudler/parakeet-cpp-gguf` repository carries `tdt`, `rnnt` and `ctc` at 0.6b and 1.1b, a `tdt-0.6b-v2`, and two
 families that matter for the push-to-talk dictation the founding brief deferred, now v3. Both are
 pinned in the `deferred` array of `models.json`, all five quantisations each, with exact sizes and
 digests read from the same listing:
@@ -303,7 +289,7 @@ partial and the reported disk usage a lie.
    value *is* the SHA-256 of the file:
 
    ```bash
-   curl -s "https://huggingface.co/api/models/mudler/parakeet-cpp-gguf?blobs=true" \
+   curl -s "https://huggingface.co/api/models/handy-computer/cohere-transcribe-2.0-gguf?blobs=true" \
      | jq -r '.siblings[] | "\(.rfilename)  \(.size)  \(.lfs.oid // "no-lfs")"'
    ```
 
@@ -339,64 +325,7 @@ one value with the other.
   multi-file entry the unit replaced is the whole directory rather than the file that failed:
   keeping the ones that happened to verify would leave a mixed set nobody has ever tested together.
 
-## Which quantisation
+## ASR precision
 
-`parakeet-tdt-0.6b-v3` is the target for European speech: multilingual, 25 languages. **No Chinese,
-Japanese, Korean, Arabic, Hindi or Thai** — do not promise them of that entry. Japanese has its own
-entry since 2026-09-04, `parakeet-tdt_ctc-0.6b-ja`, which covers Japanese and nothing else and is
-not the recommended one. A test holds each entry to its own coverage rather than holding the whole
-catalogue to one model's.
-
-| File | Size as the repository displays it |
-|---|---|
-| `tdt-0.6b-v3-f16.gguf` | 1.44 GB |
-| `tdt-0.6b-v3-q8_0.gguf` | 941 MB |
-| `tdt-0.6b-v3-q6_k.gguf` | 813 MB |
-| `tdt-0.6b-v3-q5_k.gguf` | 742 MB |
-| `tdt-0.6b-v3-q4_k.gguf` | 675 MB |
-
-Those figures are the repository's **rounded display values**, and they are recorded here for
-orientation only. They must **not** be copied into `models.json` as `sizeBytes`: the installer
-compares the pinned size to the downloaded byte count exactly and refuses a mismatch, so a rounded
-number would reject a perfectly good download. Pin `sizeBytes` only from an exact byte count — the
-API listing, or the file's own page on the hub, which also shows the SHA-256 you need for `sha256`.
-
-The catalogue recommends **f16**. Until 2026-08-16 it was the one entry that required no guess
-about its accuracy, and every quantisation below it carried this warning:
-
-> Quantisation quality on this engine is unmeasured. The analogous ONNX INT8 export was measured at
-> 24.8% long-audio WER against 7.8% for fp32, and it collapsed *silently*, producing fluent wrong
-> text rather than obvious garbage.
-
-The rule that went with it — measure against f16 before recommending anything, on real disfluent
-accented speech, including at least two files over ten minutes; synthetic text-to-speech will not
-catch a decoder regression, because clean TTS decodes identically under conditions that break real
-speech — has now been followed, and the entries say what was found instead of the warning.
-
-**Measured, 2026-08-16.** First, divergence: all five entries run against a 2 h 55 m two-host
-podcast and diffed against f16 by word-level edit distance — q8_0 0.42%, q6_k 0.87%, q5_k 1.69%,
-q4_k 2.69% of normalised tokens, over a CPU-versus-CUDA noise floor of 0.11%, monotonic, no
-collapse. Then, the thing divergence cannot say: **word error rate against human transcripts**,
-`scripts/measure-wer.ps1` over eleven hours of accented English earnings calls with two transcript
-styles (`scripts/wer-corpus.json`), every entry on CUDA on the same machine — f16 10.21%, q8_0
-10.23%, q6_k 10.17%, q5_k 10.17%, q4_k 10.15% against the verbatim transcripts, 13.34–13.43%
-against the non-verbatim ones. A 0.08-point spread with no ordering: on that corpus no
-quantisation costs measurable accuracy, and the divergence turns out to be *which* words differ,
-not how many are wrong. The method, the normaliser (this project's own, so the absolute figures
-are not comparable to a published one), the per-file table and the limits — one English corpus of
-one genre, one machine — are in `docs/UNPROVEN.md`.
-
-f16 stays the default because the choice was made before the measurement and nothing has been
-decided since; the measurement removes the reason for it (f16 being the only entry with no open
-question) without making the other decision, which is about download size and CPU speed against
-one corpus's worth of evidence. Every entry's `notes` now carries its own figure and the same
-caveat.
-
-## Producing conversions yourself
-
-`scripts/convert_parakeet_to_gguf.py` in the parakeet.cpp repository converts the CC-BY-4.0 NVIDIA
-checkpoints, which removes key-person risk on the artifacts. Worth exercising once even if you never
-need it.
-
-Note that conversion and quantisation are **modifications** under CC BY 4.0 §3(a), and the notice
-package has to say so. It already does — see `NOTICE.md`.
+The catalogue uses the Q8_0 quantisation of the full 2B model. This reduces the download
+from 4.04 GiB for F16 to 2.19 GiB. See [UNPROVEN.md](UNPROVEN.md) for the scope of testing.

@@ -187,7 +187,7 @@ public class DiariseCommandTests
         using var harness = new Harness();
         var input = harness.WriteWav("call.wav", 3);
 
-        var exit = await harness.RunAsync("diarise", "--model", "tdt-0.6b-v3-f16", input);
+        var exit = await harness.RunAsync("diarise", "--model", "cohere-transcribe-2.0-q8_0", input);
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("transcription model, not a diarisation model", harness.Error.ToString(), StringComparison.Ordinal);

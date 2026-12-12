@@ -102,10 +102,8 @@ public sealed record TranslatorCapabilities
     /// product ships: it is many-to-one, the source is never declared, only the target.
     /// </summary>
     /// <remarks>
-    /// A translator that says true cannot be driven by this product as it stands. Nothing here can
-    /// detect the source — the transcript's <c>language</c> field records the request rather than
-    /// a detection and the ASR's language hint is inert on this checkpoint — so the caller refuses
-    /// rather than guessing, and says which of the two it is refusing.
+    /// The language field records the source selected by the user. The automatic ASR
+    /// prompt supplies no language label to pass to a translator.
     /// </remarks>
     public bool RequiresSourceLanguage { get; init; }
 
@@ -198,7 +196,7 @@ public sealed record TranslatorCapabilities
 /// Turns a finished transcript into an English one. The one abstraction the rest of the
 /// application knows about for translation: no detail of the checkpoint, the tokenizer or ONNX
 /// Runtime may leak through it, for the same reason <see cref="ITranscriptionEngine"/> hides
-/// parakeet.cpp and <c>ISpeakerLabeller</c> hides the diariser.
+/// transcribe.cpp and <c>ISpeakerLabeller</c> hides the diariser.
 /// </summary>
 /// <remarks>
 /// <para>

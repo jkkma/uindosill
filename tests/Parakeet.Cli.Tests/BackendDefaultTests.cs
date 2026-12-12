@@ -1,5 +1,5 @@
 using Parakeet.Core.Transcription;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere.Interop;
 
 namespace Parakeet.Cli.Tests;
 
@@ -10,7 +10,7 @@ namespace Parakeet.Cli.Tests;
 /// A bare <c>--backend</c> meant Vulkan unconditionally until 2026-08-20, so a build carrying the
 /// CUDA drop ran at RTF 0.0110 where 0.0064 was available unless every single invocation said so.
 /// It now resolves to the fastest tier whose binaries are present, sharing one rule with the
-/// window's first-run default — <see cref="ParakeetNativeLibrary.PreferredBackend"/> — so an install
+/// window's first-run default — <see cref="TranscribeNativeLibrary.PreferredBackend"/> — so an install
 /// cannot disagree with itself about which tier it runs.
 /// </remarks>
 public class BackendDefaultTests
@@ -46,7 +46,7 @@ public class BackendDefaultTests
     public void TheDefaultIsTheSameRuleTheWindowUses() =>
         // Not "both happen to say Vulkan on this machine" — the same function. Two copies of this
         // rule is one install answering the question two ways depending on which front end asked.
-        Assert.Equal(ParakeetNativeLibrary.PreferredBackendOnDisk(), EngineFactory.DefaultBackend());
+        Assert.Equal(TranscribeNativeLibrary.PreferredBackendOnDisk(), EngineFactory.DefaultBackend());
 
     [Fact]
     public void TheRequestRecordDefaultsToTheSameThingToo() =>
@@ -58,23 +58,23 @@ public class BackendDefaultTests
     [InlineData(ComputeBackend.Cuda)]
     [InlineData(ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda)]
     public void CudaWinsWhenItIsThere(params ComputeBackend[] present) =>
-        Assert.Equal(ComputeBackend.Cuda, ParakeetNativeLibrary.PreferredBackend(present));
+        Assert.Equal(ComputeBackend.Cuda, TranscribeNativeLibrary.PreferredBackend(present));
 
     [Fact]
     public void TheDefaultChannelResolvesToVulkan() =>
         Assert.Equal(
             ComputeBackend.Vulkan,
-            ParakeetNativeLibrary.PreferredBackend([ComputeBackend.Cpu, ComputeBackend.Vulkan]));
+            TranscribeNativeLibrary.PreferredBackend([ComputeBackend.Cpu, ComputeBackend.Vulkan]));
 
     [Fact]
     public void NoNativesAtAllStillResolvesToVulkan() =>
         // A build from source with nothing vendored: resolve to what always shipped and let the
         // loader's own message name what is missing, rather than settling for the slowest tier.
-        Assert.Equal(ComputeBackend.Vulkan, ParakeetNativeLibrary.PreferredBackend([]));
+        Assert.Equal(ComputeBackend.Vulkan, TranscribeNativeLibrary.PreferredBackend([]));
 
     [Fact]
     public void ACpuOnlyDropResolvesToCpu() =>
-        Assert.Equal(ComputeBackend.Cpu, ParakeetNativeLibrary.PreferredBackend([ComputeBackend.Cpu]));
+        Assert.Equal(ComputeBackend.Cpu, TranscribeNativeLibrary.PreferredBackend([ComputeBackend.Cpu]));
 
     [Fact]
     public void TheProbeReportsOnlyWhatIsOnDisk()
@@ -82,7 +82,7 @@ public class BackendDefaultTests
         // Whatever the test host has beside it, the answer has to be a subset of the three real
         // tiers and never invent one. The suite runs with no natives vendored, so in CI this is
         // empty; asserting the shape rather than the content is what keeps it true either way.
-        var present = ParakeetNativeLibrary.BackendsPresentOnDisk();
+        var present = TranscribeNativeLibrary.BackendsPresentOnDisk();
 
         Assert.All(present, backend => Assert.Contains(backend, Enum.GetValues<ComputeBackend>()));
         Assert.Equal(present.Distinct().Count(), present.Count);

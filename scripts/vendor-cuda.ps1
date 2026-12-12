@@ -1,58 +1,17 @@
 <#
 .SYNOPSIS
-    Verifies, unpacks and inspects the two parakeet.cpp CUDA archives into native/win-x64/cuda/.
-
+    Inspect transcribe.cpp's CUDA plugin, PE imports and compiled GPU architectures on Windows.
 .DESCRIPTION
-    CUDA is the one backend that arrives as two archives — the library and a separate CUDA runtime
-    — and the one where a wrong drop fails *silently*. A CUDA library that cannot be loaded is
-    indistinguishable from one that is not there: the loader moves on, and for a CUDA request the
-    next backend is CPU (ParakeetNativeLibrary.BackendOrder skips Vulkan when CUDA was asked for),
-    so the run completes with a correct transcript and no error anywhere. Everything here exists to
-    make that impossible to mistake for success.
-
-    Three questions get answered before anything is run:
-
-    1. Did I receive the archives upstream serves? SHA-256 of each, printed for the digest table in
-       docs/NATIVE-BINARIES.md.
-    2. What is actually in them? The full file list, because docs/NATIVE-BINARIES.md records the
-       CPU and Vulkan archives as a single self-contained parakeet.dll and the CUDA pair is a
-       different shape.
-    3. Which GPU architectures were compiled in? An RTX 5080 is Blackwell, compute capability 12.0
-       / sm_120, and ggml needs CUDA Toolkit 12.8+ to emit sm_120 code. Upstream builds Windows
-       binaries in a release job with no CI and records no toolkit version, so this is unknown
-       until someone looks. -SkipArchScan turns the scan off.
-
-    The architecture scan walks NVIDIA fat binary headers embedded in the PE. Entry headers are not
-    compressed even when their payloads are, so the architecture list is readable without the CUDA
-    toolkit installed. Every container is validated before its contents are believed, and anything
-    that fails validation is reported as unparsed rather than guessed at — a wrong architecture
-    list is worse than no architecture list.
-
-.EXAMPLE
-    .\scripts\vendor-cuda.ps1 -LibArchive .\parakeet-v0.5.0-lib-win-cuda-x64.zip `
-                              -CudartArchive .\cudart-parakeet-bin-win-cuda-x64.zip
-
-.EXAMPLE
-    # Inspect a drop that is already in place, without unpacking anything.
-    .\scripts\vendor-cuda.ps1 -InspectOnly
+    Run scripts/vendor-natives.ps1 -Backends cuda to fetch and install the pinned archives.
+    This script inspects an existing installation. -InspectOnly remains accepted by lab.ps1.
 #>
-
 [CmdletBinding()]
 param(
-    # The library archive: parakeet-v0.5.0-lib-win-cuda-x64.zip (~149 MB).
-    [string] $LibArchive,
-
-    # The CUDA runtime archive: cudart-parakeet-bin-win-cuda-x64.zip (~553 MB).
-    [string] $CudartArchive,
-
     # Where the flattened contents land. Defaults to the layout the loader searches.
     [string] $Destination,
 
     # Inspect what is already in -Destination; unpack nothing.
     [switch] $InspectOnly,
-
-    # Overwrite files already present in -Destination.
-    [switch] $Force,
 
     # Skip the fat binary architecture scan (it reads each DLL in full).
     [switch] $SkipArchScan
@@ -63,7 +22,7 @@ Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $Destination) {
-    $Destination = Join-Path $repo 'native/win-x64/cuda'
+    $Destination = Join-Path $repo 'native/win-x64/asr-cuda'
 }
 
 function Write-Heading {
@@ -229,7 +188,7 @@ public class FatbinScanner
 
 # ── PE import table reader ──────────────────────────────────────────────────────────────────────
 #
-# Which DLLs parakeet.dll asks Windows for by name, so a missing dependency is a named file rather
+# Which DLLs ggml-cuda.dll asks Windows for by name, so a missing dependency is a named file rather
 # than "the library failed to load". Windows resolves these from the loaded module's own directory
 # first (the loader passes an absolute path), so everything listed here has to sit in the same
 # directory as the DLL that imports it.
@@ -309,144 +268,15 @@ public class PeImports
 }
 '@
 
-function Get-ArchiveDigest {
-    param([string] $Path, [string] $Label)
-
-    $item = Get-Item -LiteralPath $Path
-    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-
-    Write-Host ("{0,-14} {1}" -f 'archive', $item.Name)
-    Write-Host ("{0,-14} {1:N0} bytes ({2:N1} MB)" -f 'size', $item.Length, ($item.Length / 1MB))
-    Write-Host ("{0,-14} {1}" -f 'sha-256', $hash)
-
-    return [PSCustomObject]@{
-        Label  = $Label
-        Name   = $item.Name
-        Length = $item.Length
-        Sha256 = $hash
-        Path   = $item.FullName
-    }
-}
-
-function Expand-Flattened {
-    param([string] $Path, [string] $Target, [switch] $Overwrite)
-
-    Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
-    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-    $written = 0
-    $skipped = 0
-    $collisions = @()
-
-    try {
-        foreach ($entry in $zip.Entries) {
-            # Flatten: upstream archives wrap their contents in a directory named after the
-            # archive, and the loader looks for parakeet.dll directly inside the backend folder.
-            if (-not $entry.Name) { continue }
-
-            $out = Join-Path $Target $entry.Name
-            if ((Test-Path -LiteralPath $out) -and -not $Overwrite) {
-                $existing = Get-Item -LiteralPath $out
-                if ($existing.Length -ne $entry.Length) {
-                    $collisions += [PSCustomObject]@{
-                        Name     = $entry.Name
-                        OnDisk   = $existing.Length
-                        InArchive = $entry.Length
-                    }
-                }
-                $skipped++
-                continue
-            }
-
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $true)
-            $written++
-        }
-    }
-    finally {
-        $zip.Dispose()
-    }
-
-    Write-Host ("{0,-14} {1} written, {2} already present" -f 'extracted', $written, $skipped)
-
-    if ($collisions.Count -gt 0) {
-        Write-Host ''
-        Write-Host 'Files already on disk differ in size from the archive. Re-run with -Force to overwrite:' -ForegroundColor Yellow
-        $collisions | Format-Table -AutoSize | Out-String | Write-Host
-    }
-}
-
-function Get-ZipListing {
-    param([string] $Path)
-
-    Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
-    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-    try {
-        return @($zip.Entries | Where-Object { $_.Name } | ForEach-Object {
-            [PSCustomObject]@{
-                Name   = $_.FullName
-                Length = $_.Length
-            }
-        })
-    }
-    finally {
-        $zip.Dispose()
-    }
-}
-
 Push-Location $repo
 try {
-    if (-not $InspectOnly) {
-        if (-not $LibArchive -or -not $CudartArchive) {
-            throw 'Both -LibArchive and -CudartArchive are required unless -InspectOnly is given.'
-        }
-
-        foreach ($archive in @($LibArchive, $CudartArchive)) {
-            if (-not (Test-Path -LiteralPath $archive)) {
-                throw "Archive not found: $archive"
-            }
-        }
-
-        Write-Heading 'archives'
-        $digests = @()
-        $digests += Get-ArchiveDigest -Path $LibArchive -Label 'lib'
-        Write-Host ''
-        $digests += Get-ArchiveDigest -Path $CudartArchive -Label 'cudart'
-
-        Write-Heading 'archive contents'
-        foreach ($digest in $digests) {
-            Write-Host $digest.Name -ForegroundColor Cyan
-            $listing = Get-ZipListing -Path $digest.Path
-            foreach ($entry in ($listing | Sort-Object Name)) {
-                Write-Host ("  {0,-52} {1,14:N0} bytes" -f $entry.Name, $entry.Length)
-            }
-            Write-Host ("  {0} files" -f $listing.Count)
-            Write-Host ''
-        }
-
-        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-
-        Write-Heading 'unpacking'
-        Write-Host ("destination    {0}" -f $Destination)
-        foreach ($digest in $digests) {
-            Write-Host ''
-            Write-Host $digest.Name -ForegroundColor Cyan
-            Expand-Flattened -Path $digest.Path -Target $Destination -Overwrite:$Force
-        }
-
-        Write-Heading 'digest table row'
-        Write-Host 'Paste these into the table in docs/NATIVE-BINARIES.md:'
-        Write-Host ''
-        foreach ($digest in $digests) {
-            Write-Host ("| v0.5.0 | ``{0}`` | ``{1}`` | | |" -f $digest.Name, $digest.Sha256)
-        }
-    }
-
     if (-not (Test-Path -LiteralPath $Destination)) {
-        throw "Nothing at $Destination. Pass -LibArchive and -CudartArchive to unpack there."
+        throw "Nothing at $Destination. Run vendor-natives.ps1 -Backends cuda first."
     }
 
     $files = @(Get-ChildItem -LiteralPath $Destination -File | Sort-Object Name)
 
-    Write-Heading 'what is in native/win-x64/cuda'
+    Write-Heading 'what is in native/win-x64/asr-cuda'
     $totalBytes = ($files | Measure-Object -Property Length -Sum).Sum
     foreach ($file in $files) {
         $version = ''
@@ -462,8 +292,7 @@ try {
     }
     Write-Host ("  {0} files, {1:N0} MB total" -f $files.Count, ($totalBytes / 1MB))
 
-    # The CUDA runtime's own file version is the toolkit that produced this drop, and the toolkit
-    # is what decides whether sm_120 code exists at all: ggml cannot emit it before 12.8.
+    # The packaged runtime is pinned separately from the compiler used by upstream.
     $runtime = @($files | Where-Object { $_.Name -like 'cudart64_*.dll' })
     if ($runtime.Count -gt 0) {
         Write-Heading 'CUDA runtime version'
@@ -480,9 +309,9 @@ try {
         Write-Host '  a toolkit that had no sm_120 target. The scan below is the direct evidence.' -ForegroundColor Yellow
     }
 
-    $parakeet = @($files | Where-Object { $_.Name -eq 'parakeet.dll' })
-    if ($parakeet.Count -eq 1) {
-        Write-Heading 'parakeet.dll imports'
+    $plugin = @($files | Where-Object { $_.Name -eq 'ggml-cuda.dll' })
+    if ($plugin.Count -eq 1) {
+        Write-Heading 'ggml-cuda.dll imports'
         try {
             Add-Type -TypeDefinition $importSource -Language CSharp -ErrorAction Stop | Out-Null
         }
@@ -490,7 +319,7 @@ try {
             # Already added by an earlier run in this session.
         }
 
-        $imports = [PeImports]::Read($parakeet[0].FullName)
+        $imports = [PeImports]::Read($plugin[0].FullName)
         $present = @($files | ForEach-Object { $_.Name.ToLowerInvariant() })
         $missing = @()
 
@@ -631,13 +460,7 @@ try {
     Write-Host '  uindosill doctor                                (does the DLL and its dependencies resolve)'
     Write-Host '  .\scripts\measure-transcribe.ps1 -Path chunk.m4a -Backend cuda'
     Write-Host ''
-    Write-Host '  doctor only calls parakeet_capi_abi_version, which touches no CUDA state, so it reports'
-    Write-Host '  ok for any library that loads — including one with no kernels for this GPU. Read its'
-    Write-Host '  "from <path>" to confirm the file came from the cuda directory, then measure.'
-    Write-Host ''
-    Write-Host '  The "on <backend>" line and the JSON "backend" field report the backend that LOADED.'
-    Write-Host '  A CUDA request falls back to CPU, never Vulkan, so "on cpu" at RTF near 0.08 is the'
-    Write-Host '  shape of a CUDA library that did not load.'
+    Write-Host '  A successful probe only checks device availability. Confirm the JSON backend after decoding.'
 }
 finally {
     Pop-Location

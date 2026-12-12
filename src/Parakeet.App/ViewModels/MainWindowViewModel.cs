@@ -5,7 +5,7 @@ using Parakeet.App.Services;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 using Parakeet.Engine.LlamaServer;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere.Interop;
 using Parakeet.Engine.Python;
 
 namespace Parakeet.App.ViewModels;
@@ -117,13 +117,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var modelCatalog = catalog ?? ModelCatalog.Default;
         _settings = settings ?? new AppSettingsStore();
 
-        _backendsOnDisk = backendsOnDisk ?? ParakeetNativeLibrary.BackendsPresentOnDisk;
+        _backendsOnDisk = backendsOnDisk ?? TranscribeNativeLibrary.BackendsPresentOnDisk;
 
         // The field, not the property: assigning the property here would fire OnBackendChanged and
         // write the file on every launch, including the launches where nothing was chosen.
         var loaded = _settings.Load();
         _backend = loaded.Backend
-            ?? ParakeetNativeLibrary.PreferredBackend(_backendsOnDisk());
+            ?? TranscribeNativeLibrary.PreferredBackend(_backendsOnDisk());
         _askThinking = loaded.AskThinking;
         _askMode = loaded.AskMode;
         _askEvidence = loaded.AskEvidence;
@@ -246,10 +246,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // the batch fails. The two tabs are siblings and neither should know about the other, so
         // the wiring is here, where they are both already known.
         //
-        // Which recogniser is highlighted decides which translator the English opt-in would run —
-        // the European one's transcripts go to one entry and the Japanese one's to another, since
-        // 2026-09-04 — so the opt-in is re-asked whenever the highlight moves, not only when a
-        // download lands.
+        // Re-evaluate the selected language and translator when the model changes.
         Models.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ModelsViewModel.Selected))
@@ -1134,7 +1131,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     // find. Decided 2026-08-30; docs/PHASES.md holds the decision and the alternatives priced.
     //
     // The available backend is read off the disk independently of the installer channel, on
-    // ParakeetNativeLibrary.BackendsPresentOnDisk's own reasoning: the cuda directory is exactly
+    // TranscribeNativeLibrary.BackendsPresentOnDisk's own reasoning: the cuda directory is exactly
     // what that channel adds, and what the build can reach is the question being asked.
 
     /// <summary>True when the CUDA transcription backend is on disk — what the win-cuda channel

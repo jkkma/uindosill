@@ -110,7 +110,7 @@ $backendsFor = @{
 #     first: on the 5080, CUDA buys 2.40x on the whole-transcript prefill (7.9 s against 19.1 s)
 #     and ~9% on decode over the vulkan drop, for the CUDA pair's ~537 MB of archives against
 #     vulkan's 34 MB. That puts a second CUDA runtime major (cudart-13.3) beside the ASR tier's
-#     cudart-12.8, inside the llm/cuda directory, exactly the cost the decision accepted.
+#     cudart-12.9, inside the llm/cuda directory, exactly the cost the decision accepted.
 #   * win-cuda carries llm/cuda ALONE, not vulkan beside it. LlamaServerLocator takes the best
 #     backend PRESENT — cuda before vulkan, no driver probe — and no product surface lets a user
 #     pick the ask tier's backend, so a vulkan drop beside the cuda one would be 34 MB nothing
@@ -401,20 +401,29 @@ foreach ($channel in $Channels) {
     # into the package, and dropping the rest here — before packing, on disk, where it can be listed
     # — is checkable in a way an --exclude regex is not.
     $nativeRoot = Join-Path $publishDir "native/$Runtime"
+    $asrFolders = @('asr')
+    if ($backends -contains 'cuda') { $asrFolders += 'asr-cuda' }
     if (Test-Path -LiteralPath $nativeRoot) {
         foreach ($present in Get-ChildItem -LiteralPath $nativeRoot -Directory -Force) {
             # Only a backend this channel does not promise. Anything else under native/<rid>/ is a
             # drop every channel carries — or something added later that this script has never
             # heard of, which is not a reason to delete it. See $everyBackend.
-            if ($present.Name -in $everyBackend -and $present.Name -notin $backends) {
+            if ($present.Name -in ($everyBackend + 'asr-cuda') -and $present.Name -notin $asrFolders) {
                 Write-Note "dropping native/$Runtime/$($present.Name) — not in channel '$channel'"
                 Remove-StagedDirectory $present.FullName
             }
         }
     }
 
-    foreach ($backend in $backends) {
-        foreach ($file in @('parakeet.dll', 'LICENSE')) {
+    foreach ($backend in $asrFolders) {
+        $files = @('transcribe.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-vulkan.dll', 'LICENSE',
+                   'ggml-LICENSE.txt', 'miniz-LICENSE.txt', 'silero_vad-LICENSE.txt')
+        if ($backend -eq 'asr-cuda') {
+            $files += 'ggml-cuda.dll', 'ggml-cpu.dll', 'cublas64_12.dll', 'cublasLt64_12.dll',
+                      'cudart64_12.dll', 'cublas-LICENSE.txt', 'cudart-LICENSE.txt'
+        }
+        else { $files += 'ggml-cpu-x64.dll' }
+        foreach ($file in $files) {
             $path = Join-Path $nativeRoot "$backend/$file"
             if ((-not (Test-Path -LiteralPath $path)) -or ((Get-Item -LiteralPath $path).Length -eq 0)) {
                 throw "native/$Runtime/$backend/$file is missing or empty in the publish. Vendor the " +

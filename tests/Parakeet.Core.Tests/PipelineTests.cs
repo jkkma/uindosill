@@ -28,7 +28,7 @@ public class FakeEngineTests
     [Fact]
     public async Task WordTimestampsOffMeansNoWordsFromTheFakeAsFromTheRealEngine()
     {
-        // The real engine honours the request — ParakeetCppEngine returns no words when the
+        // The real engine honours the request — CohereEngine returns no words when the
         // option is off — and until 2026-08-29 the fake consulted only its own EmitWordTimestamps
         // knob and emitted them anyway. A fake more forgiving than the device is how tests pass
         // over behaviour the real path does not have.
@@ -479,16 +479,15 @@ public class AttributionTests
     [Fact]
     public void RenderedNoticeContainsAllSevenRequiredElements()
     {
-        var attribution = Attributions.Get(Attributions.ParakeetTdt06BV3);
-        var text = attribution.ToPlainText();
-
-        Assert.Contains("NVIDIA Corporation", text, StringComparison.Ordinal);                 // creator
-        Assert.Contains("Copyright", text, StringComparison.Ordinal);                          // copyright notice
-        Assert.Contains("Creative Commons Attribution 4.0", text, StringComparison.Ordinal);   // licence notice
-        Assert.Contains("without warranties", text, StringComparison.Ordinal);                 // warranty disclaimer
-        Assert.Contains("huggingface.co/nvidia/parakeet-tdt-0.6b-v3", text, StringComparison.Ordinal); // URI
-        Assert.Contains("Modified:", text, StringComparison.Ordinal);                          // modification notice
-        Assert.Contains("creativecommons.org/licenses/by/4.0", text, StringComparison.Ordinal); // licence link
+        var text = Attributions.Get(Attributions.CohereTranscribe2).ToPlainText();
+        Assert.Contains("Cohere and Cohere Labs", text, StringComparison.Ordinal);
+        Assert.Contains("huggingface.co/CohereLabs/cohere-transcribe-2.0", text, StringComparison.Ordinal);
+        Assert.Contains("handy-computer", text, StringComparison.Ordinal);
+        Assert.Contains("Q8_0", text, StringComparison.Ordinal);
+        Assert.Contains("Modified:", text, StringComparison.Ordinal);
+        Assert.Contains("AS IS", text, StringComparison.Ordinal);
+        Assert.Contains(Attributions.ApacheLicencePath, text, StringComparison.Ordinal);
+        Assert.Contains("apache.org/licenses/LICENSE-2.0", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -638,53 +637,22 @@ public class AttributionTests
         Assert.Contains("github.com/ggml-org/llama.cpp", llama.Uri.ToString(), StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Coverage is per model, and the catalogue may not claim for one entry what another entry's
-    /// weights hear.
-    ///
-    /// <para>This used to assert that <b>no</b> entry claimed `ja`, which was right while the only
-    /// recogniser was `parakeet-tdt-0.6b-v3` and wrong the moment a Japanese one arrived on
-    /// 2026-09-04. What it was really guarding is that an entry never claims a script its own
-    /// weights cannot produce, so that is what it now checks — entry by entry, with the European
-    /// model still held to exactly the list it was held to before.</para>
-    /// </summary>
     [Fact]
-    public void NoEntryClaimsALanguageItsOwnWeightsDoNotCover()
+    public void OnlyCohereTranscribe2IsOfferedForRecognition()
     {
-        var joined = string.Join(" ", Attributions.WeightUsageRestrictions);
-        Assert.Contains("Coverage is per model", joined, StringComparison.Ordinal);
-        Assert.Contains("Chinese, Japanese, Korean", joined, StringComparison.Ordinal);
-
         var catalogue = Parakeet.Core.Models.ModelCatalog.Default;
-
-        // The European recogniser, and every entry that is not one of the two Japanese ones, must
-        // claim none of the scripts parakeet-tdt-0.6b-v3 cannot produce. The Japanese translator
-        // joined the recogniser on 2026-09-04: it reads what that recogniser writes and nothing else.
-        var japaneseEntries = new[] { "parakeet-tdt-ctc-0.6b-ja-q8_0", "fugumt-ja-en-fp32" };
-        foreach (var model in catalogue.Models.Where(m => !japaneseEntries.Contains(m.Id)))
-        {
-            Assert.DoesNotContain("zh", model.Languages);
-            Assert.DoesNotContain("ja", model.Languages);
-            Assert.DoesNotContain("ko", model.Languages);
-            Assert.DoesNotContain("ar", model.Languages);
-            Assert.DoesNotContain("hi", model.Languages);
-            Assert.DoesNotContain("th", model.Languages);
-        }
-
-        // The Japanese recogniser hears Japanese and nothing else, so its list is exactly that —
-        // a second tag here would be the same false claim in the other direction.
-        var japanese = catalogue.Models.Single(m => m.Id == "parakeet-tdt-ctc-0.6b-ja-q8_0");
-        Assert.Equal(["ja"], japanese.Languages);
-
-        // And its translator reads Japanese and nothing else, for the same reason in the other
-        // direction: a second tag would route another recogniser's transcripts to a checkpoint that
-        // cannot read them, and it would decode them without a complaint.
-        var translator = catalogue.Models.Single(m => m.Id == "fugumt-ja-en-fp32");
-        Assert.Equal(["ja"], translator.Languages);
-
-        // And it must not become the default by accident: the recommended entry is the European one.
-        Assert.False(japanese.Recommended);
-        Assert.Equal("tdt-0.6b-v3-f16", catalogue.Recommended?.Id);
+        var recogniser = Assert.Single(catalogue.TranscriptionModels);
+        Assert.Same(recogniser, catalogue.Recommended);
+        Assert.Equal("cohere-transcribe-2.0-q8_0", recogniser.Id);
+        Assert.Equal(["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"], recogniser.Languages);
+        Assert.Equal(["ja"], catalogue.Get("fugumt-ja-en-fp32").Languages);
+        Assert.Equal("q8_0", recogniser.Quantisation);
+        Assert.Equal(2352361856L, recogniser.TotalSizeBytes);
+        var weights = Assert.Single(recogniser.Files);
+        Assert.Equal("cohere-transcribe-2.0-Q8_0.gguf", weights.FileName);
+        Assert.EndsWith("/" + weights.FileName, weights.Url.AbsolutePath, StringComparison.Ordinal);
+        Assert.Equal("5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+            weights.Sha256);
     }
 }
 

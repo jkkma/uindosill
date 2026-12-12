@@ -26,7 +26,7 @@ internal static class Commands
         Name = "model-path",
         TakesValue = true,
         ValueName = "file",
-        Help = "Use a GGUF file directly instead of a catalogue entry.",
+        Help = "Use a Cohere Transcribe 2 GGUF for transcribe.cpp directly instead of a catalogue entry.",
     };
 
     private static readonly OptionSpec Backend = new()
@@ -34,8 +34,8 @@ internal static class Commands
         Name = "backend",
         TakesValue = true,
         ValueName = "cpu|vulkan|cuda",
-        Help = "Compute backend to load. Defaults to the fastest this build has: cuda if its "
-             + "binaries are installed, else vulkan. Falls back to cpu, and says so when it does.",
+        Help = "Compute backend to load. Uses cuda if its "
+             + "binaries are installed, otherwise vulkan when available. Falls back to cpu, and says so when it does.",
     };
 
     private static readonly OptionSpec NativeDirectory = new()
@@ -43,15 +43,13 @@ internal static class Commands
         Name = "native-dir",
         TakesValue = true,
         ValueName = "dir",
-        Help = "Directory holding the parakeet.cpp native library.",
+        Help = "Directory holding the transcribe.cpp library and ggml modules.",
     };
 
     private static readonly OptionSpec VulkanDisableBFloat16 = new()
     {
         Name = "vk-disable-bf16",
-        Help = "Vulkan: disable bf16 kernels before loading. This is the default: it is what lets " +
-               "the model load on devices whose driver mishandles bf16 cooperative matrices, and it " +
-               "measured at no cost on NVIDIA, so the flag only spells the default out.",
+        Help = "Disable Vulkan bf16 kernels before loading (default).",
     };
 
     private static readonly OptionSpec VulkanKeepBFloat16 = new()
@@ -74,9 +72,7 @@ internal static class Commands
         Short = 'l',
         TakesValue = true,
         ValueName = "tag",
-        Help = "Language hint for multilingual models, e.g. en, de, auto. Passed to the ABI but not "
-             + "applied by any catalogue model: only prompt-conditioned checkpoints read it. It translates "
-             + "nothing and it is not what --translate reads; see that flag.",
+        Help = "Spoken language for Cohere Transcribe 2. Default auto. Use a code such as en, de or ja.",
     };
 
     private static readonly OptionSpec Threads = new()
@@ -85,7 +81,7 @@ internal static class Commands
         Short = 't',
         TakesValue = true,
         ValueName = "n",
-        Help = "Requested decode threads. Reported but not applied: the ABI takes no thread count.",
+        Help = "CPU threads for speech recognition. Defaults to the recommended count for this machine.",
     };
 
     public static readonly CommandSpec Transcribe = new()
@@ -216,18 +212,14 @@ internal static class Commands
                 Name = "translate",
                 Help = "Write the transcript in English instead of the language it was spoken in: a pass over the " +
                        "finished text, off by default. Output files take an .en infix (call.en.srt), so a translated " +
-                       "run never overwrites a plain one. NOT --language, which is a hint to the speech model about " +
-                       "what it is listening to and reaches no translator. Needs the translation model installed " +
-                       "('uindosill models list'); with --fake it uses the canned translator and needs nothing.",
+                       "run never overwrites a plain one. Select the source with --language or specify --translate-model.",
             },
             new OptionSpec
             {
                 Name = "translate-model",
                 TakesValue = true,
                 ValueName = "id",
-                Help = "Catalogue id of the translation model. Default: the one that reads every language the " +
-                       "speech model writes, so the Japanese recogniser gets the Japanese translator and the " +
-                       "European one gets the European translator. Name one to override that.",
+                Help = "Translation model id. Defaults to the translator that covers --language.",
             },
             new OptionSpec
             {
@@ -348,9 +340,7 @@ internal static class Commands
         Details =
             "Files are processed one after another and a failure on one does not stop the rest; the exit code is 3\n" +
             "when some files succeeded and others did not.\n\n" +
-            "Every recording is cut into segments of at most 30 seconds before decoding. That is a correctness\n" +
-            "requirement rather than a tuning default: Parakeet degrades on long single-pass audio and glues text\n" +
-            "across chunk boundaries well before it collapses.\n\n" +
+            "Recordings are segmented before decoding. The default cap is 30 seconds.\n\n" +
             "--speakers is an opt-in and stays off by default: it reads the file a second time and runs a second model,\n" +
             "and it names voices 'Speaker 1', 'Speaker 2' in order of first appearance, a label, not an identity.\n" +
             "The pyannote pipeline puts no ceiling on how many voices it tells apart; it clusters rather than\n" +
@@ -363,9 +353,7 @@ internal static class Commands
             "so translating first would coarsen every label instead of failing where anyone could see it. Word\n" +
             "timings do not survive translation and nothing pretends they do: -f vtt-words is refused under\n" +
             "--translate, and SRT and VTT space each cue across its segment as they already do for any segment the\n" +
-            "engine returned no word timings for. There is no source language to choose, and that is a property of\n" +
-            "the pass rather than an omission: it is many-to-one into English, so it is told the target and never\n" +
-            "asked what it is reading.",
+            "engine returned no word timings for. Specify --language for automatic translator selection.",
     };
 
     public static readonly CommandSpec Diarise = new()
@@ -491,7 +479,7 @@ internal static class Commands
                 ValueName = "id",
                 Help = "Catalogue id of the translation model. Default: the only translation entry installed. " +
                        "With more than one installed this is required, because a text file does not say " +
-                       "which language it is in; 'transcribe --translate' chooses by the speech model instead.",
+                       "which language it is in; 'transcribe --translate' chooses by --language instead.",
             },
             new OptionSpec
             {
@@ -617,8 +605,7 @@ internal static class Commands
             "The first decode pays arena allocation and graph construction, so a warm-up pass runs before anything\n" +
             "is timed and cold load is reported as its own number rather than folded in. Peak working set is\n" +
             "reported because it is what decides whether a machine can run the model at all.\n\n" +
-            "Thread count is not swept: the parakeet.cpp ABI takes no thread parameter, so a thread sweep would be\n" +
-            "measuring nothing.",
+            "The benchmark uses the default CPU thread count.",
     };
 
     public static readonly CommandSpec Doctor = new()
@@ -640,7 +627,7 @@ internal static class Commands
     public static readonly CommandSpec Probe = new()
     {
         Name = "probe",
-        Summary = "Load one backend and print its ABI version. Used by 'doctor'; not meant to be run directly.",
+        Summary = "Load one backend and print the transcribe.cpp version. Used by 'doctor'; not meant to be run directly.",
         Options =
         [
             Backend,

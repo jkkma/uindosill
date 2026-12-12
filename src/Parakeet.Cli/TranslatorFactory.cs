@@ -25,13 +25,8 @@ internal sealed record TranslatorRequest
     /// — <c>transcribe --translate</c> — and null for text with no recogniser behind it.
     /// </summary>
     /// <remarks>
-    /// Since 2026-09-04 the catalogue holds two translation entries, one per recogniser: the
-    /// many-to-one checkpoint reads the European recogniser's 25 languages and the Japanese one
-    /// reads Japanese. Which one runs is decided by which recogniser wrote the transcript, because
-    /// that is the one fact the pipeline has about the language of what it is translating — the
-    /// transcript's own language field records a request, not a detection. An empty list is a
-    /// recogniser that does not say, which is a sideloaded one, and it is refused rather than
-    /// guessed for.
+    /// An explicit source language narrows the list to that one language. Auto-detection
+    /// cannot select a translator when no single checkpoint covers the recogniser.
     /// </remarks>
     public IReadOnlyList<string>? RecogniserLanguages { get; init; }
 
@@ -219,7 +214,7 @@ internal static class TranslatorFactory
 
     /// <summary>
     /// Checks that a translator can be had, without building one — so <c>transcribe</c> refuses
-    /// before it loads 1.34 GiB of ASR weights and decodes a file whose translation it cannot write.
+    /// before it loads 2.19 GiB of ASR weights and decodes a file whose translation it cannot write.
     /// </summary>
     public static void Resolve(CliContext context, TranslatorRequest request, IReadOnlyList<string>? formats = null)
     {
@@ -349,7 +344,9 @@ internal static class TranslatorFactory
             {
                 1 => matching[0],
                 0 => throw new CliUsageException(
-                    $"No translation model reads what {recogniser} writes ({string.Join(" ", languages)}). " +
+                    (languages.Count > 1
+                        ? $"Specify --language or {ModelOption(request)} to choose a translator for {recogniser}. "
+                        : $"No translation model reads what {recogniser} writes ({languages[0]}). ") +
                     $"Candidates: {listed}."),
                 _ => throw new CliUsageException(
                     $"{matching.Count} translation models read what {recogniser} writes; name one with " +
@@ -400,7 +397,7 @@ internal static class TranslatorFactory
         {
             throw new CliUsageException(
                 $"The translator '{capabilities.EngineName}' has to be told which language it is reading, and " +
-                "nothing here detects one: --language is a hint for the ASR model and is inert on this checkpoint. " +
+                "automatic ASR does not report a source language. " +
                 "Only a many-to-one translator can run this pass.");
         }
 

@@ -1,66 +1,12 @@
 <#
 .SYNOPSIS
-    Fetches the pinned parakeet.cpp release archives, verifies each against its recorded SHA-256, and
-    unpacks them into native/win-x64/<backend>/ — the layout the loader searches and the build copies.
-
+    Stage the pinned Windows x64 transcribe.cpp modules for Cohere Transcribe 2.
 .DESCRIPTION
-    docs/NATIVE-BINARIES.md explains why the natives are pinned to a release rather than tracked or
-    fetched at build time, and until now "vendor" meant reading that document and doing it by hand:
-    pick the `lib-` family and not `bin-`, download the right archive, hash it, compare by eye,
-    unpack flat, keep the LICENSE. Every one of those steps has been got wrong at least once, and one
-    of them — the LICENSE — is a licence breach when it goes wrong, and fails silently. This script is
-    that procedure, so that a fresh machine and the CI publish job both get the same drop from the
-    same pins.
-
-    What one run does, per backend:
-
-    1. Finds the archive in -ArchiveDirectory, or downloads it from the pinned release. A download
-       lands under a temporary name and is renamed only after it verifies, so a file carrying the
-       real name has passed step 2 at least once.
-    2. Checks the byte count and then the SHA-256 against the pins in this file. Either mismatch
-       stops the run before anything is unpacked: a wrong archive on disk is a question, not a
-       drop. The pins are the same values recorded in docs/NATIVE-BINARIES.md, and step 5 holds the
-       two together.
-    3. Unpacks it flat into native/win-x64/<backend>/. Upstream wraps the four files in a directory
-       named after the archive; the loader wants parakeet.dll directly inside the backend folder.
-       Files already there are left alone when they match the archive's size, overwritten with
-       -Force, and refused otherwise — silently keeping a stale parakeet.dll is the failure this
-       exists to prevent.
-    4. Reads the result back: parakeet.dll at the documented byte count, LICENSE beside it. The
-       LICENSE check is not tidiness. parakeet.cpp is MIT, and build/NativeAssets.targets copies
-       native/**/LICENSE into the output for that reason; a backend directory without one ships an
-       MIT binary without its notice.
-    5. Confirms every digest it trusted appears in docs/NATIVE-BINARIES.md, and fails if one does
-       not. Bump the pin here without recording it there and the run says so — the same guard, for
-       the same reason, as scripts/check-test-counts.py.
-
-    CUDA is included but not default. It is opt-in in the product, roughly 700 MB across two
-    archives, and has questions of its own — which GPU architectures were compiled in, whether
-    VCOMP140 is on the machine — that scripts/vendor-cuda.ps1 answers by reading the binaries. So
-    for -Backends cuda this script does steps 1 and 2 for both archives and hands them to
-    vendor-cuda.ps1 for the unpacking and inspection, then does step 4 on what it left. That script
-    reads a PE import table against System32, so the cuda path is Windows-only; cpu and vulkan run
-    wherever pwsh does, which is what lets the Linux CI runner vendor before it publishes.
-
-    Nothing here is arm64. v0.5.0 publishes no win-arm64 asset, and docs/NATIVE-BINARIES.md says so.
-
-    Rebuild afterwards. build/NativeAssets.targets evaluates its glob when the project is
-    evaluated, so a drop made after the last build is not in the output until the next one — and
-    `uindosill doctor` reports "not vendored" for it, which is the wrong diagnosis. The last thing
-    this prints is the reminder.
-
+    CPU and Vulkan share one upstream archive. CUDA has its own build and needs the
+    redistributable cuBLAS and CUDA runtime DLLs. All downloads are checked against the
+    byte counts and SHA-256 digests in docs/NATIVE-BINARIES.md before extraction.
 .EXAMPLE
-    .\scripts\vendor-natives.ps1
-    cpu and vulkan, the backends every build ships. Downloads about 18 MB the first time.
-
-.EXAMPLE
-    .\scripts\vendor-natives.ps1 -Backends cpu,vulkan,cuda
-    All three. The CUDA pair is about 700 MB and unpacks to 931 MB.
-
-.EXAMPLE
-    .\scripts\vendor-natives.ps1 -ArchiveDirectory ~\Downloads
-    Use archives already downloaded by hand; each is still verified before it is unpacked, and
-    anything missing is fetched into that directory.
+    ./scripts/vendor-natives.ps1 -Backends cpu,vulkan,cuda
 #>
 
 [CmdletBinding()]
@@ -92,56 +38,25 @@ $rid = 'win-x64'
 # A progress bar is useful for a 553 MB cudart download at a desk and noise in a CI log.
 if ($env:GITHUB_ACTIONS -or $env:CI) { $ProgressPreference = 'SilentlyContinue' }
 
-# ── The pins ────────────────────────────────────────────────────────────────────────────────────
-#
-# Release tag, archive names, byte counts and SHA-256 as served by GitHub, and the byte count of
-# the parakeet.dll each archive contains. These are the values in the digest table at the end of
-# docs/NATIVE-BINARIES.md, and the run fails if the two disagree — see the last heading below.
-#
-# The byte count is checked before the digest because it fails faster and says more: an HTML error
-# page saved as a .zip is a few KB, and "expected 17,945,091 bytes, got 9,214" is a diagnosis where
-# a digest mismatch is only a symptom.
-$release = 'v0.5.0'
-$releaseUrl = "https://github.com/mudler/parakeet.cpp/releases/download/$release"
+$release = '0.6.0'
+$releaseUrl = "https://github.com/handy-computer/transcribe.cpp/releases/download/v$release"
+$redist = 'https://developer.download.nvidia.com/compute/cuda/redist'
+$documentation = Get-Content -LiteralPath (Join-Path $repo 'docs/NATIVE-BINARIES.md') -Raw
 
 function New-Archive {
-    param([string] $Name, [long] $Length, [string] $Sha256)
-    [PSCustomObject]@{ Name = $Name; Length = $Length; Sha256 = $Sha256; Path = $null }
+    param([string] $Url, [long] $Length, [string] $Sha256)
+    if (-not $documentation.Contains($Sha256)) { throw "No documented digest for $Url" }
+    [PSCustomObject]@{ Name = $Url.Split('/')[-1]; Url = $Url; Length = $Length; Sha256 = $Sha256; Path = $null }
 }
 
-$pins = [ordered]@{
-    cpu = [PSCustomObject]@{
-        Archives = @(
-            New-Archive "parakeet-$release-lib-win-cpu-x64.zip" 735995 `
-                '0e9b8a305bf25a485b27bbcb2496fbd5bc8a0653d39c24a76c87a2053966a453'
-        )
-        LibraryLength = 2008064
-    }
-    vulkan = [PSCustomObject]@{
-        Archives = @(
-            New-Archive "parakeet-$release-lib-win-vulkan-x64.zip" 17945091 `
-                '4527898049ee1566c4b3e12c8a40ddcce154d2fc5c1661ac00a95b64cd6e512c'
-        )
-        LibraryLength = 59453952
-    }
-    cuda = [PSCustomObject]@{
-        # Two archives: the library, then the CUDA runtime it imports. Order matters below, where
-        # the first is -LibArchive and the second -CudartArchive for vendor-cuda.ps1.
-        Archives = @(
-            New-Archive "parakeet-$release-lib-win-cuda-x64.zip" 156486028 `
-                'be61348d3e1ea60059c141ae3eda7f04bd69bea80ecc689f96bc47a6a1691016'
-            New-Archive 'cudart-parakeet-bin-win-cuda-x64.zip' 580185113 `
-                'cc2b5fb99951720130e4a701e0978419d0a878e25c88bebc1416152616bd1d94'
-        )
-        LibraryLength = 169960960
-    }
-}
-
-function Write-Heading {
-    param([string] $Text)
-    Write-Host ''
-    Write-Host ("── $Text " + ('─' * [Math]::Max(1, 46 - $Text.Length))) -ForegroundColor Green
-}
+$standard = New-Archive "$releaseUrl/transcribe-native-$release-windows-x86_64-cpu-vulkan.tar.gz" 18044508 `
+    'd30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f'
+$cuda = New-Archive "$releaseUrl/transcribe-native-$release-windows-x86_64-cuda.tar.gz" 260549781 `
+    '6478edc9fba3c0be3b7c8b53a657624175b61a10acbc3680ec4507f70f855246'
+$cudart = New-Archive "$redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-12.9.79-archive.zip" 3521238 `
+    '179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8'
+$cublas = New-Archive "$redist/libcublas/windows-x86_64/libcublas-windows-x86_64-12.9.1.4-archive.zip" 549755186 `
+    'd534d98b0b453a98914dbf3adf47d7e84b55037abf02f87466439e1dcef581ed'
 
 function Get-Sha256 {
     param([string] $Path)
@@ -183,7 +98,7 @@ function Resolve-Archive {
     }
     else {
         New-Item -ItemType Directory -Path $ArchiveDirectory -Force | Out-Null
-        $url = "$releaseUrl/$($Archive.Name)"
+        $url = $Archive.Url
         $partial = "$target.partial"
 
         Write-Host ("{0,-14} {1}" -f 'source', $url)
@@ -222,149 +137,86 @@ function Resolve-Archive {
     $Archive.Path = $item.FullName
 }
 
-# Flatten the archive into $Target. Existing files: kept when their size matches the entry, replaced
-# with -Force, and otherwise collected and thrown at the end — never skipped in silence, because a
-# stale parakeet.dll under the right name is the one drop that looks correct and is not.
-function Expand-Flattened {
-    param([string] $Path, [string] $Target, [switch] $Overwrite)
-
-    Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
-    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
-    $written = 0
-    $kept = 0
-    $collisions = @()
-
+function Expand-CudaRuntime {
+    param($Archive, [string] $Target, [string[]] $Names, [string] $Notice)
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive.Path)
     try {
-        foreach ($entry in $zip.Entries) {
-            # Directory entries have no Name; upstream wraps the four files in one of those, and
-            # only the leaf name is used here, so nothing in the archive can write outside $Target.
-            if (-not $entry.Name) { continue }
+        foreach ($name in ($Names + 'LICENSE')) {
+            $entries = @($zip.Entries | Where-Object Name -eq $name)
+            if ($entries.Count -ne 1) { throw "Expected one $name in $($Archive.Name)" }
+            $file = if ($name -eq 'LICENSE') { $Notice } else { $name }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], (Join-Path $Target $file))
+        }
+    }
+    finally { $zip.Dispose() }
+}
 
-            $out = Join-Path $Target $entry.Name
-            if ((Test-Path -LiteralPath $out) -and -not $Overwrite) {
-                $existing = Get-Item -LiteralPath $out
-                if ($existing.Length -eq $entry.Length) {
-                    $kept++
-                    continue
+function Install-Modules {
+    param($Archive, [string] $Lane, [string] $Folder)
+    Resolve-Archive $Archive
+    $stage = [IO.Directory]::CreateTempSubdirectory('uindosill-asr-')
+    try {
+        $inputFile = [IO.File]::OpenRead($Archive.Path)
+        try {
+            $gzip = [IO.Compression.GZipStream]::new($inputFile, [IO.Compression.CompressionMode]::Decompress)
+            try { [System.Formats.Tar.TarFile]::ExtractToDirectory($gzip, $stage.FullName, $false) }
+            finally { $gzip.Dispose() }
+        }
+        finally { $inputFile.Dispose() }
+
+        $root = Join-Path $stage.FullName "transcribe-native-windows-x86_64-$Lane"
+        $contract = Get-Content -LiteralPath (Join-Path $root 'contract.json') -Raw | ConvertFrom-Json
+        if ($contract.version -ne $release -or $contract.header_hash -ne 'bbf5386cbd965136') {
+            throw "Unexpected transcribe.cpp contract in $($Archive.Name)"
+        }
+
+        # Keep every upstream licence, including ggml, miniz and Silero. The two archives
+        # use different directory layouts, normalised here for the publish checks.
+        foreach ($name in 'ggml', 'miniz', 'silero_vad') {
+            $relative = if ($Lane -eq 'cuda') { "LICENSE-$name" }
+                        elseif ($name -eq 'ggml') { 'ggml/LICENSE' }
+                        else { "src/third_party/$name/LICENSE" }
+            Copy-Item -LiteralPath (Join-Path $root "licenses/$relative") -Destination (Join-Path $root "$name-LICENSE.txt")
+        }
+        Copy-Item -LiteralPath (Join-Path $root 'licenses/LICENSE') -Destination $root
+        $required = @('transcribe.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-vulkan.dll', 'LICENSE')
+        if ($Lane -eq 'cuda') {
+            Resolve-Archive $cudart
+            Resolve-Archive $cublas
+            Expand-CudaRuntime $cudart $root @('cudart64_12.dll') 'cudart-LICENSE.txt'
+            Expand-CudaRuntime $cublas $root @('cublas64_12.dll','cublasLt64_12.dll') 'cublas-LICENSE.txt'
+            $required += 'ggml-cuda.dll', 'ggml-cpu.dll'
+        }
+        else { $required += 'ggml-cpu-x64.dll' }
+
+        foreach ($name in $required) {
+            if ((Get-Item -LiteralPath (Join-Path $root $name)).Length -eq 0) { throw "Empty $name in $root" }
+        }
+        $destination = Join-Path $NativeRoot "$rid/$Folder"
+        New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        foreach ($file in Get-ChildItem -LiteralPath $root -File) {
+            if ($file.Name -eq 'contract.json') { continue }
+            $out = Join-Path $destination $file.Name
+            if ((Test-Path -LiteralPath $out) -and -not $Force) {
+                if ((Get-Sha256 $out) -ne (Get-Sha256 $file.FullName)) {
+                    throw "Existing file differs from the pinned archive: $out. Use -Force to replace it."
                 }
-                $collisions += ("  {0}: {1:N0} bytes on disk, {2:N0} in the archive" -f $entry.Name, $existing.Length, $entry.Length)
                 continue
             }
-
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $true)
-            $written++
+            Copy-Item -LiteralPath $file.FullName -Destination $out -Force
         }
+        Write-Host "Staged transcribe.cpp $release ($Lane) in $destination"
     }
-    finally {
-        $zip.Dispose()
-    }
-
-    Write-Host ("{0,-14} {1} written, {2} already present and the same size" -f 'extracted', $written, $kept)
-
-    if ($collisions.Count -gt 0) {
-        throw ("Files already in {0} differ in size from the archive, and were not touched:`n{1}`n" +
-               "Re-run with -Force to replace them with the pinned release's.") -f $Target, ($collisions -join "`n")
-    }
+    finally { $stage.Delete($true) }
 }
 
-# What is actually in the backend directory afterwards, checked against the pins rather than
-# against the archive it came from — that is the difference between "the unpack ran" and "the drop
-# is the one the documentation describes".
-function Assert-Drop {
-    param([string] $Backend, [string] $Directory, [long] $LibraryLength)
-
-    $files = @(Get-ChildItem -LiteralPath $Directory -File | Sort-Object Name)
-    foreach ($file in $files) {
-        Write-Host ("  {0,-24} {1,14:N0} bytes" -f $file.Name, $file.Length)
-    }
-
-    $library = @($files | Where-Object { $_.Name -eq 'parakeet.dll' })
-    if ($library.Count -ne 1) {
-        throw "No parakeet.dll in $Directory after unpacking. The archive is not the lib- family, or the unpack did not run."
-    }
-    if ($library[0].Length -ne $LibraryLength) {
-        throw ("parakeet.dll in {0} is {1:N0} bytes; the {2} build documented for {3} is {4:N0}. " +
-               "That is not the pinned library.") -f $Directory, $library[0].Length, $Backend, $release, $LibraryLength
-    }
-
-    $licence = @($files | Where-Object { $_.Name -eq 'LICENSE' -and $_.Length -gt 0 })
-    if ($licence.Count -ne 1) {
-        throw ("No LICENSE beside parakeet.dll in {0}. parakeet.cpp is MIT and its notice has to travel " +
-               "with every copy; build/NativeAssets.targets copies native/**/LICENSE for exactly this. " +
-               "Do not ship this directory as it stands.") -f $Directory
-    }
-
-    Write-Host ("  parakeet.dll is the {0:N0}-byte {1} build, and LICENSE is beside it" -f $LibraryLength, $Backend) -ForegroundColor Green
+if ($Backends -contains 'cpu' -or $Backends -contains 'vulkan') {
+    Install-Modules $standard 'cpu-vulkan' 'asr'
 }
-
-Push-Location $repo
-try {
-    $trusted = @()
-
-    foreach ($backend in $Backends) {
-        $pin = $pins[$backend]
-        $destination = Join-Path (Join-Path $NativeRoot $rid) $backend
-
-        Write-Heading "$backend — archives"
-        foreach ($archive in $pin.Archives) {
-            Resolve-Archive -Archive $archive
-            $trusted += $archive
-            Write-Host ''
-        }
-
-        Write-Heading "$backend — unpacking into native/$rid/$backend"
-        if ($backend -eq 'cuda') {
-            # vendor-cuda.ps1 owns the CUDA drop: it unpacks both archives flat and then reads the
-            # result back — runtime version, import table, compiled GPU architectures. Everything it
-            # prints is worth reading; this script only adds the digest check in front of it. It
-            # throws on failure and $ErrorActionPreference is Stop here, so a failure inside it ends
-            # this run too.
-            $cudaScript = Join-Path $PSScriptRoot 'vendor-cuda.ps1'
-            Write-Host "handing both archives to $cudaScript"
-            & $cudaScript -LibArchive $pin.Archives[0].Path -CudartArchive $pin.Archives[1].Path `
-                          -Destination $destination -Force:$Force
-        }
-        else {
-            New-Item -ItemType Directory -Path $destination -Force | Out-Null
-            Expand-Flattened -Path $pin.Archives[0].Path -Target $destination -Overwrite:$Force
-        }
-
-        Write-Heading "$backend — what is in native/$rid/$backend"
-        Assert-Drop -Backend $backend -Directory $destination -LibraryLength $pin.LibraryLength
+if ($Backends -contains 'cuda') {
+    Install-Modules $cuda 'cuda' 'asr-cuda'
+    if ($IsWindows) {
+        & (Join-Path $PSScriptRoot 'vendor-cuda.ps1') -InspectOnly -Destination (Join-Path $NativeRoot "$rid/asr-cuda")
     }
-
-    # The pins above and the table in docs/NATIVE-BINARIES.md are two copies of one fact, and this
-    # is what keeps them one. It runs after the drop is in place because the drop is correct either
-    # way; what is wrong on a mismatch is the record, and the exit code says so.
-    Write-Heading 'the record'
-    $doc = Join-Path $repo 'docs/NATIVE-BINARIES.md'
-    $text = Get-Content -LiteralPath $doc -Raw
-    $unrecorded = @()
-    foreach ($archive in $trusted) {
-        if ($text.Contains($archive.Sha256)) {
-            Write-Host ("  {0,-44} recorded in docs/NATIVE-BINARIES.md" -f $archive.Name) -ForegroundColor Green
-        }
-        else {
-            Write-Host ("  {0,-44} NOT in docs/NATIVE-BINARIES.md" -f $archive.Name) -ForegroundColor Red
-            $unrecorded += $archive
-        }
-    }
-    if ($unrecorded.Count -gt 0) {
-        $rows = ($unrecorded | ForEach-Object { "| $release | ``$($_.Name)`` | ``$($_.Sha256)`` | **unconfirmed** | $(Get-Date -Format yyyy-MM-dd) |" }) -join "`n"
-        throw ("The drop is in place, but {0} digest(s) this script trusts are not in the table at the " +
-               "end of docs/NATIVE-BINARIES.md. Record them — the pin and the record must agree:`n{1}") -f `
-               $unrecorded.Count, $rows
-    }
-
-    Write-Heading 'next'
-    Write-Host '  dotnet build Uindosill.slnx -c Release          (the glob is evaluated at build time: no'
-    Write-Host '                                                   rebuild, and doctor calls this "not vendored")'
-    Write-Host '  uindosill doctor                                (each backend: ok — abi 6 from <its own directory>)'
-    Write-Host ''
-    Write-Host '  ok from doctor means the DLL and its imports resolved and the ABI is 6. It does not mean the'
-    Write-Host '  library can decode on this GPU; only a transcription shows that. Read the "from <path>" and'
-    Write-Host '  confirm it names the backend directory you asked for.'
 }
-finally {
-    Pop-Location
-}
+Write-Host 'Rebuild to copy the staged modules and licences into the output.'

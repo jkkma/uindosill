@@ -64,10 +64,7 @@ public static class TranscriptTranslation
 
         if (capabilities.RequiresSourceLanguage)
         {
-            // Nothing in this pipeline can supply it. The transcript's language field records what
-            // was requested rather than what was detected, and the ASR's language hint is inert on
-            // this checkpoint, so a translator that needs the source language needs something that
-            // does not exist here — said plainly rather than guessed at.
+            // An explicit ASR language can select a translator. Automatic mode supplies no label.
             throw new InvalidOperationException(
                 $"Translator '{capabilities.EngineName}' has to be told the source language, and nothing in this " +
                 "pipeline detects it. Only a many-to-one translator, which is told the target and never the source, " +

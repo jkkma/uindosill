@@ -2,6 +2,26 @@
 
 Read this before quoting any number from this repository.
 
+**2026-12-12 · Q8_0 is the default for Cohere Transcribe 2.** The downloaded GGUF
+matched the pinned SHA-256. With transcribe.cpp v0.6.0 on Linux x64 CPU the runtime
+reported quantised weights. The transcript text matched F16 in six checks on the
+samples below. These covered English, German and Japanese with fixed windows, English
+and Japanese with Silero, and the 48 kHz stereo Japanese input with `--language ja`.
+One word in the fixed-window English run had different timing. These short clips
+do not establish equivalent accuracy on other recordings. Windows
+and GPU inference remain untested.
+
+**2026-12-12 · ASR changed to Cohere Transcribe 2.** Historical Parakeet results below apply
+only to the retired engine. The F16 GGUF matched the pinned digest and decoded transcribe.cpp
+v0.6.0's `jfk.wav` and `fleurs-ja.wav` on Linux x64 CPU, both with automatic language selection.
+The Japanese sample resampled to 48 kHz stereo also ran with `--language ja`. A partial word
+alignment in this sample dropped text when rendered as subtitles. The adapter now preserves
+the complete decoded text and uses segment timing in that case. With Silero enabled, the English result
+omitted “ask” before “not”. With `--no-vad`, the full phrase appeared. Automatic mode
+also decoded `fleurs-de.wav` with fixed windows. These are smoke tests only. WER, long recordings, representative memory
+use, Windows execution and GPU inference remain unverified for this model.
+
+
 Installer and delta-update measurements through v1.0.2 describe Velopack. The v1.0.3 Inno Setup
 updater downloads the full installer for the installed flavour. The update checks below began from
 unpublished local and QA builds on one Windows PC and one hosted Windows runner. Neither began

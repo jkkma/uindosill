@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <!--
-    One project owns one engine's interop, as Parakeet.Engine.ParakeetCpp owns parakeet.cpp's.
+    One project owns one engine's interop, as Parakeet.Engine.Cohere owns transcribe.cpp's.
     What this one owns is a process rather than a library: the diariser and the translator run in
     a bundled Python, and everything about that — finding the interpreter, the line protocol, the
     lifetime of the child — is here so that Parakeet.Core keeps knowing nothing about it.

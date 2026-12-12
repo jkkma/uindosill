@@ -3,7 +3,7 @@
 `LICENSE` covers the Uindosill source code, and records the one thing that is not simply MIT: **a
 build that vendors libmpv is distributed under GPLv2-or-later**, because that binary and the FFmpeg
 libraries inside it are GPL. A build without it contains no GPL component. Neither licence covers
-the model weights, the parakeet.cpp native binaries or the other third-party components below, each
+the model weights, the transcribe.cpp native binaries or the other third-party components below, each
 of which carries its own terms. Those terms are what this file is.
 
 The same text is shown inside the application — the **Licences** pane of the About window, opened
@@ -11,39 +11,13 @@ from the Settings tab, and `uindosill notice`. Both
 render it from `src/Parakeet.Core/Licensing/Attribution.cs`, so there is exactly one copy and it
 cannot drift.
 
-## Model weights — CC BY 4.0
+## Speech recognition weights — Apache-2.0
 
-**Parakeet TDT 0.6B v3 (speech recognition model weights)**
-
-- **Creator:** NVIDIA Corporation
-- **Copyright:** Copyright (c) NVIDIA Corporation.
-- **Licence notice:** This material is made available under the Creative Commons Attribution 4.0
-  International licence (CC BY 4.0).
-- **Warranty:** The material is provided as-is and without warranties of any kind, express or
-  implied, to the extent permitted under the CC BY 4.0 disclaimer of warranties and limitation of
-  liability (section 5 of the licence).
-- **Source:** https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
-- **Modifications:** Modified — the original NVIDIA NeMo checkpoint was converted to the GGUF
-  format and, for some builds, quantised (q8_0, q6_k, q5_k, q4_k). Uindosill redistributes these
-  converted files and does not redistribute the original checkpoint.
-- **Licence:** Creative Commons Attribution 4.0 International (CC BY 4.0),
-  https://creativecommons.org/licenses/by/4.0/
-
-Those seven items are the §3(a) notice package, not a formatting choice. The warranty notice and the
-statement that the material was modified are the two most commonly omitted, and GGUF conversion and
-quantisation are modifications.
-
-### Restrictions that come with these weights
-
-- **§2(a)(5)(B) forbids effective technological measures.** Model files must not be encrypted,
-  licence-locked or otherwise DRM-wrapped. There is no code path in this project that could do so.
-- **§2(b) withholds patent and trademark rights.** Nothing in this product may imply NVIDIA
-  endorsement or sponsorship.
-- **Language coverage, per model.** `parakeet-tdt-0.6b-v3` covers 25 European languages: it does
-  not cover Chinese, Japanese, Korean, Arabic, Hindi or Thai, and must not be offered for them.
-  `parakeet-tdt_ctc-0.6b-ja` covers Japanese and nothing else. Neither is a general recogniser, and
-  the product must not imply that installing one covers the other's languages. A test holds every
-  entry to its own coverage.
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+was developed by Cohere and Cohere Labs. [handy-computer](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf)
+converted the checkpoint to GGUF and quantised it to Q8_0 for transcribe.cpp. The application
+downloads this conversion on request. The Apache License, Version 2.0 is included
+at `licences/Apache-License-2.0.txt`.
 
 ## Speaker diarisation weights — CC BY 4.0
 
@@ -190,7 +164,7 @@ notice and `ThirdPartyNotices.txt` in `licences/` cover that copy directly — s
 
 | Component | Licence | Source |
 |---|---|---|
-| parakeet.cpp (ggml port of NeMo Parakeet) | MIT | https://github.com/mudler/parakeet.cpp |
+| transcribe.cpp (Cohere Transcribe 2 inference) | MIT, Copyright (c) 2026 The transcribe.cpp authors | https://github.com/handy-computer/transcribe.cpp |
 | ggml | MIT | https://github.com/ggml-org/ggml |
 | llama.cpp (the `llama-server` child process behind the Ask panel; the default channel ships the vulkan drop, win-cuda the CUDA drop) | MIT — Copyright (c) 2023-2026 The ggml authors. The release archives ship no licence file, so the MIT text is fetched from the source tree at the pinned tag and travels at `native/win-x64/llm/<backend>/LICENSE`; `docs/NATIVE-BINARIES.md` holds the pin and the digests | https://github.com/ggml-org/llama.cpp |
 | Avalonia | MIT | https://github.com/AvaloniaUI/Avalonia |
@@ -211,7 +185,7 @@ notice and `ThirdPartyNotices.txt` in `licences/` cover that copy directly — s
 ### The CUDA runtime is the one component here that is not MIT
 
 Builds that vendor the **opt-in CUDA backend** ship three NVIDIA proprietary binaries beside
-`parakeet.dll`. The CPU and Vulkan backends contain none of them, and the row above is listed
+`transcribe.dll` in `asr-cuda`. The CPU and Vulkan backends contain none of them, and the row above is listed
 unconditionally anyway: a notice that appears only when a build flag says so is a notice that can go
 missing. Since 2026-08-24 the win-cuda channel also carries a **second CUDA runtime major — 13.3,
 inside `llm/cuda` beside `llama-server.exe`** — for the Ask panel's model; same EULA, same

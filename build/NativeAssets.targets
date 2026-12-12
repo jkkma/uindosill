@@ -1,7 +1,7 @@
 <Project>
 
   <!--
-    Copies the vendored parakeet.cpp binaries from the repository's native/ directory into the
+    Copies the vendored transcribe.cpp binaries from the repository's native/ directory into the
     build output, preserving the native/<rid>/<backend>/ shape the loader searches for.
 
     Without this, `dotnet run` cannot find a library placed at the repository root: the loader
@@ -11,15 +11,8 @@
     Note the glob is evaluated when the project is evaluated, so a binary dropped into native/
     after a build needs another build before it appears in the output.
 
-    LICENSE is copied for a different reason than the binaries, and it is not optional. Every
-    parakeet.cpp `lib-` archive ships one, and the library is MIT: "The above copyright notice and
-    this permission notice shall be included in all copies or substantial portions of the
-    Software." Copying parakeet.dll and leaving its LICENSE behind redistributes an MIT binary
-    without the notice MIT requires, which is a licence breach rather than an untidy output
-    directory. It travels beside the binary it covers — one per backend directory, so a drop that
-    vendors only some backends still ships exactly the notices it needs.
-
-    The *.txt glob is libmpv's, and it carries a heavier obligation than the LICENSE above.
+    Copy the MIT licence for transcribe.cpp and the accompanying third-party notices
+    beside each build. The *.txt glob also carries libmpv's licence and source offer.
     libmpv is GPLv2+, so its licence text, mpv's own copyright summary and the written offer naming
     where the corresponding source lives all have to reach a recipient — GPLv2 §1 and §3. They are
     written beside the DLL by scripts/vendor-mpv.ps1, which refuses to finish without them, and this
@@ -32,7 +25,7 @@
     Both are permissively licensed (Unlicense and MIT) and their notices travel through the *.txt
     glob above.
 
-    This only holds if the LICENSE is on disk in the first place. Unpacking just parakeet.dll out
+    This only holds if the LICENSE is on disk in the first place. Unpacking just transcribe.dll out
     of the archive puts the breach back and nothing here can detect it; docs/NATIVE-BINARIES.md
     says so where the unpacking is described.
   -->
@@ -43,6 +36,9 @@
                    $(MSBuildThisFileDirectory)../native/**/LICENSE;
                    $(MSBuildThisFileDirectory)../native/**/*.txt;
                    $(MSBuildThisFileDirectory)../native/**/*.exe"
+          Exclude="$(MSBuildThisFileDirectory)../native/win-x64/cpu/**;
+                   $(MSBuildThisFileDirectory)../native/win-x64/vulkan/**;
+                   $(MSBuildThisFileDirectory)../native/win-x64/cuda/**"
           Link="native/%(RecursiveDir)%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest"
           Visible="false" />

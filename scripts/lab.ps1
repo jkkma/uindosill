@@ -66,11 +66,11 @@
 
 .EXAMPLE
     # The backend control for that table: f16 alone on CPU.
-    .\scripts\lab.ps1 wer -Backend cpu -Models tdt-0.6b-v3-f16
+    .\scripts\lab.ps1 wer -Backend cpu -Models cohere-transcribe-2.0-q8_0
 
 .EXAMPLE
     # What the transcript tidy does to that error rate, both styles off one recogniser pass.
-    .\scripts\lab.ps1 wer -Backend vulkan -Models tdt-0.6b-v3-f16 -Tidy
+    .\scripts\lab.ps1 wer -Backend vulkan -Models cohere-transcribe-2.0-q8_0 -Tidy
 
 .EXAMPLE
     # The tidy's request unit: segment, joined run and sentence-run, each in the pass shape and in
@@ -157,8 +157,6 @@ param(
     [string] $NativeRoot,
 
     # --- vendor-cuda ---
-    [string] $LibArchive,
-    [string] $CudartArchive,
     [string] $Destination,
     [switch] $InspectOnly,
     [switch] $SkipArchScan,

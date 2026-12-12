@@ -400,31 +400,7 @@ public sealed record ComponentLicence
 
 public static class Attributions
 {
-    public const string ParakeetTdt06BV3 = "nvidia-parakeet-tdt-0.6b-v3";
-
-    /// <summary>
-    /// The Japanese recogniser: NVIDIA's `parakeet-tdt_ctc-0.6b-ja`, CC BY 4.0, installed as a
-    /// third party's GGUF conversion.
-    /// </summary>
-    /// <remarks>
-    /// Same licence and the same obligations as <see cref="ParakeetTdt06BV3"/>, and a second
-    /// registration rather than a second quantisation of the first because it is a different model
-    /// trained on different material: a hybrid TDT-CTC over a 3,072-piece Japanese vocabulary,
-    /// from a separate upstream repository, sharing only an architecture family.
-    ///
-    /// <para><b>The conversion is somebody else's, and that is the part to read carefully.</b>
-    /// NVIDIA publishes the NeMo checkpoint; this project neither converted it nor hosts the
-    /// result, so the modification notice names the third party the way the Gemma entries do. The
-    /// bytes are pinned by size and SHA-256 read off the live repository, which is what makes an
-    /// unfamiliar publisher acceptable — the digest fixes the file, and a changed file fails to
-    /// install rather than installing quietly.</para>
-    ///
-    /// <para><b>What the pin does not establish</b>, and `docs/UNPROVEN.md` says it at length: no
-    /// one has validated this conversion against NeMo, and two of its GGUF values — `xscaling` and
-    /// `preemph` — fall outside every row of parakeet.cpp's own parity table. A digest proves the
-    /// file has not changed, not that it decodes what its author intended.</para>
-    /// </remarks>
-    public const string ParakeetTdtCtc06BJa = "nvidia-parakeet-tdt-ctc-0.6b-ja";
+    public const string CohereTranscribe2 = "cohere-transcribe-2.0";
 
     public const string OpusMtBibleBigMulEn = "helsinki-opus-mt-tc-bible-big-mul-deu-eng-nld-onnx";
 
@@ -495,59 +471,23 @@ public static class Attributions
 
     private static readonly Dictionary<string, IModelAttribution> ByIdMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        [ParakeetTdt06BV3] = new CcByAttribution
+        [CohereTranscribe2] = new ApacheAttribution
         {
-            Title = "Parakeet TDT 0.6B v3 (speech recognition model weights)",
-            Creator = "NVIDIA Corporation",
-            CopyrightNotice = "Copyright (c) NVIDIA Corporation.",
-            LicenceNotice =
-                "This material is made available under the Creative Commons Attribution 4.0 International " +
-                "licence (CC BY 4.0).",
-            WarrantyDisclaimerNotice =
-                "The material is provided as-is and without warranties of any kind, express or implied, to the " +
-                "extent permitted under the CC BY 4.0 disclaimer of warranties and limitation of liability " +
-                "(section 5 of the licence).",
-            MaterialUri = new Uri("https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"),
-            // CC BY 4.0 §3(a)(1)(B) wants modifications indicated, and what this build actually
-            // hands a user is one converted file. It said "quantised (q8_0, q6_k, q5_k, q4_k)"
-            // until 2026-08-20, when the quantised ladder was withdrawn from the catalogue: a
-            // notice describing conversions the product no longer distributes is a notice about
-            // somebody else's files. The GGUF conversion itself is still a modification and still
-            // has to be declared.
-            ModificationNotice =
-                "Modified: the original NVIDIA NeMo checkpoint was converted to the GGUF format (f16, " +
-                "unquantised). Uindosill redistributes that converted file and does not redistribute the " +
-                "original checkpoint.",
-            LicenceStatement = "Creative Commons Attribution 4.0 International (CC BY 4.0),",
-            LicenceUri = new Uri("https://creativecommons.org/licenses/by/4.0/"),
+            Title = "Cohere Transcribe 2 (speech recognition model weights, GGUF)",
+            Creator = "Cohere and Cohere Labs",
+            LicenceStatement = "Apache License, Version 2.0,",
+            LicenceUri = new Uri("https://www.apache.org/licenses/LICENSE-2.0"),
+            LicencePath = ApacheLicencePath,
+            MaterialUri = new Uri("https://huggingface.co/CohereLabs/cohere-transcribe-2.0"),
+            ModificationNotice = "Modified: handy-computer converted the Cohere Transcribe 2 checkpoint to GGUF and quantised it to Q8_0 for transcribe.cpp.",
+            SourceNoticeFinding = "Neither the upstream checkpoint nor the GGUF repository lists a separate NOTICE file.",
+            RetainedSourceNotices =
+            [
+                "Cohere Transcribe 2 was developed by Cohere and Cohere Labs.",
+                "GGUF conversion by handy-computer https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf",
+            ],
+            WarrantyDisclaimerNotice = "Provided on an AS IS BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND (section 7).",
         },
-
-        // The Japanese recogniser. Same licence as the entry above and the same §3(a)(1)(B)
-        // obligation to indicate modifications — but here the modification is a third party's, so
-        // the notice says who did what to which file rather than claiming the conversion.
-        [ParakeetTdtCtc06BJa] = new CcByAttribution
-        {
-            Title = "Parakeet TDT-CTC 0.6B Japanese (speech recognition model weights)",
-            Creator = "NVIDIA Corporation",
-            CopyrightNotice = "Copyright (c) NVIDIA Corporation.",
-            LicenceNotice =
-                "This material is made available under the Creative Commons Attribution 4.0 International " +
-                "licence (CC BY 4.0).",
-            WarrantyDisclaimerNotice =
-                "The material is provided as-is and without warranties of any kind, express or implied, to the " +
-                "extent permitted under the CC BY 4.0 disclaimer of warranties and limitation of liability " +
-                "(section 5 of the licence).",
-            MaterialUri = new Uri("https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja"),
-            ModificationNotice =
-                "Modified: NVIDIA trained parakeet-tdt_ctc-0.6b-ja; a third party converted it to the GGUF " +
-                "format and quantised it to q8_0, with no retraining and no change to the architecture. " +
-                "Uindosill redistributes neither file — the converted one is downloaded from that third " +
-                "party's repository and checked against a pinned size and SHA-256 — and does not " +
-                "redistribute the original NVIDIA checkpoint.",
-            LicenceStatement = "Creative Commons Attribution 4.0 International (CC BY 4.0),",
-            LicenceUri = new Uri("https://creativecommons.org/licenses/by/4.0/"),
-        },
-
 
         // The answering weights. Unlike the translation entry below, this project exports nothing
         // here: the modification §4(b) wants described is somebody else's, exactly as for the
@@ -815,14 +755,9 @@ public static class Attributions
     [
         "CC BY 4.0 §2(a)(5)(B) forbids applying effective technological measures to the licensed material: " +
         "model files must not be encrypted, licence-locked or otherwise DRM-wrapped.",
-        "CC BY 4.0 §2(b) withholds patent and trademark rights: nothing in this product may imply NVIDIA " +
-        "endorsement or sponsorship.",
-        "Apache-2.0 §3 grants a patent licence with the translation weights and terminates it for anyone " +
-        "who files patent litigation alleging the model infringes. CC BY 4.0, which the transcription and " +
-        "diarisation weights ship under, licenses no patent rights at all (§2(b)(1)), so the licences in " +
-        "this product make different patent bargains and none of them is the other's. **A third bargain " +
-        "left on 2026-08-27**: the NVIDIA Open Model License terminated automatically on filing patent or " +
-        "copyright litigation over the model, and the weights it covered are retired.",
+        "CC BY 4.0 §2(b) withholds patent and trademark rights. Do not imply endorsement or sponsorship.",
+        "Apache-2.0 §3 grants a patent licence for the speech model and terminates it for anyone " +
+        "who files patent litigation alleging the model infringes.",
 
         "The translation checkpoint's own card disclaims its coverage list, \"for a large number of " +
         "language pairs it will not work at all\": so the language tags on that entry are list " +
@@ -840,15 +775,7 @@ public static class Attributions
         "the application that runs them or a user's transcripts. s.2(a)(5)(B)'s ban on effective " +
         "technological measures applies to these files as it does to the CC BY 4.0 ones.",
 
-        // Model-scoped from the day it was written, and that is why adding a Japanese entry did not
-        // reverse a product promise: the sentence named one checkpoint's coverage. It now reads per
-        // entry, because a second recogniser arrived on 2026-09-04 and a reader has to be able to
-        // tell which of the two hears what.
-        "Coverage is per model, and no entry may be offered for a language its own weights do not cover. " +
-        "parakeet-tdt-0.6b-v3 covers 25 European languages: it does not cover Chinese, Japanese, Korean, " +
-        "Arabic, Hindi or Thai, and must not be offered for them. parakeet-tdt_ctc-0.6b-ja covers Japanese " +
-        "and nothing else. Neither is a general recogniser, the catalogue names each for what it hears, " +
-        "and the product must not imply that installing one covers the other's languages.",
+        "Cohere Transcribe 2 supports the 14 languages listed in Models. Translation covers a subset.",
 
         // The one restriction that is about what the diariser does rather than about paperwork.
         //
@@ -875,9 +802,9 @@ public static class Attributions
     [
         new ComponentLicence
         {
-            Component = "parakeet.cpp (ggml port of NeMo Parakeet)",
+            Component = "transcribe.cpp (Cohere Transcribe 2 inference)",
             License = "MIT",
-            Uri = new Uri("https://github.com/mudler/parakeet.cpp"),
+            Uri = new Uri("https://github.com/handy-computer/transcribe.cpp"),
         },
         new ComponentLicence
         {

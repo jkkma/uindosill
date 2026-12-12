@@ -15,7 +15,7 @@ namespace Parakeet.Cli;
 /// detector can fail to exist — no entry in the catalogue, an entry that is not installed, a graph
 /// that will not load — and each wants the sentence that says which one happened and what to do
 /// about it. Resolved before the ASR engine so that "download the model first" arrives before
-/// 1.34 GiB of weights load rather than after.
+/// 2.19 GiB of weights load rather than after.
 /// </para>
 /// <para>
 /// The default changed on 2026-08-23, the day the detector shipped: it was the gate, with

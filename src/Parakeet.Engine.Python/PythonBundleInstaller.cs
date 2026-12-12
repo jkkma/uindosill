@@ -47,7 +47,7 @@ public sealed record PythonBundleProgress
 /// <para>
 /// <b>The unpack is lazy, and that is the second half of the decision.</b> Doing it during the
 /// update would put the cost straight back into the update window; doing it at launch would charge
-/// every user for two opt-ins most never use. Core transcription is parakeet.cpp and never touches
+/// every user for two opt-ins most never use. Core transcription is transcribe.cpp and never touches
 /// this. So the first speaker-labelling or translation request pays, once, and only on a build
 /// whose bundle actually changed — the directory is named for the archive's digest, so an update
 /// that leaves the bundle alone finds it already unpacked and does nothing.

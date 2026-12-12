@@ -43,9 +43,7 @@ public enum ModelTask
     /// being a file people were told to find for themselves and became a catalogue entry.
     /// </summary>
     /// <remarks>
-    /// It is the first entry whose size can exceed what the machine reading this catalogue can
-    /// run, which is why <see cref="ModelFit"/> exists: every other task's weights are between
-    /// 2 MiB and 1.34 GiB and fit anywhere the application does.
+    /// <see cref="ModelFit"/> estimates memory requirements for answering models.
     /// </remarks>
     Answering = 4,
 

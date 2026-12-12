@@ -57,12 +57,8 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
     /// wall-clock figure a caller takes around the whole of it.
     /// </summary>
     /// <remarks>
-    /// The two differ, and on a fast backend they differ materially: the container decode, the
-    /// mixdown, the resampling and the segmentation all run inside <c>TranscribeAsync</c>, before
-    /// each batch and serialised with it, and none of them is the model. A 600 s AAC file through
-    /// Media Foundation costs about 1.8 s of read alone on a laptop, which is a rounding error
-    /// against 85 s of CPU decode and most of a 3.9 s CUDA one. Until 2026-08-22 only the wall
-    /// figure existed and every document called it "decode time".
+    /// The adapter's 16 kHz conversion counts towards decode time. Reading, mixing
+    /// and cutting the source happen before the call and count towards wall time only.
     /// </remarks>
     public TimeSpan? LastDecodeDuration { get; private set; }
 
@@ -157,16 +153,12 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
         IProgress<TranscriptionProgress>? progress,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        // Cancellation is checked between batches, never inside one. parakeet.cpp exposes no
-        // abort hook, so a decode already running has to finish; what cancellation buys is that
-        // nothing further is scheduled and the result is discarded.
+        // Engines with a native abort hook also check this token during decode.
         ct.ThrowIfCancellationRequested();
 
         var snapshot = batch.ToArray();
 
-        // Timed here, around the model and nothing else, so the document can say how much of the
-        // pass was the model's: the read, the resampling and the segmentation happen between these
-        // calls, not inside them.
+        // Includes any resampling performed by the adapter on the segmented audio.
         var decodeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var decoded = await DecodeAsync(snapshot, options, ct).ConfigureAwait(false);
         LastDecodeDuration = (LastDecodeDuration ?? TimeSpan.Zero) + System.Diagnostics.Stopwatch.GetElapsedTime(decodeStarted);
@@ -215,40 +207,4 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
         GC.SuppressFinalize(this);
         return ValueTask.CompletedTask;
     }
-
-    /// <summary>
-    /// Runs a decode over a short burst of near-silent dither so the first real decode is not
-    /// paying for arena allocation and graph construction.
-    /// </summary>
-    /// <remarks>
-    /// Without this every benchmark's first number is inflated, which makes your own figures
-    /// exactly as unreliable as the vendor marketing they were meant to replace. Cold load time
-    /// is reported separately rather than folded in.
-    /// </remarks>
-    protected async ValueTask WarmUpAsync(
-        int sampleRate,
-        TranscriptionOptions options,
-        TimeSpan? duration = null,
-        CancellationToken ct = default)
-    {
-        var seconds = (duration ?? TimeSpan.FromMilliseconds(500)).TotalSeconds;
-        var samples = new float[Math.Max(1, (int)(sampleRate * seconds))];
-        AudioMath.FillDither(samples);
-
-        var segment = new AudioSegment
-        {
-            Index = 0,
-            SampleRate = sampleRate,
-            Start = TimeSpan.Zero,
-            Samples = samples,
-            SpeechDetected = false,
-        };
-
-        var stopwatch = Stopwatch.StartNew();
-        _ = await DecodeAsync([segment], options, ct).ConfigureAwait(false);
-        WarmUpDuration = stopwatch.Elapsed;
-    }
-
-    /// <summary>How long the warm-up decode took, once it has run.</summary>
-    public TimeSpan? WarmUpDuration { get; private set; }
 }

@@ -184,7 +184,7 @@ jobs:
       # It fails on two things: the table no longer matching the wheels (a pin moved and the notice
       # did not), and a distribution shipping no licence text that is not already recorded as a gap.
       # Both are licence breaches that nothing else in this pipeline would report, which is the same
-      # reasoning that puts the parakeet.dll LICENSE assertion in the step above.
+      # reasoning that puts the transcribe.dll LICENSE assertion in the step above.
       - name: The bundled Python's notices match the bundle
         shell: pwsh
         run: |
@@ -282,18 +282,16 @@ jobs:
         shell: pwsh
         run: |
           $native = 'packaging/cli-win-x64/native/win-x64'
-          foreach ($drop in 'cuda', 'tools', 'ffmpeg', 'mpv', 'llm') {
+          foreach ($drop in 'cpu', 'vulkan', 'cuda', 'asr-cuda', 'tools', 'ffmpeg', 'mpv', 'llm') {
             if (Test-Path "$native/$drop") {
               Write-Host "dropping native/win-x64/$drop from the CLI zip"
               Remove-Item -LiteralPath "$native/$drop" -Recurse -Force
             }
           }
 
-          foreach ($backend in 'cpu', 'vulkan') {
-            foreach ($file in 'parakeet.dll', 'LICENSE') {
-              if (-not (Test-Path -LiteralPath "$native/$backend/$file")) {
-                throw "The CLI publish is missing native/win-x64/$backend/$file."
-              }
+          foreach ($file in 'transcribe.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu-x64.dll', 'ggml-vulkan.dll', 'LICENSE', 'ggml-LICENSE.txt', 'miniz-LICENSE.txt', 'silero_vad-LICENSE.txt') {
+            if (-not (Test-Path -LiteralPath "$native/asr/$file")) {
+              throw "The CLI publish is missing native/win-x64/asr/$file."
             }
           }
 

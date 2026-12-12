@@ -2,34 +2,15 @@
 
 The code is MIT — **except that a build carrying the video player is distributed under the GPL**, which is the first section below. The weights are neither, and their obligations are the ones worth reading twice.
 
-**Three model licences ship, not one** — five until 2026-08-27, when the only non-commercial one
-left with DiariZen in the morning and the NVIDIA Open Model License left with Sortformer that
-afternoon. **The transcription and speaker diarisation weights are both CC BY 4.0** and want a
-seven-element notice package each. Nothing in this product is revocable, and no licence here
-imposes a use restriction — the biometrics caution in `NOTICE.md` is now this project's own
-statement rather than a term of anyone's grant, kept because separating people by their voices is
-voice biometrics whichever model does it. The translation weights are Apache-2.0 and
-want a copy of the licence, a statement of what was changed, and the notices the source carried.
-The speech-detection weights are MIT and want the copyright line and the permission notice, which
-is the whole of it — the fourth licence, added with Silero VAD on 2026-08-23. Which entry has which
-licence is asserted by a test, so a fifth was always going to be a deliberate act rather than a
-drift, and it was: **the second diariser's weights were CC BY-NC 4.0**, added with DiariZen on
-2026-08-26, and they were the first here to restrict *use* rather than only paperwork.
+The speech recogniser and the Helsinki-NLP translation weights use Apache-2.0.
+The pyannote diariser uses CC BY 4.0, the FuguMT Japanese translator uses CC BY-SA 4.0,
+and Silero VAD uses MIT. The catalogue links each download to its own attribution.
 
-**That licence left the product on 2026-08-27, and nothing replaced it.** DiariZen was shelved to
-`attic/diarizen/` and `pyannote/speaker-diarization-community-1` took the second diariser's place
-under **CC BY 4.0** — attribution only, commercial use permitted. So this product now has **no
-non-commercial component at all**, rather than one it was careful not to bundle, and the test that
-used to assert "any NC entry is unbundled" asserts the stronger thing: that the set is empty. That
-entry's own section below is the record, and it keeps the NC history because a licence that was
-once carried is worth being able to find again.
-
-**One of the four is distributed rather than downloaded, which changes who owes the notice.**
 Since the installer began carrying weights on 2026-08-23 every channel ships the speech-detection
 graph, which is 2.2 MiB and would otherwise be a dead checkbox on a fresh install. Everything else
 is fetched by the user on request. A downloaded weight is the user's copy; a bundled one is this
 project redistributing someone else's model, so it is the **MIT** obligation — Silero's copyright
-line and permission notice — that attaches to the build. The other four attach to the download.
+line and permission notice — that attaches to the build. Other models are downloaded separately.
 
 **The diarisation weights stopped being bundled on 2026-08-26, and the obligation they carried ended
 outright on 2026-08-27.** Until the first date the default channel carried Sortformer, so this
@@ -75,7 +56,7 @@ cannot be separated from the GPL is the *combination* with libmpv. So:
 
 **Three GPL notice files ship beside `libmpv-2.dll`, and `scripts/vendor-mpv.ps1` refuses to finish without
 them.** That refusal is the point: a missing licence notice is a breach that fails silently, which
-is the same reasoning that put the parakeet.cpp `LICENSE` check in `vendor-natives.ps1`.
+is the same reasoning that put the transcribe.cpp `LICENSE` check in `vendor-natives.ps1`.
 
 1. **`GPL-2.0.txt`** — the licence text. GPLv2 §1 requires it to accompany the binary.
 2. **`mpv-Copyright.txt`** — mpv's own licensing summary at the pinned commit, which is what
@@ -94,12 +75,12 @@ adds its own `VulkanRT-License.txt` (MIT/Apache-2.0) and the full `Apache-Licens
 loader is extracted from LunarG's runtime components ZIP, without installing it.
 `build/NativeAssets.targets` copies
 `native/**/*.txt` into the build output for exactly this reason, alongside the `LICENSE` glob that
-carries parakeet.cpp's.
+carries transcribe.cpp's.
 
 **What is not GPL, and the GPL does not claim it.** The model weights are separately licensed
 (CC BY 4.0, the NVIDIA Open Model License, Apache-2.0), they are data this application reads rather
 than works derived from it, and they are downloaded by the user from the model provider rather than
-distributed inside the application. The permissive components — parakeet.cpp, ONNX Runtime,
+distributed inside the application. The permissive components — transcribe.cpp, ONNX Runtime,
 Avalonia, NAudio, CommunityToolkit.Mvvm, the bundled CPython and its wheels — are all
 GPL-compatible, which was checked rather than assumed: MIT, BSD and Apache-2.0 are compatible with
 GPLv2-or-later (Apache-2.0 with GPLv3 but not GPLv2, which is why the licence is "or later" rather
@@ -117,50 +98,15 @@ than "version 2" — the combination resolves at GPLv3 where an Apache component
   than pinning a file. If one appears, the GPL obligation goes away and this section shrinks to a
   paragraph.
 
-## The transcription weights are CC BY 4.0 (NVIDIA)
+## The speech recogniser uses Apache-2.0
 
-Commercial redistribution and bundling **are** permitted. The condition is **not** "just
-attribution".
-
-§3(a) is a seven-element notice package:
-
-1. identification of the creator(s)
-2. a copyright notice
-3. a notice referring to the licence
-4. a notice referring to the **disclaimer of warranties**
-5. a URI to the material
-6. **an indication that the material was modified** — GGUF conversion and quantisation are
-   modifications
-7. a statement that it is licensed under CC BY 4.0, with the licence text or a link
-
-Elements 4 and 6 are the two most commonly missed.
-
-**How this project handles it.** `CcByAttribution` in
-`src/Parakeet.Core/Licensing/Attribution.cs` has nine `required` properties — one per element,
-`LicenceStatement` and `LicenceUri` splitting element 7, plus a `Title`. A record that cannot be
-constructed without all of them cannot silently ship with five. There is one renderer, and both the
-CLI (`uindosill notice`) and the application's About window call it, so the two cannot drift.
-`NOTICE.md` is the same text.
-
-Two tests hold it up, at different layers. `AttributionTests.RenderedNoticeContainsAllSevenRequiredElements`
-(`tests/Parakeet.Core.Tests/PipelineTests.cs`) renders the real notice and asserts one string per
-§3(a) element, each line commented with the element it covers — so the claim that all seven reach
-the output is asserted, and asserted where it matters, on the rendered text rather than on the
-record. `ModelCatalogTests.EveryCatalogueEntryHasAnAttributionRegistered` asserts separately that
-every model names an attribution that actually resolves.
-
-The `required` properties are the other half: they hold the package together at construction, so a
-notice cannot be built with five elements in the first place.
-
-## Two restrictions that constrain the product, not just the paperwork
-
-**§2(a)(5)(B) forbids effective technological measures.** No encrypted model blobs, no
-licence-locked weights, no DRM wrapper. There is no code path here that could apply one, and adding
-one would be a licence breach rather than a feature.
-
-**§2(b) withholds patent and trademark rights.** Nothing may imply NVIDIA endorsement or
-sponsorship. The product is "Uindosill", it says it uses NVIDIA Parakeet weights under CC BY 4.0, and
-it does not use NVIDIA branding.
+[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) is an
+Apache-2.0 checkpoint from Cohere and Cohere Labs. The catalogue pins the
+[handy-computer GGUF conversion](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf).
+`Attributions.CohereTranscribe2` credits the original authors, identifies the conversion
+and links to the source. The Apache licence travels with both hosts under `licences/`.
+The native runtime has its own MIT licence, which travels with its modules and the ggml,
+miniz and Silero notices. See [Native binaries](NATIVE-BINARIES.md).
 
 ## The diarisation weights were NOT CC BY 4.0 — retired 2026-08-27, and the reading is kept
 
@@ -593,7 +539,7 @@ text from the source tree at the pinned tag, verifies it against its own recorde
 (1,078 bytes; the digest is in `docs/NATIVE-BINARIES.md` beside the archive pins), and writes it
 as `LICENSE` beside the binaries in each backend directory, where `build/NativeAssets.targets`
 carries it into every output and `package-windows.ps1` refuses a package without it — the same
-travel arrangement as parakeet.cpp's, differing only in where the text comes from.
+travel arrangement as transcribe.cpp's, differing only in where the text comes from.
 
 **The component is rendered with the others**: `Attributions.Components` carries the row, so
 `uindosill notice` and the About window both say it, and a suite test holds the row to the
@@ -905,7 +851,7 @@ element-by-element assertion is the one above, on the shared renderer both surfa
 
 ## Dependencies
 
-parakeet.cpp MIT, ggml MIT, Avalonia MIT, NAudio MIT, CommunityToolkit.Mvvm MIT, and
+transcribe.cpp MIT, ggml MIT, Avalonia MIT, NAudio MIT, CommunityToolkit.Mvvm MIT, and
 the two typefaces the window is drawn in — Instrument Sans and Chivo Mono — under **OFL-1.1**.
 Listed in `NOTICE.md` and rendered in the same panel.
 
@@ -920,11 +866,9 @@ installer binaries. [Inno Setup License](https://github.com/jrsoftware/issrc/blo
 
 ## The CUDA runtime is proprietary, and it is redistributable
 
-The three files the CUDA backend needs beside `parakeet.dll` — `cudart64_12.dll`,
-`cublas64_12.dll` and `cublasLt64_12.dll`, 807 MB of the 931 MB CUDA drop — are **NVIDIA
-proprietary binaries, not MIT**. They arrive in `cudart-parakeet-bin-win-cuda-x64.zip`, which ships
-**no licence text of any kind**, so nothing in the vendored drop states its own terms. That is why
-this section exists rather than a `LICENSE` file doing the work, as it does for the MIT backends.
+The CUDA build includes `cudart64_12.dll`, `cublas64_12.dll` and `cublasLt64_12.dll`
+under `native/win-x64/asr-cuda/`. The installer takes them from NVIDIA's pinned CUDA
+12.9 redistribution archives and includes the licence supplied with each archive.
 
 **Read against the EULA on 2026-08-15**, at https://docs.nvidia.com/cuda/eula/index.html:
 
@@ -941,8 +885,8 @@ this section exists rather than a `LICENSE` file doing the work, as it does for 
 
 **How this product stands against each.** Uindosill is a transcription application whose
 functionality is overwhelmingly its own, so the material-additional-functionality condition is met
-on any ordinary reading. The three DLLs are loaded in-process by `parakeet.dll` and reached by
-nothing else — they sit in `native/win-x64/cuda/` and no code path exposes them as a general CUDA
+on any ordinary reading. The three DLLs are loaded in-process by `ggml-cuda.dll` and reached by
+nothing else — they sit in `native/win-x64/asr-cuda/` and no code path exposes them as a general CUDA
 facility. They are shipped as part of the application, never on their own. And the no-endorsement
 condition is already a standing constraint here for a different reason: CC BY 4.0 §2(b) imposes the
 same thing on the weights, and the product carries no NVIDIA branding.
@@ -959,20 +903,9 @@ notice package that does not describe what is shipped.
 - **No lawyer has read any of this.** The above is a careful reading of a licence by the people
   building the thing, which is the same standard the rest of this repository holds itself to and is
   not the same as advice.
-- **The text read was the current online EULA**, not a copy pinned to the CUDA 12.8 toolkit these
-  binaries came from (`cudart64_12.dll` reports `CUDART_VERSION` 12080 — see
-  `docs/NATIVE-BINARIES.md`). NVIDIA revises this document, and no archived copy of the version
-  contemporaneous with that toolkit was consulted.
-- **The archives came from `mudler/parakeet.cpp`'s release, not from NVIDIA.** Whether that upstream
-  redistribution is itself compliant is not this project's determination to make, but it is the
-  provenance of every byte vendored here.
-
-**What this changes about shipping.** The notice gap is closed: `Attributions.Components` carries
-the entry, so `uindosill notice` and the app's About window both render it, and a test asserts the
-entry survives. Nothing found in the EULA requires the licence *text* to travel beside the binaries
-the way MIT requires for the other backends, so no file is dropped into `native/win-x64/cuda/`. If a
-later reading finds such a requirement, that is a `build/NativeAssets.targets` change and the glob
-already has the shape for it.
+- The historical reading above used the online EULA. Review the licence texts supplied
+  with the pinned archives when preparing a redistribution. The CUDA notices also appear
+  in `uindosill notice` and the About window.
 
 ## The evaluation corpus is someone else's, and it does not ship
 
@@ -997,17 +930,8 @@ MIT and has its own section above; its licence was read before the graph was. If
 an off-the-shelf VAD, read its licence first — this is a category where the popular choice has a
 rider on it.
 
-## Language claims are a licensing-adjacent honesty problem
+## Language coverage
 
-`parakeet-tdt-0.6b-v3` covers 25 European languages and does not cover Chinese, Japanese, Korean,
-Arabic, Hindi or Thai. `parakeet-tdt_ctc-0.6b-ja`, the second recogniser since 2026-09-04, covers
-Japanese and nothing else. Advertising either one's languages for the other would be false rather
-than merely optimistic, and the honesty problem does not shrink because there are now two entries —
-it moves from one list to a rule about lists. A test holds every entry to its own coverage.
-
-The two translation entries are the same rule from the other side, since 2026-09-04: each
-recogniser has exactly one translator whose language list covers its own, and that pairing —
-not a picker, and not a guess — is what chooses the translator for a transcript. The many-to-one
-checkpoint lists the European recogniser's 25 languages and the Japanese one lists Japanese; a
-test holds each recogniser to exactly one match, and a recogniser that declares no languages gets
-no translator rather than the wrong one.
+The ASR language list follows the [Cohere model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0).
+[Models](MODELS.md) lists the supported languages. Translation covers a subset. A known
+source language lets the host choose a translator whose list includes it.

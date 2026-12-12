@@ -41,15 +41,15 @@
 
 .EXAMPLE
     # The backend control: f16 alone on CPU, to put beside the CUDA f16 row.
-    .\scripts\measure-wer.ps1 -Backend cpu -Models tdt-0.6b-v3-f16
+    .\scripts\measure-wer.ps1 -Backend cpu -Models cohere-transcribe-2.0-q8_0
 
 .EXAMPLE
     # A quick check on two calls, keeping filler words as words.
-    .\scripts\measure-wer.ps1 -Backend cuda -Models tdt-0.6b-v3-f16 -Files 4474506,4485192 -KeepFillers
+    .\scripts\measure-wer.ps1 -Backend cuda -Models cohere-transcribe-2.0-q8_0 -Files 4474506,4485192 -KeepFillers
 
 .EXAMPLE
     # What the transcript tidy does to the error rate: both styles, one recogniser pass.
-    .\scripts\measure-wer.ps1 -Backend vulkan -Models tdt-0.6b-v3-f16 -Tidy
+    .\scripts\measure-wer.ps1 -Backend vulkan -Models cohere-transcribe-2.0-q8_0 -Tidy
 
 .EXAMPLE
     .\scripts\lab.ps1 wer -Backend cuda
@@ -77,7 +77,7 @@ param(
 
     # Catalogue ids, in the order they run. The default is the whole ladder, f16 first, so the
     # reference model's own row is there before anything is judged against it.
-    [string[]] $Models = @('tdt-0.6b-v3-f16', 'tdt-0.6b-v3-q8_0', 'tdt-0.6b-v3-q6_k', 'tdt-0.6b-v3-q5_k', 'tdt-0.6b-v3-q4_k'),
+    [string[]] $Models = @('cohere-transcribe-2.0-q8_0'),
 
     # Corpus file ids to run, for a quick look; the default is every file in the manifest.
     [string[]] $Files,

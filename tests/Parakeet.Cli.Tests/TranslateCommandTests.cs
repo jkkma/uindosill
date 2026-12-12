@@ -186,12 +186,27 @@ public class TranslateCommandTests
         using var harness = new Harness();
         var input = harness.WriteWav("call.wav", 3);
 
-        var exit = await harness.RunAsync("transcribe", "--translate", input);
+        var exit = await harness.RunAsync("transcribe", "--translate", "--language", "de", input);
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("is not installed", harness.Error.ToString(), StringComparison.Ordinal);
         Assert.Contains("opus-mt-tc-bible-big-mul-en-fp32", harness.Error.ToString(), StringComparison.Ordinal);
-        Assert.DoesNotContain("tdt-0.6b-v3", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("cohere-transcribe-2.0-q8_0", harness.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("JA", "fugumt-ja-en-fp32")]
+    [InlineData("de", "opus-mt-tc-bible-big-mul-en-fp32")]
+    [InlineData("ko", "No translation model")]
+    [InlineData("auto", "Specify --language")]
+    [InlineData("zz", "Unsupported --language")]
+    public async Task CohereTranslationUsesTheSpokenLanguageBeforeLoadingWeights(string language, string expected)
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 3);
+        var exit = await harness.RunAsync("transcribe", "--language", language, "--translate", input);
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains(expected, harness.Error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -296,12 +311,12 @@ public class TranslateCommandTests
             {
               "id": "asr-a", "family": "f", "displayName": "ASR A", "quantisation": "f16", "fileName": "a.gguf",
               "url": "https://example.test/a.gguf", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3", "recommended": false
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": false
             },
             {
               "id": "mt-x", "task": "translation", "family": "opus-mt", "displayName": "OPUS-MT mul-en int8", "quantisation": "int8", "fileName": "t.onnx",
               "url": "https://example.test/t.onnx", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3", "recommended": true
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": true
             }
           ]
         }
@@ -318,13 +333,13 @@ public class TranslateCommandTests
             {
               "id": "asr-eu", "family": "f", "displayName": "European speech recognition", "quantisation": "f16", "fileName": "eu.gguf",
               "url": "https://example.test/eu.gguf", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3", "recommended": true,
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": true,
               "languages": ["de", "es"]
             },
             {
               "id": "asr-ja", "family": "g", "displayName": "Japanese speech recognition", "quantisation": "q8_0", "fileName": "ja.gguf",
               "url": "https://example.test/ja.gguf", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-ctc-0.6b-ja", "recommended": false,
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": false,
               "languages": ["ja"]
             },
             {
@@ -524,7 +539,7 @@ public class TranslateCommandTests
 
         var help = harness.Out.ToString();
         Assert.Contains("--translate", help, StringComparison.Ordinal);
-        Assert.Contains("NOT --language", help, StringComparison.Ordinal);
+        Assert.Contains("Select the source with --language", help, StringComparison.Ordinal);
         Assert.Contains(".en infix", help, StringComparison.Ordinal);
         Assert.Contains("decode, then label speakers, then translate", help, StringComparison.Ordinal);
     }

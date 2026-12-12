@@ -4,7 +4,7 @@ namespace Parakeet.Core.Transcription;
 
 /// <summary>
 /// A speech-to-text engine. The one abstraction the rest of the app is allowed to know
-/// about: no implementation detail of parakeet.cpp, ONNX Runtime or anything else may
+/// about: no implementation detail of transcribe.cpp, ONNX Runtime or anything else may
 /// leak through this interface.
 /// </summary>
 public interface ITranscriptionEngine : IAsyncDisposable

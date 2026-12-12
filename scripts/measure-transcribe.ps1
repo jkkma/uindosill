@@ -18,7 +18,7 @@
     .\scripts\measure-transcribe.ps1 -Path CSB384.mp3
 
 .EXAMPLE
-    .\scripts\measure-transcribe.ps1 -Path long.wav -Model tdt-0.6b-v3-q8_0 -Backend vulkan
+    .\scripts\measure-transcribe.ps1 -Path long.wav -Model cohere-transcribe-2.0-q8_0 -Backend vulkan
 
 .EXAMPLE
     .\scripts\measure-transcribe.ps1 -Path CSB384.mp3 -MemoryCsv memory.csv
@@ -29,7 +29,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $Path,
 
-    [string] $Model = 'tdt-0.6b-v3-f16',
+    [string] $Model = 'cohere-transcribe-2.0-q8_0',
 
     [ValidateSet('cpu', 'vulkan', 'cuda')]
     [string] $Backend = 'cpu',

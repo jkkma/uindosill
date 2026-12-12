@@ -108,12 +108,8 @@ public sealed partial class AboutViewModel : ObservableObject
         $"{RuntimeInformation.FrameworkDescription} on {RuntimeInformation.OSDescription} " +
         $"({RuntimeInformation.ProcessArchitecture}), {Environment.ProcessorCount} logical processors";
 
-    /// <summary>
-    /// Stated plainly in the window rather than buried: the ABI takes no thread count, so a
-    /// thread control here would be a slider connected to nothing.
-    /// </summary>
     public string ThreadingNote =>
-        "The transcription engine manages its own threads. This build cannot set a thread limit.";
+        $"Cohere Transcribe 2 uses {Core.Transcription.DecodeThreadPlanner.Recommended()} CPU threads by default.";
 
     /// <summary>
     /// Everything on the System pane as one block, which is what the Copy button puts on the

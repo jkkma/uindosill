@@ -7,7 +7,7 @@ namespace Parakeet.App.Services.Mpv;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The same shape as <c>ParakeetNativeLibrary</c>, scaled down: libmpv has no
+/// The same shape as <c>TranscribeNativeLibrary</c>, scaled down: libmpv has no
 /// backends; its required Vulkan loader ships beside it. The search is four directories and
 /// two file names rather than a backend matrix. The layout it expects is the one
 /// <c>scripts/vendor-mpv.ps1</c> produces and <c>docs/NATIVE-BINARIES.md</c> describes:
@@ -62,7 +62,7 @@ internal static class MpvNativeLibrary
     /// </summary>
     /// <remarks>
     /// One resolver per assembly is a runtime rule, and this is the only one registered for
-    /// Parakeet.App — parakeet.cpp's is on its own engine assembly. If a second native ever
+    /// Parakeet.App — transcribe.cpp's is on its own engine assembly. If a second native ever
     /// arrives in this assembly, this resolver grows a case rather than a sibling.
     /// </remarks>
     internal static void RegisterResolver()
@@ -103,7 +103,7 @@ internal static class MpvNativeLibrary
     }
 
     /// <summary>
-    /// Rooted, like the parakeet loader's, and for the recorded reason: a relative path passes
+    /// Rooted, like the ASR loader's, and for the recorded reason: a relative path passes
     /// File.Exists against the working directory and then loads without the module-directory
     /// search. The vendored Vulkan loader is a required sibling, verified by the release probe.
     /// </summary>

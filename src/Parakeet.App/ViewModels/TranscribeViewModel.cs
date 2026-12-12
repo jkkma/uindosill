@@ -36,6 +36,16 @@ public sealed partial class OutputFormatViewModel : ObservableObject
     public string DisplayName { get; }
 }
 
+public sealed record SpokenLanguageChoice(string? Code)
+{
+    public override string ToString() => Code switch
+    {
+        null => "Detect automatically",
+        "zh" => "Mandarin Chinese",
+        _ => CultureInfo.GetCultureInfo(Code).EnglishName,
+    };
+}
+
 public sealed partial class TranscribeViewModel : ObservableObject
 {
     /// <summary>
@@ -699,13 +709,32 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>The twin of <see cref="SpeakerHint"/>, and for the same two reasons.</summary>
     public string? TranslationHint => CanTranslate ? null : _engines.DescribeUnavailableTranslation(TranslationRecogniser);
 
-    /// <summary>
-    /// The recogniser whose transcripts the English opt-in would translate, which since
-    /// 2026-09-04 decides which translator runs: the loaded one where a session has a model
-    /// resident, because that is what Start runs, and otherwise the selection Start would load.
-    /// </summary>
-    private ModelDescriptor? TranslationRecogniser =>
-        _session is { IsLoaded: true, Model: { } loaded } ? loaded : _selection().Model;
+    public static IReadOnlyList<SpokenLanguageChoice> SpokenLanguages { get; } =
+    [
+        new(null),
+        .. ModelCatalog.Default.Recommended!.Languages
+            .Select(code => new SpokenLanguageChoice(code))
+            .OrderBy(choice => choice.ToString(), StringComparer.Ordinal),
+    ];
+
+    [ObservableProperty]
+    private SpokenLanguageChoice _spokenLanguage = SpokenLanguages[0];
+
+    partial void OnSpokenLanguageChanged(SpokenLanguageChoice value) => RefreshTranslationAvailability();
+
+    // The model's automatic prompt emits no language label. Narrow the set the translator
+    // must cover only when an explicit source language will also reach the recogniser.
+    private ModelDescriptor? TranslationRecogniser
+    {
+        get
+        {
+            var model = _session is { IsLoaded: true, Model: { } loaded } ? loaded : _selection().Model;
+            model ??= ModelCatalog.Default.Recommended;
+            return model is not null && SpokenLanguage.Code is { } code
+                ? model with { Languages = [code] }
+                : model;
+        }
+    }
 
     /// <summary>
     /// Re-asks whether there are weights for Start to load, after the Models tab has installed or
@@ -1952,6 +1981,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
         var options = new TranscriptionOptions
         {
+            Language = SpokenLanguage.Code,
             MaxSegmentLength = cap,
             VoiceActivity = vad,
         };
@@ -2135,6 +2165,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
             SourceName = vm.FileName,
             AudioDuration = audio.Duration,
             ModelId = engine.Capabilities.ModelId,
+            Quantisation = engine.Capabilities.Quantisation,
+            Language = options.Language,
             Backend = engine.Capabilities.Backend,
             ProcessingTime = DateTimeOffset.UtcNow - started,
             DecodeTime = (engine as SegmentingTranscriptionEngine)?.LastDecodeDuration,

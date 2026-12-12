@@ -11,12 +11,6 @@ public sealed record EngineCapabilities
     /// <summary>
     /// Quantisation of the loaded weights (<c>f16</c>, <c>q8_0</c>, …), when known.
     /// </summary>
-    /// <remarks>
-    /// Carried through to the finished transcript. Quantisation quality on this engine is
-    /// measured on one corpus only (docs/UNPROVEN.md) and the analogous ONNX INT8 export collapsed
-    /// silently, so a transcript that cannot say which weights produced it is not a result anybody
-    /// can re-examine later.
-    /// </remarks>
     public string? Quantisation { get; init; }
 
     /// <summary>
@@ -40,12 +34,6 @@ public sealed record EngineCapabilities
     /// <summary>
     /// True when <see cref="TranscriptionOptions.ThreadCount"/> actually reaches the decoder.
     /// </summary>
-    /// <remarks>
-    /// False is a real answer, not a placeholder. The parakeet.cpp C ABI (v6) takes no thread
-    /// count on any entry point and its C++ surface exposes none either, so the decode runs on
-    /// whatever ggml chooses. A UI that offers a thread slider which changes nothing is worse
-    /// than one that has no slider, so callers must check this before showing the control.
-    /// </remarks>
     public bool SupportsThreadCount { get; init; }
 
     /// <summary>
@@ -56,9 +44,7 @@ public sealed record EngineCapabilities
     public bool SupportsDecodeCancellation { get; init; }
 
     /// <summary>
-    /// Longest audio the engine should be handed in one call. Parakeet degrades past
-    /// roughly 24 minutes single-pass and glues text across chunk boundaries well before
-    /// that, so callers segment instead of trusting a long single pass.
+    /// Longest audio the engine should be handed in one call.
     /// </summary>
     public TimeSpan MaxSingleDecodeLength { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -84,7 +70,7 @@ public enum ComputeBackend
     /// <remarks>
     /// The odd one out here, and deliberately its own member rather than folded into
     /// <see cref="Vulkan"/>. The other three are ggml backends and describe the ASR engine; this one
-    /// belongs to the ONNX components and never runs parakeet.cpp. Reporting it as Vulkan would
+    /// belongs to the ONNX components and never runs transcribe.cpp. Reporting it as Vulkan would
     /// claim a backend the transcript was not produced on, and reporting it as
     /// <see cref="Cpu"/> would claim a numerical portability it does not have — measured
     /// 2026-08-21, DirectML at its own default settings scores 53.15% DER against the CPU's
@@ -97,7 +83,7 @@ public enum ComputeBackend
     /// path for every vendor.
     /// </summary>
     /// <remarks>
-    /// Like <see cref="DirectMl"/> this belongs to the ONNX components and never runs parakeet.cpp.
+    /// Like <see cref="DirectMl"/> this belongs to the ONNX components and never runs transcribe.cpp.
     /// Measured 2026-08-21 on AMI test it scores <b>16.3319%</b> DER against the CPU's 16.3324% — a
     /// difference of 0.0005 points, smaller than this project's own C#-against-Python port
     /// difference — so unlike the other GPU providers here it does not move the number that is

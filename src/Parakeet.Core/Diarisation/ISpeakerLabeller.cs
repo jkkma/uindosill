@@ -197,7 +197,7 @@ public sealed record SpeakerLabellerCapabilities
 /// <summary>
 /// Says who is speaking when. The one abstraction the rest of the application knows about for
 /// diarisation: no detail of sherpa-onnx, ONNX Runtime or anything else may leak through it, for
-/// the same reason <see cref="ITranscriptionEngine"/> hides parakeet.cpp — the engine behind it is
+/// the same reason <see cref="ITranscriptionEngine"/> hides transcribe.cpp — the engine behind it is
 /// still being chosen by measurement, and the choice must stay one project's business.
 /// </summary>
 /// <remarks>

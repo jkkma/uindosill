@@ -1,241 +1,52 @@
-# Vendoring the parakeet.cpp native library
+# Native binaries
 
-The native library is **not** in this repository and is **not** fetched at build time. It is fetched
-by `scripts/vendor-natives.ps1`, which downloads the pinned release archives, checks each against
-the digest table at the end of this document, and unpacks them into the layout below. CI runs the
-same script before the `win-x64` publish, so that artefact carries the natives.
+## Cohere Transcribe 2
+
+The app and CLI load [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0)
+through its C interface. The ASR model is a separate [download](MODELS.md).
+The Windows binaries import the x64 Microsoft Visual C++ runtime (including `MSVCP140.dll`
+and `VCRUNTIME140_1.dll`). Install the [x64 redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+if it is missing. Run these commands in PowerShell 7.4 or later from the repository root.
 
 ```powershell
-.\scripts\vendor-natives.ps1                            # cpu and vulkan — what every build ships; ~18 MB
-.\scripts\vendor-natives.ps1 -Backends cpu,vulkan,cuda  # plus the opt-in CUDA pair; ~700 MB, 931 MB on disk
-.\scripts\lab.ps1 vendor                                # the same, through the dispatcher
+./scripts/vendor-natives.ps1                             # CPU and Vulkan
+./scripts/vendor-natives.ps1 -Backends cpu,vulkan,cuda   # include NVIDIA support
+dotnet build Uindosill.slnx -c Release
+dotnet run --project src/Parakeet.Cli -c Release -- doctor
 ```
 
-Then **rebuild** — `build/NativeAssets.targets` evaluates its glob when the project is evaluated, so
-a drop made after the last build is not in the output until the next one, and `uindosill doctor`
-calls that "not vendored", which is the wrong diagnosis.
+The script downloads to `native/archives` or reuses archives already there. It checks
+the size and SHA-256 before unpacking, then checks the native version and header hash
+(`bbf5386cbd965136`). The CUDA build uses [NVIDIA's CUDA 12 redistributables](https://developer.download.nvidia.com/compute/cuda/redist/).
+The archives and extracted binaries stay out of git.
 
-What one run does, per backend: finds the archive in `native/archives/` or downloads it there from
-the pinned release (a download lands under a temporary name and is renamed only after it verifies);
-checks the byte count and then the SHA-256 against the pins in the script and stops before
-unpacking on either mismatch; unpacks flat into `native/win-x64/<backend>/`, leaving files that
-match the archive's size alone, replacing them with `-Force`, and refusing otherwise; reads the
-result back — `parakeet.dll` at the byte count recorded below, `LICENSE` beside it; and finally
-checks that every digest it trusted is in the table at the end of this document, failing the run if
-one is not. That last step is what keeps the script's pins and this document's table one fact
-rather than two, the same way `scripts/check-test-counts.py` keeps the test count honest. Bump the
-pin in the script without recording it here and the run says so, with the row to paste.
+| Archive | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz` | 18044508 | `d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f` |
+| `transcribe-native-0.6.0-windows-x86_64-cuda.tar.gz` | 260549781 | `6478edc9fba3c0be3b7c8b53a657624175b61a10acbc3680ec4507f70f855246` |
+| `cuda_cudart-windows-x86_64-12.9.79-archive.zip` | 3521238 | `179e9c43b0735ffe67207b3da556eb5a0c50f3047961882b7657d3b822d34ef8` |
+| `libcublas-windows-x86_64-12.9.1.4-archive.zip` | 549755186 | `d534d98b0b453a98914dbf3adf47d7e84b55037abf02f87466439e1dcef581ed` |
 
-For `cuda` it downloads and verifies both archives and hands them to `scripts/vendor-cuda.ps1`,
-which unpacks and then reads the drop back — the CUDA runtime version, `parakeet.dll`'s import
-table, the GPU architectures compiled in — because CUDA is the backend where a wrong drop fails
-silently. `vendor-cuda.ps1` reads a PE import table against `System32`, so that path is
-Windows-only; `cpu` and `vulkan` run wherever `pwsh` does, which is how the Linux CI runner
-vendors before it publishes.
+- `native/win-x64/asr/` contains `transcribe.dll`, ggml, CPU variants and the Vulkan plugin.
+- `native/win-x64/asr-cuda/` contains the CUDA build with its own CPU module, CUDA plugin,
+  cuBLAS and CUDA runtime. The NVIDIA driver must be installed separately.
+- Each folder includes the upstream licence and the notices for its dependencies. Keep
+  them with the DLLs. See [NOTICE.md](../NOTICE.md) for redistribution terms.
+- When upgrading a checkout, rebuild after vendoring. Retired ASR folders named `cpu`,
+  `vulkan` and `cuda` directly under `native/win-x64` are no longer used.
 
-The rest of this document is what the script encodes, and what you need when bumping the pin.
-
-## Why it is pinned rather than tracked
-
-Upstream has no Windows CI: `ci.yml` runs `ubuntu-latest` only, and Windows binaries are produced
-only at release-tag time by `release.yml` (`runs-on: windows-2022`, publishing cpu, vulkan and cuda
-for x64). A build that follows tags therefore takes whatever an untested-on-Windows release
-produced, on a schedule nobody in this project controls. Pin a specific release, vendor its binaries
-deliberately, and record which one.
-
-## Layout
-
-```
-native/
-  archives/   the downloaded release zips, kept so a re-run verifies instead of re-downloading
-  win-x64/
-    cpu/      parakeet.dll  LICENSE
-    vulkan/   parakeet.dll  LICENSE
-    cuda/     parakeet.dll  LICENSE  (+ the cudart archive's three DLLs)
-  win-arm64/
-    cpu/
-  linux-x64/
-    cpu/      libparakeet.so  LICENSE
-```
-
-The whole of `native/` is gitignored, `archives/` included, and `build/NativeAssets.targets` globs
-only `*.dll`, `*.so`, `*.dylib` and `LICENSE` beneath it, so the zips never reach a build output.
-
-**Keep the `LICENSE` beside the binary.** It is not documentation left over from the archive:
-parakeet.cpp is MIT, and MIT requires its notice to be included in all copies of the software.
-`build/NativeAssets.targets` copies `native/**/LICENSE` into the build output for that reason, so
-unpacking only `parakeet.dll` out of the archive silently redistributes an MIT binary without its
-notice. The loader does not care either way, and nothing fails loudly — which is exactly why it is
-worth saying here.
-
-`ParakeetNativeLibrary` builds a list of **roots** and walks them once per backend. The roots, in
-order (`ParakeetNativeLibrary.CandidateDirectories`):
-
-1. `--native-dir`, resolved to an absolute path
-2. `UINDOSILL_PARAKEET_NATIVE_DIR`, resolved to an absolute path
-3. `<app>/native/win-x64` — the portable RID, which is what this layout and upstream's archive
-   names both use
-4. `<app>/native/<RuntimeInformation.RuntimeIdentifier>` — the runtime's own RID, which can be
-   version-specific (`ubuntu.24.04-x64` on the CI image), so both are searched
-5. `<app>/native`
-6. `<app>/runtimes/win-x64/native`
-7. `<app>/runtimes/<RuntimeInformation.RuntimeIdentifier>/native`
-8. `<app>`
-
-The search is **backend-major**: every root is tried with `/<backend>` appended for the first
-backend, then every root again for the next. After that comes one flat pass over the same roots
-with *no* backend subdirectory — the shape you get from unzipping a single upstream release — and
-finally the OS loader's own search path, for a developer with the library on `PATH` and never how a
-shipped build should find it.
-
-Inside each directory the file names tried are `UINDOSILL_PARAKEET_LIBRARY` if set, then
-`parakeet.dll`, `libparakeet.dll`, `parakeet_capi.dll`, `parakeet-capi.dll`.
-
-Both `--native-dir` and the environment variable are rooted before use. A relative path would pass
-`File.Exists`, which resolves against the working directory, and then be handed to `LoadLibrary`
-relative — and Windows only searches a module's own directory for that module's imports when it was
-given an absolute path. CUDA is the only backend that ships siblings, so it is the only one this
-breaks, and it breaks it into a bare load failure indistinguishable from an absent file.
-
-**Backend order is not "requested, then Vulkan, then CPU".** It is:
-
-| Requested | Order actually tried |
-|---|---|
-| `cpu` | cpu, **vulkan** |
-| `vulkan` | vulkan, cpu |
-| `cuda` | **cuda, cpu** — Vulkan is skipped |
-
-Two exclusions for two reasons, and one consequence that surprises people. Nothing ever falls back
-*into* CUDA, because it needs its own runtime files and a supported GPU, and landing there silently
-turns a missing-file problem into a driver problem. And nothing falls back *from* CUDA into Vulkan:
-asking for CUDA costs a 700 MB download to set up, so quietly substituting the other GPU tier would
-hide the fact that the thing you went to that trouble for is not running. Dropping to CPU speed is
-loud enough to notice.
-
-The surprise is the first row. The guard is written as "not Vulkan and not CUDA", so a **CPU**
-request does fall back to Vulkan when no CPU build is vendored. That is the code as it stands, it is
-tested, and it is recorded here rather than tidied, because the surprising order is the one worth
-writing down.
-
-**The flat pass can make the reported backend a lie.** It tags whatever it finds with the
-*requested* backend, because a flat directory carries no evidence of which build it holds. A Vulkan
-`parakeet.dll` sitting in `native/win-x64/` will be loaded by a `--backend cuda` run and reported as
-`cuda`. The path in `uindosill doctor`'s output is the only thing that distinguishes them, which is
-why it prints one. The same applies to the OS-loader last resort, which reports no backend at all
-and falls back to the requested value.
-
-If nothing loads, the error lists every path that was tried. That list is the diagnostic — do not
-replace it with "library not found".
-
-## Which asset — `lib-`, not `bin-`
-
-v0.5.0 publishes 27 assets in two families, and picking the wrong family is the easiest mistake
-here:
-
-- **`parakeet-v0.5.0-bin-win-*-x64.zip`** is the `parakeet-cli` executable. It contains no shared
-  library and is of no use to this project.
-- **`parakeet-v0.5.0-lib-win-*-x64.zip`** is the shared library. **This is the one you want.**
-
-| Asset | Size |
-|---|---|
-| `parakeet-v0.5.0-lib-win-cpu-x64.zip` | 719 KB |
-| `parakeet-v0.5.0-lib-win-vulkan-x64.zip` | 17.1 MB |
-| `parakeet-v0.5.0-lib-win-cuda-x64.zip` | 149 MB (plus `cudart-parakeet-bin-win-cuda-x64.zip`, 553 MB) |
-
-There is **no `win-arm64` asset in v0.5.0**, for either family. Windows on ARM needs a source build.
-
-## File names — verified for v0.5.0
-
-Every `lib-` archive contains exactly four files, and the library is a **single self-contained
-`parakeet.dll`** with ggml linked in — there are no sibling ggml DLLs to copy alongside it. **This
-holds for CUDA too**, which is worth saying because it is the one place you would expect otherwise:
-a ggml CUDA build is often shipped as a separate `ggml-cuda.dll`, and here it is not.
-
-```
-parakeet-v0.5.0-lib-win-<backend>-x64/
-  parakeet.dll        cpu:      2,008,064 bytes
-                      vulkan:  59,453,952 bytes
-                      cuda:   169,960,960 bytes
-  parakeet_capi.h
-  README.md
-  LICENSE
-```
-
-`parakeet.dll` is the first name the loader tries, so no `UINDOSILL_PARAKEET_LIBRARY` override is
-needed.
-
-The `parakeet_capi.h` shipped in v0.5.0 is **byte-identical** to the master header these bindings
-were written against (CRLF line endings aside), at ABI version 6.
-
-### CUDA takes a second archive, and it is three files
-
-```
-cudart-parakeet-bin-win-cuda-x64/
-  cublas64_12.dll     113,712,640 bytes
-  cublasLt64_12.dll   692,441,600 bytes     <- most of the download, and most of the disk
-  cudart64_12.dll         573,952 bytes
-```
-
-Both archives unpack **flat** into `native/win-x64/cuda/`, giving 931 MB on disk. `cublasLt64_12.dll`
-alone is 660 MB of it, 71% of the drop. `build/NativeAssets.targets` globs `native/**/*.dll` with
-no name or RID filter, so all of it lands in the build output of both apps the first time each is
-built, and is re-copied whenever a source file is newer — budget roughly double.
-
-`scripts/vendor-cuda.ps1` does the unpacking, and reads the drop back afterwards: archive digests,
-the file list, the CUDA runtime version, `parakeet.dll`'s import table, and the GPU architectures
-compiled into it.
-
-### The CUDA build has a dependency the others do not
-
-`parakeet.dll` (cuda) imports **`VCOMP140.DLL`**, the MSVC OpenMP runtime, on top of the
-`MSVCP140` / `VCRUNTIME140` imports the CPU and Vulkan builds share. It ships in the Visual C++
-2015–2022 redistributable rather than with Windows. A machine without it fails `LoadLibrary`, which
-the loader reads as "this backend is not here" and answers by running on CPU without a word. It was
-present in `System32` on the machine measured below.
-
-The rest of `parakeet.dll`'s imports are `cudart64_12.dll` and `cublas64_12.dll`, both satisfied
-from the same directory, plus the usual API sets. `cublasLt64_12.dll` is **not** among them — it is
-cuBLAS that needs it, not parakeet — so do not read its absence from this list as permission to
-delete the largest file in the drop.
-
-## Which backend to ship
-
-**Vulkan is the default GPU tier. CUDA is opt-in. CPU is the fallback and is never omitted.**
-
-"Opt-in" is about which channel a user installs rather than which backend the window then selects.
-As of 2026-08-20 **both front ends start on the fastest tier whose directory is actually present**,
-so an install that has `cuda/` uses CUDA rather than making the user ask for it every launch or
-every command — the directory is what the second channel adds, so its presence *is* the opt-in
-having happened. One rule serves both, `ParakeetNativeLibrary.PreferredBackend`, so an install
-cannot disagree with itself.
-
-A choice made in the window overrides it and is remembered; `--backend` overrides it per command,
-and `--backend vulkan` pins exactly what a bare invocation did before. Because CUDA falls back to
-CPU and never to Vulkan, `transcribe` now reports on stderr whenever the backend that loaded is not
-the one that was asked for — without that line, a CUDA drop with no working driver behind it would
-silently run twelve times slower than intended.
-
-Vulkan runs on NVIDIA, AMD and Intel with only a normal graphics driver, and skips the ~553 MB
-cudart download. Both come from the same upstream build matrix. `cjpais/Handy` already ships
-ggml-Vulkan on Windows in production.
-
-CUDA's packaging advantage is real: the CUDA runtime ships as a **separate cudart archive** (the
-llama.cpp convention), so the end user needs no CUDA Toolkit. That is the single biggest packaging
-advantage over ONNX Runtime's CUDA execution provider — but it is still roughly 700 MB to download
-(both archives) and 931 MB on disk, which is why it is opt-in.
-
-It is also **1.70× faster than Vulkan in the steady state, and 3.6× faster on the first run after a
-fresh install**, on the one machine where both have been measured — see `docs/UNPROVEN.md` for the
-numbers and their limits, and gotcha 20 for why those two figures differ. That does not change the
-default. 1.70× off Vulkan's own 0.011 of real time buys 2.7 seconds of decode on a ten-minute
-file, against 700 MB of download and one vendor's hardware; Vulkan runs on NVIDIA, AMD and
-Intel with a driver the user already has. CUDA earns its place as an opt-in for people who
-transcribe hours at a time, which is exactly where it sits.
+The loader registers the requested GPU and CPU in the same process and records the backend
+actually used by the model. Run `doctor` to probe devices independently. For a local build
+on another platform, point `UINDOSILL_TRANSCRIBE_NATIVE_DIR` or `--native-dir` at the flat
+directory containing the matching v0.6.0 shared library and ggml modules. Linux x86-64
+CPU inference was tested with `transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz`
+(SHA-256 `6c5825c73f98f7413c66450fabb31e9c3213434f9491356aa78e09ea8964da6d`).
+Windows and GPU inference still require device testing.
 
 ## libmpv — the video player, and the licence that comes with it
 
 The Ask tab plays video through **libmpv**, the client library of the mpv media player, vendored the
-same way parakeet.cpp is: pinned to a release, verified by digest, unpacked by a script. What is
+same way transcribe.cpp is: pinned to a release, verified by digest, unpacked by a script. What is
 different is that this one changes the licence of everything that ships with it, so read the second
 half of this section before adding it to a build.
 
@@ -316,7 +127,7 @@ out of a `DllImport`.
 
 ### It makes the whole distribution GPLv2+
 
-**This is the part that is not like the other natives.** parakeet.cpp is MIT; ONNX Runtime is MIT;
+**This is the part that is not like the other natives.** transcribe.cpp is MIT; ONNX Runtime is MIT;
 libmpv is **GPL version 2 or later**, and this build links FFmpeg-GPL and other GPL libraries.
 Distributing it inside an application makes the combined work a GPL distribution.
 
@@ -533,99 +344,6 @@ runtime ISA dispatch. If you build the library yourself, use them.
 `uindosill doctor` probes each backend in a **child process** precisely so that this failure shows up
 as a diagnosis instead of taking the tool with it.
 
-## After vendoring
-
-```bash
-uindosill doctor
-```
-
-Expected: each present backend reports `ok — abi 6 from <path>`. An ABI other than 6 is refused
-loudly rather than adapted to; the signatures and ownership rules differ between versions, and
-guessing corrupts memory rather than failing cleanly.
-
-**Read the path, and know what `ok` does not cover.** The probe calls exactly one entry point,
-`parakeet_capi_abi_version`, which returns an integer and touches no GPU state. So `ok` means the
-DLL and every one of its dependencies resolved — a real result, and the one that catches a missing
-`VCOMP140.DLL` or cudart. It does **not** mean the library can decode on this GPU: a CUDA build with
-no kernels for the installed card would load, answer the ABI question, and report `ok` here before
-failing at the first kernel launch. Only a transcription tells you that. The path matters for the
-separate reason above: the loader's flat pass will report a Vulkan build found in an unqualified
-directory as whatever backend you asked for.
-
-**One thing this codebase uses that is not in the C ABI.** The exit-time abort in gotcha 19 is
-prevented by calling upstream's `pk::shutdown_backend()`, which `parakeet_capi.h` does not declare;
-it is reached through its exported C++ name, `?shutdown_backend@pk@@YAXXZ`, which every v0.5.0
-`lib-` build carries only because upstream exports every symbol (2,090 of them, checked with
-`cdb -z parakeet.dll -c ".symopt- 2; x parakeet!*shutdown_backend*"` on all three). A future build
-that exports only the C ABI would still load, still report `ok`, and still decode — and a CUDA
-process would go back to exiting `0xC0000409` after a good run. The probe checks for the export
-after the ABI question and prints a warning line under that backend when it is absent, so a
-re-vendored release that has lost it says so here. If a release drops the export, ask upstream to
-add the call to the C API rather than patching around it: `docs/GOTCHAS.md`, gotcha 19, has the
-measurement that makes the case.
-
-Record here, per release: the tag, the archive names, the SHA-256 of each archive, and the ISA
-baseline you confirmed. `scripts/vendor-natives.ps1` carries the same digests and byte counts as
-its pins, and fails any run whose trusted digest is not in this table — so a new release is a new
-row here *and* a new pin there, and the script is what notices when only one of them happened.
-
-| Release tag | Archive | SHA-256 | ISA baseline | Vendored on |
-|---|---|---|---|---|
-| v0.5.0 | `parakeet-v0.5.0-lib-win-cpu-x64.zip` | `0e9b8a305bf25a485b27bbcb2496fbd5bc8a0653d39c24a76c87a2053966a453` | **unconfirmed** | 2026-08-14 |
-| v0.5.0 | `parakeet-v0.5.0-lib-win-vulkan-x64.zip` | `4527898049ee1566c4b3e12c8a40ddcce154d2fc5c1661ac00a95b64cd6e512c` | **unconfirmed** | 2026-08-14 |
-| v0.5.0 | `parakeet-v0.5.0-lib-win-cuda-x64.zip` | `be61348d3e1ea60059c141ae3eda7f04bd69bea80ecc689f96bc47a6a1691016` | **unconfirmed** | 2026-08-14 |
-| v0.5.0 | `cudart-parakeet-bin-win-cuda-x64.zip` | `cc2b5fb99951720130e4a701e0978419d0a878e25c88bebc1416152616bd1d94` | n/a — CUDA runtime | 2026-08-14 |
-
-The digests are of the archives as served by GitHub and were computed by downloading them —
-735,995 bytes for cpu, 17,945,091 for vulkan, and 156,486,028 and 580,185,113 for the two CUDA
-archives. All three backends were vendored and loaded on one Windows 11 x64 machine on 2026-08-14;
-`uindosill doctor` reported `ok — abi 6` for each, from its own backend directory. On 2026-08-15
-`scripts/vendor-natives.ps1` downloaded the cpu and vulkan archives afresh and they hashed to the
-same two digests; the publish output it produced loaded both from their own directories.
-
-The x86 ISA baseline is **still not confirmed** for any of them. Nobody has inspected these binaries
-for an AVX2 requirement or run them on a pre-Haswell CPU, and loading successfully on one Zen 5
-desktop says nothing about that — that CPU has AVX-512, so it could not have exposed an AVX2
-baseline even if there is one. `uindosill doctor` is what tells you, and it is why it
-probes in a child process.
-
-## GPU architectures compiled into the CUDA build — confirmed
-
-This is the question that decides whether the prebuilt CUDA library is usable on current consumer
-hardware at all, and upstream records no answer: Windows binaries are produced by a release job with
-no CI, and the CUDA toolkit version is written down nowhere.
-
-Read out of the binaries themselves by `scripts/vendor-cuda.ps1`:
-
-| File | Cubins | PTX |
-|---|---|---|
-| `parakeet.dll` | `sm_86`, `sm_89`, **`sm_120`** | `compute_50`, `61`, `70`, `75`, `80`, `90` |
-| `cublas64_12.dll` | `sm_50` … `sm_100`, `sm_120` | `compute_120` |
-| `cublasLt64_12.dll` | `sm_50` … `sm_100`, `sm_120` | `compute_52`, `compute_120` |
-
-`cudart64_12.dll` reports file version `6.14.11.12080`. The last field is `CUDART_VERSION`, which is
-`1000·major + 10·minor`, so **12080 is CUDA 12.8** — the first toolkit able to emit `sm_120`.
-`cublas64_12.dll` and `cublasLt64_12.dll` both report `6.14.11.1283`, which is *not* that encoding
-and is read as cuBLAS 12.8.3 by shape alone: consistent with 12.8, not independent confirmation of
-it.
-
-So an RTX 50-series card gets native Blackwell kernels with no JIT, and pre-Blackwell cards older
-than `sm_86` get PTX and pay a driver JIT on first use. Confirmed on the hardware: a first-ever CUDA
-run and a second run finished 7 s and 6 s wall-clock, and the driver JIT would have cost minutes on
-the first and nothing on the second.
-
-**How much to trust the table.** 136 of 136 containers in `parakeet.dll` and 200 of 200 in
-`cublas64_12.dll` walked to their stated end exactly; `cublasLt64_12.dll` parsed 3,667 and rejected
-48. Rejection is all-or-nothing per container, so **any file with rejections has an architecture
-list that is a lower bound, not a census** — read the `containers N parsed, M rejected` line the
-script prints. The three files did not produce the *same* vocabulary, which would be surprising for
-independently built libraries; they produced coherent and overlapping ones.
-
-What did *not* happen is the stronger check. No cubin payload in this drop could be read back — all
-of them are compressed, or the payload offset is wrong — so none was cross-checked against its own
-ELF header, and the offsets the walk uses are not published by NVIDIA. **The `sm_120` row is
-corroborated by the run, not by a second parse.**
-
 ## The second native stack: llama.cpp, for the v2 language-model tier
 
 v2's `llama-server` child process (`docs/V2-ASK-THE-TRANSCRIPT.md`, decision 1) brings a second
@@ -644,7 +362,7 @@ driver is recorded as unmeasured in `docs/UNPROVEN.md`. `llm/cuda` ships in win-
 maintainer's decision, taken later the same day the gap was priced on the 5080 (CUDA buys 2.40×
 on the whole-transcript prefill and ~9 % on decode over the vulkan drop; `docs/UNPROVEN.md` has
 the table), accepting the CUDA pair's ~537 MB of archives against vulkan's 34 MB and a second
-CUDA runtime major (cudart-13.3) beside the ASR tier's cudart-12.8. And win-cuda carries the
+CUDA runtime major (cudart-13.3) beside the ASR tier's cudart-12.9. And win-cuda carries the
 CUDA drop **alone**: `LlamaServerLocator` takes the best backend *present*, cuda before vulkan,
 with no driver probe, and no product surface picks the ask tier's backend, so a vulkan drop
 beside the cuda one would be bytes nothing could run. No release has carried `llm/cuda` yet;

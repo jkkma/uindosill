@@ -66,7 +66,7 @@ param(
     # condition already; 4469088 is the tiebreak named in the plan.
     [string] $File = '4482383',
 
-    [string] $Model = 'tdt-0.6b-v3-f16',
+    [string] $Model = 'cohere-transcribe-2.0-q8_0',
 
     # The units to measure, in the order they run. The segment is always run: it is the baseline.
     [ValidateSet('segment', 'run', 'sentence')]

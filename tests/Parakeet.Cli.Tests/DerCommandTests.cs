@@ -436,12 +436,12 @@ public class DerCommandTests
             {
               "id": "asr-a", "family": "f", "displayName": "ASR A", "quantisation": "f16", "fileName": "a.gguf",
               "url": "https://example.test/a.gguf", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3", "recommended": false
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": false
             },
             {
               "id": "diar-x", "task": "diarisation", "family": "sortformer", "displayName": "Sortformer v2 int8", "quantisation": "int8", "fileName": "d.onnx",
               "url": "https://example.test/d.onnx", "sizeBytes": 10, "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-              "verified": true, "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3", "recommended": true
+              "verified": true, "license": "CC-BY-4.0", "attributionId": "cohere-transcribe-2.0", "recommended": true
             }
           ]
         }

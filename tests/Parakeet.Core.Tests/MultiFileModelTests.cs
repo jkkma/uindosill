@@ -41,7 +41,7 @@ public class MultiFileModelTests
     private static string ThreeFileEntry(string directory = "opus-mt-en") => $$"""
         {
           "id": "multi", "task": "translation", "family": "test", "displayName": "Multi",
-          "quantisation": "int8", "license": "Apache-2.0", "attributionId": "{{Attributions.ParakeetTdt06BV3}}",
+          "quantisation": "int8", "license": "Apache-2.0", "attributionId": "{{Attributions.CohereTranscribe2}}",
           "verified": true,
           "directory": "{{directory}}",
           "files": [
@@ -77,7 +77,7 @@ public class MultiFileModelTests
         var model = Assert.Single(ModelCatalog.Parse(Manifest($$"""
             {
               "id": "single", "family": "test", "displayName": "Single", "quantisation": "q8_0",
-              "license": "CC-BY-4.0", "attributionId": "{{Attributions.ParakeetTdt06BV3}}", "verified": true,
+              "license": "Apache-2.0", "attributionId": "{{Attributions.CohereTranscribe2}}", "verified": true,
               "fileName": "test.gguf", "url": "https://example.invalid/test.gguf",
               "sizeBytes": 1024, "sha256": "{{Digest0}}"
             }
@@ -220,7 +220,7 @@ public class MultiFileModelTests
                 {{ThreeFileEntry("shared")}},
                 {
                   "id": "other", "family": "test", "displayName": "Other", "quantisation": "q8_0",
-                  "license": "CC-BY-4.0", "attributionId": "{{Attributions.ParakeetTdt06BV3}}",
+                  "license": "Apache-2.0", "attributionId": "{{Attributions.CohereTranscribe2}}",
                   "fileName": "shared", "url": "https://example.invalid/shared", "sha256": "{{Digest0}}"
                 }
               ]
@@ -350,7 +350,7 @@ public class MultiFileModelTests
     private static string SharedNameEntry() => $$"""
         {
           "id": "multi-two", "task": "translation", "family": "test", "displayName": "Multi Two",
-          "quantisation": "int8", "license": "Apache-2.0", "attributionId": "{{Attributions.ParakeetTdt06BV3}}",
+          "quantisation": "int8", "license": "Apache-2.0", "attributionId": "{{Attributions.CohereTranscribe2}}",
           "verified": true,
           "directory": "opus-mt-en-two",
           "files": [
@@ -394,7 +394,7 @@ public class MultiFileModelTests
         var nested = $$"""
             {
               "id": "nested", "task": "diarisation", "family": "test", "displayName": "Nested",
-              "quantisation": "fp32", "license": "Apache-2.0", "attributionId": "{{Attributions.ParakeetTdt06BV3}}",
+              "quantisation": "fp32", "license": "Apache-2.0", "attributionId": "{{Attributions.CohereTranscribe2}}",
               "verified": true,
               "directory": "nested",
               "files": [
@@ -464,7 +464,7 @@ public class MultiFileModelTests
             {
               "id": "single", "family": "f", "displayName": "Single", "quantisation": "f16",
               "fileName": "single.gguf", "url": "https://example.invalid/single.gguf",
-              "license": "CC-BY-4.0", "attributionId": "nvidia-parakeet-tdt-0.6b-v3",
+              "license": "Apache-2.0", "attributionId": "cohere-transcribe-2.0",
               "languages": ["en"]
             }
             """;
@@ -758,7 +758,7 @@ public class MultiFileModelTests
             DirectoryName = "multi-model",
             Verified = true,
             License = "Apache-2.0",
-            AttributionIds = [Attributions.ParakeetTdt06BV3],
+            AttributionIds = [Attributions.CohereTranscribe2],
         };
     }
 

@@ -5,8 +5,7 @@ using Parakeet.Cli;
 using Parakeet.Core.Models;
 using Parakeet.Core.Segmentation;
 using Parakeet.Core.Translation;
-using Parakeet.Engine.ParakeetCpp;
-using Parakeet.Engine.ParakeetCpp.Interop;
+using Parakeet.Engine.Cohere;
 using Parakeet.Engine.Python;
 
 Console.OutputEncoding = Encoding.UTF8;
@@ -98,9 +97,7 @@ namespace Parakeet.Cli
             // number that mean nothing to the person holding it. The translator's refusal of an
             // over-long segment is the same kind of sentence, and until 2026-08-22 it was the one
             // missing from here: `uindosill translate` over a line past the limit printed a trace.
-            catch (Exception ex) when (ex is ParakeetNativeException
-                                          or ParakeetNativeLoadException
-                                          or ParakeetAbiMismatchException
+            catch (Exception ex) when (ex is CohereException
                                           or AudioDecodeException
                                           or ModelInstallException
                                           or PythonSidecarException
@@ -114,16 +111,6 @@ namespace Parakeet.Cli
             {
                 context.WriteError(ex.Message);
                 return ExitCodes.RuntimeError;
-            }
-            finally
-            {
-                // Every command's engine has been disposed by now (they are `await using`), so this
-                // is the one place to release parakeet.cpp's process-global backend while the GPU
-                // driver is still alive. Left to static destruction, a CUDA run that wrote a
-                // perfect transcript exited 0xC0000409 (gotcha 19) — which is what made
-                // measure-transcribe.ps1 call good runs failures. A no-op when no native library
-                // was loaded, and upstream's own CLI does the same after every subcommand.
-                ParakeetNativeLibrary.TryShutdownBackend();
             }
         }
 

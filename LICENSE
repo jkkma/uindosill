@@ -18,10 +18,10 @@ in licences/GPL-2.0.txt. See docs/LICENSING.md for what each obliges, and
 licences/mpv-WRITTEN-OFFER.txt for where the corresponding source lives.
 
 The model weights are covered by neither. They are separately licensed by their
-authors — four entries under three licences — and their notices are in
+authors and their notices are in
 NOTICE.md:
 
-    Transcription     parakeet-tdt-0.6b-v3          CC BY 4.0
+    Transcription     Cohere Transcribe 2           Apache-2.0
     Speaker labelling pyannote-...-community-1      CC BY 4.0
     Translation       opus-mt-tc-bible-big-mul-en   Apache-2.0
     Speech detection  silero-vad-v5.1.2             MIT

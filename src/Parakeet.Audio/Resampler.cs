@@ -6,15 +6,8 @@ namespace Parakeet.Audio;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The ASR path does not need this — parakeet.cpp resamples inside the native library, which is why
-/// <see cref="Parakeet.Core.Audio.IAudioSource"/> deliberately does not force a rate. The diariser
-/// does: the ONNX graph takes mel features computed at exactly 16 kHz, and feeding it a 48 kHz file
-/// decimated by dropping samples would fold everything above 8 kHz back down into the speech band.
-/// </para>
-/// <para>
-/// <b>Nothing measured has been through this code.</b> The DER this project reports is on AMI, which
-/// is 16 kHz already, so the resampler is bypassed entirely on the only material it has been scored
-/// against. That is recorded in <c>docs/UNPROVEN.md</c> rather than left to be assumed either way.
+/// Cohere Transcribe 2 expects mono PCM at 16 kHz. Resample each bounded segment before
+/// batching it, keeping the original rate for segmentation and the recording timeline.
 /// </para>
 /// <para>
 /// The filter is a Blackman-windowed sinc with 32 zero crossings either side of the cutoff, which

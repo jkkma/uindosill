@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Parakeet.Engine.Cohere/Parakeet.Engine.Cohere.csproj" />
+  </ItemGroup>
+
+</Project>

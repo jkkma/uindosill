@@ -9,8 +9,7 @@ public interface IAudioSource : IAsyncDisposable
 {
     /// <summary>Sample rate of the samples yielded by <see cref="ReadAsync"/>.</summary>
     /// <remarks>
-    /// Deliberately not forced to 16 kHz. parakeet.cpp resamples internally when the rate
-    /// differs, which keeps a resampler off the critical path and out of this codebase.
+    /// Audio sources preserve their native rate. Engines resample to their own input rate.
     /// </remarks>
     int SampleRate { get; }
 

@@ -119,7 +119,7 @@ public class AboutWindowTests
         Assert.Equal(viewModel.LicenceText, text.Text);
 
         // A spot check that it is the real package rather than a placeholder that happens to match.
-        Assert.Contains("NVIDIA Corporation", text.Text, StringComparison.Ordinal);
+        Assert.Contains("Cohere and Cohere Labs", text.Text, StringComparison.Ordinal);
         Assert.Contains("creativecommons.org/licenses/by/4.0", text.Text, StringComparison.Ordinal);
 
         // Selecting that text has to leave it readable. Fluent's selection brush is the accent

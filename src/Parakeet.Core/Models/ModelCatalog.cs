@@ -77,12 +77,8 @@ public sealed class ModelCatalog
     /// everything, it is unknown, and the caller says so rather than guessing.
     /// </summary>
     /// <remarks>
-    /// The rule both the command line and the window choose a translator by, since the catalogue
-    /// gained its second translation entry on 2026-09-04. The recogniser is the one thing in the
-    /// pipeline that knows the language of what it wrote — the transcript's own language field
-    /// records a request, not a detection — so the entry whose list covers the recogniser's is the
-    /// one that runs. Coverage is list membership, compared case-insensitively on BCP-47 tags, and
-    /// says nothing about quality; the catalogue's notes carry what was measured.
+    /// Both hosts pass the selected source language when known. With automatic detection
+    /// a translator would have to cover every language the recogniser could produce.
     /// </remarks>
     public IReadOnlyList<ModelDescriptor> TranslationModelsFor(IReadOnlyList<string> languages)
     {

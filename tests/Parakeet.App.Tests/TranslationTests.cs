@@ -158,6 +158,27 @@ public class TranslationTests
     }
 
     [Fact]
+    public async Task TheSpokenLanguageReachesTheSavedTranscript()
+    {
+        var (viewModel, directory) = Create();
+        Assert.Null(viewModel.SpokenLanguage.Code);
+        viewModel.SpokenLanguage = TranscribeViewModel.SpokenLanguages.Single(choice => choice.Code == "ja");
+        viewModel.AddFiles([WriteWav(directory, "speech.wav")]);
+        foreach (var format in viewModel.Formats)
+        {
+            format.IsSelected = format.Id == "json";
+        }
+
+        await viewModel.StartCommand.ExecuteAsync(null);
+
+        Assert.Equal(JobState.Completed, viewModel.Jobs[0].State);
+        viewModel.SelectedJob = viewModel.Jobs[0];
+        await viewModel.ExportFilesCommand.ExecuteAsync(null);
+        using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "speech.json")));
+        Assert.Equal("ja", json.RootElement.GetProperty("language").GetString());
+    }
+
+    [Fact]
     public async Task TheEnglishOptInIsOffByDefaultAndProducesATranslationBesideTheTranscript()
     {
         var (viewModel, directory) = Create();
@@ -316,6 +337,8 @@ public class TranslationTests
             () => new EngineSelection());
 
         Assert.False(viewModel.CanTranslate);
+        Assert.Contains("spoken language", viewModel.TranslationHint, StringComparison.Ordinal);
+        viewModel.SpokenLanguage = new("es");
         Assert.Contains("Download", viewModel.TranslationHint, StringComparison.Ordinal);
         Assert.Contains("Models", viewModel.TranslationHint, StringComparison.Ordinal);
     }
@@ -338,13 +361,21 @@ public class TranslationTests
         }
 
         var partial = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
+        partial.SpokenLanguage = new("de");
         Assert.False(partial.CanTranslate);
 
         File.WriteAllText(store.PathFor(model, model.Files[^1]), "not really a checkpoint");
 
         var complete = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
+        complete.SpokenLanguage = new("de");
         Assert.True(complete.CanTranslate);
         Assert.Null(complete.TranslationHint);
+        complete.TranslateToEnglish = true;
+        complete.SpokenLanguage = new("ja");
+        Assert.False(complete.TranslateToEnglish);
+        Assert.Contains("Japanese", complete.TranslationHint, StringComparison.Ordinal);
+        complete.SpokenLanguage = new("ko");
+        Assert.Contains("unavailable", complete.TranslationHint, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -363,6 +394,7 @@ public class TranslationTests
         }
 
         var viewModel = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
+        viewModel.SpokenLanguage = new("de");
         viewModel.TranslateToEnglish = true;
         Assert.True(viewModel.CanTranslate);
 

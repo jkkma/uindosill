@@ -64,6 +64,9 @@ public class AskModelChoiceTests
         // Larger than the real model on purpose: if the filter is not doing the work, the
         // largest-file rule serves this and the assertions below fail loudly.
         Write(directory, recogniser, 900);
+        Write(directory, "cohere-transcribe-2.0-F16.gguf", 1000);
+        Write(directory, "tdt-0.6b-v3-f16.gguf", 800);
+        Write(directory, "parakeet-tdt_ctc-0.6b-ja.q8_0.gguf", 700);
         Write(directory, "an-answering-model.gguf", 10);
 
         Assert.Equal(["an-answering-model.gguf"], provider.AvailableModelFileNames());

@@ -4,7 +4,7 @@ namespace Parakeet.Cli.Tests;
 /// The <c>--vk-disable-bf16</c> flag and its opposite, <c>--vk-bf16</c>, checked against the real
 /// command specs rather than a fixture: a flag is worthless if it is declared on a command that
 /// never loads a model, or missing from one that does. The workaround is on by default (see
-/// <c>ParakeetCppOptions.DisableVulkanBFloat16</c>), so the second flag is the one that changes
+/// <c>CohereOptions.DisableVulkanBFloat16</c>), so the second flag is the one that changes
 /// anything, and the first is kept so commands written before the flip still run.
 /// </summary>
 public class VulkanFlagTests
@@ -83,7 +83,7 @@ public class VulkanFlagTests
     {
         // The default with neither flag; the same with the old flag spelling it out; off only when
         // asked. Checked through the resolver both commands call, so the CLI cannot silently
-        // disagree with ParakeetCppOptions about the default.
+        // disagree with CohereOptions about the default.
         Assert.True(EngineFactory.ParseVulkanBFloat16(disableRequested: false, keepRequested: false));
         Assert.True(EngineFactory.ParseVulkanBFloat16(disableRequested: true, keepRequested: false));
         Assert.False(EngineFactory.ParseVulkanBFloat16(disableRequested: false, keepRequested: true));

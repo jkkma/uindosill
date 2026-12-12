@@ -42,7 +42,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $Path,
 
-    [string] $Model = 'tdt-0.6b-v3-f16',
+    [string] $Model = 'cohere-transcribe-2.0-q8_0',
 
     # Order matters and the default is deliberate: vulkan first, while its shader cache is cold.
     [string[]] $Backends = @('vulkan', 'cuda', 'cpu'),

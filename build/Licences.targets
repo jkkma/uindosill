@@ -21,7 +21,7 @@
     notice that ships only when a flag says so is a notice that can go missing, and these are a few
     hundred kilobytes.
 
-    The parakeet.cpp LICENSE is handled separately, by NativeAssets.targets: it travels beside the
+    The transcribe.cpp LICENSE is handled separately, by NativeAssets.targets: it travels beside the
     binary it covers, one per backend directory, so a drop that vendors only some backends still
     ships exactly the notices it needs.
   -->

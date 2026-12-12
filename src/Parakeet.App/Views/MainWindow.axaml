@@ -483,6 +483,11 @@
                    Translation first and speakers last, so the strip that grows when ticked — the
                    count field and up to two sentences appear under the speaker box — moves only
                    the transcript below it and never the other opt-in. -->
+              <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
+                <TextBlock Text="Spoken language" Classes="secondary" VerticalAlignment="Center" />
+                <ComboBox Name="SpokenLanguage" ItemsSource="{x:Static vm:TranscribeViewModel.SpokenLanguages}"
+                          SelectedItem="{Binding SpokenLanguage}" IsEnabled="{Binding !IsRunning}" MinWidth="192" />
+              </StackPanel>
               <ScrollViewer DockPanel.Dock="Top" MaxHeight="140" Margin="0,0,0,11"
                             HorizontalScrollBarVisibility="Disabled">
               <StackPanel Spacing="6">
@@ -508,14 +513,7 @@
                   </DockPanel>
                 </Border>
 
-                <!-- The English opt-in, drawn as the twin of the speaker one below: its own
-                     tinted strip, off by default, disabled with a reason rather than hidden while
-                     its model is not installed.
-
-                     Matcha, because translating is a v1 feature. There is no language picker
-                     beside it and that is a finding rather than an omission — the checkpoint is
-                     many-to-one, told the target and never the source, so there is nothing for a
-                     picker to say. The direction is fixed: into English, never out of it. -->
+                <!-- Language conditions recognition and selects a compatible English translator. -->
                 <Border Classes="tinted" Padding="10,3">
                   <DockPanel LastChildFill="True">
                     <CheckBox DockPanel.Dock="Left"
@@ -2231,29 +2229,12 @@
                    sentence — fixed windows load no detector at all, and without them the box picks
                    the neural detector over the plain gate.
 
-                   The ceiling is a fact about the recogniser rather than a setting: the cap above
-                   chooses a length up to 60 seconds, and the pipeline cuts at 30 whatever it says.
-                   It followed the cap here from the foot of the Transcribe tab on 2026-08-23,
-                   because an explanation of a control on another page is a paragraph nobody can
-                   act on. -->
+                   The cap is also applied to fixed windows. -->
               <TextBlock Name="SegmentationNote" Classes="fine meta" MaxWidth="640"
                          HorizontalAlignment="Left"
-                         Text="Speech detection splits at pauses; fixed windows split at regular intervals. Segments are limited to 30 seconds." />
+                         Text="Speech detection splits at pauses. Fixed windows split at regular intervals. The default cap is 30 seconds." />
             </StackPanel>
 
-            <!-- There is no spoken-language picker on this page, and that is a decision rather than
-                 an omission. parakeet.cpp's ABI does take a target language, but the tdt
-                 checkpoints this catalogue ships are not prompt-conditioned and never read it:
-                 four runs over one clip — no hint, `en`, `de`, and the nonexistent `zz` — produced
-                 byte-identical output at exit 0, where a prompt-conditioned model would have failed
-                 the `zz` decode (docs/UNPROVEN.md § The language hint). A control that changes
-                 nothing is the failure this window refuses to ship, and one drawn permanently
-                 disabled is still a control nobody can use. It comes back when a checkpoint that
-                 reads the hint does.
-
-                 It would not have been a translation control either way: the translator behind
-                 the Transcribe tab's opt-in is many-to-one, told the target and never the
-                 source. -->
               <!-- **All that is left of the reference line.** The identifiers went on 2026-09-07
                    with the other three; this did not go with them, because it is the one thing
                    about these three controls that a reader cannot discover without first losing a

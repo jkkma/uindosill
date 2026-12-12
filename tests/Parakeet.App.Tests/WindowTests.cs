@@ -258,7 +258,7 @@ public class WindowTests
         var viewModel = NewViewModel(out _);
         var licence = viewModel.About.LicenceText;
 
-        Assert.Contains("NVIDIA Corporation", licence, StringComparison.Ordinal);
+        Assert.Contains("Cohere and Cohere Labs", licence, StringComparison.Ordinal);
         Assert.Contains("Modified:", licence, StringComparison.Ordinal);
         Assert.Contains("without warranties", licence, StringComparison.Ordinal);
         Assert.Contains("creativecommons.org/licenses/by/4.0", licence, StringComparison.Ordinal);
@@ -1670,7 +1670,7 @@ public class ModelsViewModelTests
               "sha256": null,
               "verified": false,
               "license": "CC-BY-4.0",
-              "attributionId": "nvidia-parakeet-tdt-0.6b-v3",
+              "attributionId": "cohere-transcribe-2.0",
               "languages": ["en"]
             }
           ]
@@ -1956,7 +1956,7 @@ public class ModelsViewModelTests
         var directory = TestTemp.NewDirectory("uindosill-models");
         var viewModel = new ModelsViewModel(new LocalModelStore(directory), ModelCatalog.Default);
 
-        Assert.Contains("NVIDIA", viewModel.Attribution, StringComparison.Ordinal);
+        Assert.Contains("Cohere", viewModel.Attribution, StringComparison.Ordinal);
     }
 }
 
