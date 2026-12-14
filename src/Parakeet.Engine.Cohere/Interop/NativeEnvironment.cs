@@ -32,6 +32,10 @@ namespace Parakeet.Engine.Cohere.Interop;
 /// </remarks>
 internal static partial class NativeEnvironment
 {
+    public static bool ConfigureVulkanBFloat16(bool disable) =>
+        disable && !IsSet(CohereEngine.VulkanDisableBFloat16Variable)
+                && Set(CohereEngine.VulkanDisableBFloat16Variable, "1");
+
     /// <summary>
     /// Sets <paramref name="name"/> for both managed code and any native library in this process.
     /// </summary>

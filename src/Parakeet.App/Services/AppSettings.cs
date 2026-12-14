@@ -137,19 +137,6 @@ public sealed record AppSettings
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>One entry does this job since 2026-08-27, and this setting is kept rather than retired.</b>
-    /// It existed because two did and they were not ranked: Sortformer was fast, shipped with the
-    /// installer and stopped at four voices, while the pyannote pipeline has no such limit and is
-    /// downloaded rather than bundled, needing a Hugging Face token because its repository is gated.
-    /// Sortformer is in <c>attic/sortformer/</c> now, so the choice this stored has one option.
-    /// <para>
-    /// Kept because the reasoning that made it a choice is intact — which of two diarisers suits a
-    /// recording is not something this project can answer for somebody — and because a third entry
-    /// is the obvious next thing to want, given that nothing about the remaining one's accuracy has
-    /// been measured. Retiring it would mean writing it again.
-    /// </para>
-    /// </para>
-    /// <para>
     /// <b>Null keeps meaning "nobody has said", and it has to.</b> A stored id whose entry is not
     /// installed — removed from the Models tab, or carried over from another machine — resolves as
     /// if nothing had been chosen rather than turning speaker labelling off, because a setting that
@@ -216,6 +203,9 @@ public sealed record AppSettings
     /// </para>
     /// </remarks>
     public string? DiarisationProvider { get; init; }
+
+    /// <summary>The Nemotron backend. Null lets the native labeller choose.</summary>
+    public ComputeBackend? NemotronBackend { get; init; }
 
     /// <summary>
     /// Windows of audio the diariser batches together, or null for the checkpoint's own value.
@@ -346,6 +336,7 @@ public sealed class AppSettingsStore
                 HuggingFaceToken = ReadString(root, "huggingFaceToken"),
                 DiarisationModelId = ReadString(root, "diarisationModelId"),
                 DiarisationProvider = ReadDiarisationProvider(root),
+                NemotronBackend = ReadBackend(root, "nemotronBackend", allowCuda: false),
                 DiarisationBatchSize = ReadDiarisationBatchSize(root),
                 AskExpertPlacement = ReadExpertPlacement(root),
                 Backend = ReadBackend(root),
@@ -460,6 +451,11 @@ public sealed class AppSettingsStore
                 values["diarisationProvider"] = diarisationProvider;
             }
 
+            if (settings.NemotronBackend is (ComputeBackend.Cpu or ComputeBackend.Vulkan) and { } nemotronBackend)
+            {
+                values["nemotronBackend"] = nemotronBackend.ToString().ToLowerInvariant();
+            }
+
             // Absent means the checkpoint's own batch, which is the shipped behaviour and not a
             // number — so there is nothing to write when nobody has chosen.
             if (settings.DiarisationBatchSize is { } diarisationBatch)
@@ -495,10 +491,10 @@ public sealed class AppSettingsStore
     /// null and therefore "pick the best one present", rather than throwing or defaulting to CPU.
     /// Same rule as the rest of this file: an unreadable setting degrades to as-shipped.
     /// </remarks>
-    private static ComputeBackend? ReadBackend(JsonElement root)
+    private static ComputeBackend? ReadBackend(JsonElement root, string property = "backend", bool allowCuda = true)
     {
         if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("backend", out var value)
+            || !root.TryGetProperty(property, out var value)
             || value.ValueKind != JsonValueKind.String)
         {
             return null;
@@ -508,7 +504,7 @@ public sealed class AppSettingsStore
         {
             "cpu" => ComputeBackend.Cpu,
             "vulkan" => ComputeBackend.Vulkan,
-            "cuda" => ComputeBackend.Cuda,
+            "cuda" when allowCuda => ComputeBackend.Cuda,
             _ => null,
         };
     }

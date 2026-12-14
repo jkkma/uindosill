@@ -1729,7 +1729,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
         if (LabelSpeakers && !_engines.SupportsSpeakerLabelling)
         {
             RefreshSpeakerAvailability();
-            StatusMessage = "The speaker labelling model is no longer installed. Download it again from the Models tab.";
+            StatusMessage = _engines.DescribeUnavailable(ModelTask.Diarisation)
+                ?? "The speaker labelling model is no longer installed. Download it again from the Models tab.";
             return;
         }
 
@@ -1820,13 +1821,14 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
             // One labeller for the whole batch, created only when the opt-in is on and the
             // provider has one to give; disposed with the batch.
-            await using var labeller = LabelSpeakers && _engines.SupportsSpeakerLabelling
-                ? _engines.CreateSpeakerLabeller()
+            await using var labeller = LabelSpeakers
+                ? _engines.CreateSpeakerLabeller(_session?.LoadedBackend ?? selection.Backend)
                 : null;
 
             if (LabelSpeakers && labeller is null)
             {
-                StatusMessage = "The speaker labelling model is no longer installed. Download it again from the Models tab.";
+                StatusMessage = _engines.DescribeUnavailable(ModelTask.Diarisation)
+                    ?? "The speaker labelling model is no longer installed. Download it again from the Models tab.";
                 RefreshSpeakerAvailability();
                 return;
             }

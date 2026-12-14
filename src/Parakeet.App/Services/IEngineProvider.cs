@@ -47,6 +47,12 @@ public interface IEngineProvider
     /// <summary>The labeller behind the speaker opt-in, or null when <see cref="SupportsSpeakerLabelling"/> is false.</summary>
     ISpeakerLabeller? CreateSpeakerLabeller();
 
+    /// <summary>Creates the labeller with the batch's speech backend available for native registration.</summary>
+    ISpeakerLabeller? CreateSpeakerLabeller(ComputeBackend transcriptionBackend) => CreateSpeakerLabeller();
+
+    /// <summary>Whether speaker labelling uses the native Nemotron engine.</summary>
+    bool UsesNativeDiariser => false;
+
     /// <summary>
     /// What the speaker opt-in's labeller can and cannot do, without loading it. Null when there is
     /// no labeller to describe.
@@ -111,7 +117,7 @@ public interface IEngineProvider
     bool DiariserRunsInTorch { get; }
 
     /// <summary>
-    /// The directory of the diarisation model an ask would load, or null when none is installed.
+    /// The selected pyannote model directory for graph preparation.
     /// </summary>
     /// <remarks>
     /// Exposed for one caller and one question: whether the exported ONNX graphs are beside those
@@ -298,7 +304,8 @@ public sealed class EngineProvider : IEngineProvider
         IModelStore? store,
         Func<(bool Found, string? Reason)>? python,
         Func<string?>? preferredDiarisationModelId,
-        Func<(string? Provider, int? BatchSize)>? diariserSettings = null)
+        Func<(string? Provider, int? BatchSize)>? diariserSettings = null,
+        Func<ComputeBackend?>? nemotronBackend = null)
     {
         _store = store ?? new LocalModelStore();
         // CanRun rather than TryResolve, and the difference is a shipped defect. TryResolve asks
@@ -311,11 +318,14 @@ public sealed class EngineProvider : IEngineProvider
             PythonRuntime.CanRun(out var reason) ? (true, null) : (false, reason)));
         _preferredDiarisationModelId = preferredDiarisationModelId ?? (() => null);
         _diariserSettings = diariserSettings ?? (() => (null, null));
+        _nemotronBackend = nemotronBackend ?? (() => null);
     }
 
     private readonly Func<string?> _preferredDiarisationModelId;
 
     private readonly Func<(string? Provider, int? BatchSize)> _diariserSettings;
+
+    private readonly Func<ComputeBackend?> _nemotronBackend;
 
     public bool IsModelAvailable(EngineSelection selection)
     {
@@ -351,6 +361,10 @@ public sealed class EngineProvider : IEngineProvider
             Backend = selection.Backend,
             ModelId = selection.Model?.Id ?? Path.GetFileNameWithoutExtension(path),
             Quantisation = selection.Model?.Quantisation,
+            RegistrationBackend = selection.Backend == ComputeBackend.Cpu && UsesNativeDiariser
+                && _nemotronBackend() == ComputeBackend.Vulkan
+                ? ComputeBackend.Vulkan
+                : null,
         });
     }
 
@@ -365,12 +379,16 @@ public sealed class EngineProvider : IEngineProvider
     /// moment a download finishes rather than at the next release.
     /// </para>
     /// <para>
-    /// The interpreter is the second question and it arrived on 2026-08-21 with the sidecar. Without
-    /// it the opt-in has nothing behind it, and offering it anyway would mean a batch that fails at
-    /// Start rather than a checkbox that says why not.
+    /// Pyannote requires the interpreter. Nemotron uses the same native engine as transcription.
     /// </para>
     /// </remarks>
-    public bool SupportsSpeakerLabelling => DiarisationModel is not null && HasBundledPython;
+    public bool SupportsSpeakerLabelling => DiarisationModel is { } model
+        && (IsNemotron(model) || HasBundledPython);
+
+    public bool UsesNativeDiariser => DiarisationModel is { } model && IsNemotron(model);
+
+    private static bool IsNemotron(ModelDescriptor model) =>
+        model.Engine == NemotronSpeakerLabeller.EngineId;
 
     /// <summary>
     /// Whether there is an interpreter to run the engines in, asked once.
@@ -448,9 +466,30 @@ public sealed class EngineProvider : IEngineProvider
             ? new SileroSpeechDetector(path)
             : null;
 
-    public ISpeakerLabeller? CreateSpeakerLabeller()
+    public ISpeakerLabeller? CreateSpeakerLabeller() => CreateSpeakerLabellerCore(null);
+
+    public ISpeakerLabeller? CreateSpeakerLabeller(ComputeBackend transcriptionBackend) =>
+        CreateSpeakerLabellerCore(transcriptionBackend);
+
+    private ISpeakerLabeller? CreateSpeakerLabellerCore(ComputeBackend? transcriptionBackend)
     {
-        if (DiarisationModel is not { } model || !HasBundledPython)
+        if (DiarisationModel is not { } model || PathForInstalledOrBundled(model) is not { } path)
+        {
+            return null;
+        }
+
+        if (IsNemotron(model))
+        {
+            return new NemotronSpeakerLabeller(new NemotronDiarisationOptions
+            {
+                ModelPath = path,
+                ModelId = model.Id,
+                Backend = _nemotronBackend(),
+                RegistrationBackend = transcriptionBackend,
+            });
+        }
+
+        if (!HasBundledPython)
         {
             return null;
         }
@@ -460,7 +499,7 @@ public sealed class EngineProvider : IEngineProvider
         return new SidecarSpeakerLabeller(new SidecarLabellerOptions
         {
             // The same order as everywhere else: the user's own copy, then the installer's.
-            ModelPath = PathForInstalledOrBundled(model)!,
+            ModelPath = path,
             ModelId = model.Id,
 
             // The Settings tab's own control, not the Models tab's backend list. That one is
@@ -520,10 +559,8 @@ public sealed class EngineProvider : IEngineProvider
     {
         (bool Installed, string? MissingModel) resolved = task switch
         {
-            // One entry does this job since the Sortformer entry went to attic/ on 2026-08-27, so
-            // the sentence describes it. It is only ever read when it is not installed.
             ModelTask.Diarisation => (DiarisationModel is not null,
-                "Download the speaker model in Models. A Hugging Face account is required."),
+                "Download Nemotron or pyannote in Models. Only pyannote requires a Hugging Face account."),
             // Translation is answered by DescribeUnavailableTranslation, because its answer depends
             // on which recogniser is selected and none of these do.
             ModelTask.VoiceActivity => (VoiceActivityModel is not null,
@@ -558,7 +595,7 @@ public sealed class EngineProvider : IEngineProvider
             return "The model is installed, but this build has no engine to run it.";
         }
 
-        if (task is ModelTask.Diarisation && !HasBundledPython)
+        if (task is ModelTask.Diarisation && !UsesNativeDiariser && !HasBundledPython)
         {
             return DescribeMissingPython();
         }
@@ -612,19 +649,19 @@ public sealed class EngineProvider : IEngineProvider
     /// checked against the sidecar's every time one loads. Only the name comes from here, and it
     /// comes from the catalogue, so it is not a second copy of anything.
     /// </remarks>
-    public SpeakerLabellerLimits? SpeakerLimits =>
-        SupportsSpeakerLabelling && DiarisationModel is { } model
-            ? SidecarSpeakerLabeller.DeclaredLimits with { Name = model.Id }
-            : null;
+    public SpeakerLabellerLimits? SpeakerLimits => DiarisationModel switch
+    {
+        { } model when IsNemotron(model) => NemotronSpeakerLabeller.DeclaredLimits with { Name = model.Id },
+        { } model when HasBundledPython => SidecarSpeakerLabeller.DeclaredLimits with { Name = model.Id },
+        _ => null,
+    };
 
     /// <inheritdoc />
     /// <remarks>
-    /// Deliberately not gated on <see cref="SupportsSpeakerLabelling"/>: that also asks whether the
-    /// bundled Python is present, and a machine without it still has weights on disk whose graphs a
-    /// window may want to describe. The one question here is where the model is.
+    /// The window checks for pyannote graphs even when Python is missing.
     /// </remarks>
     public string? DiarisationModelDirectory =>
-        DiarisationModel is { } model ? PathForInstalledOrBundled(model) : null;
+        DiarisationModel is { } model && !IsNemotron(model) ? PathForInstalledOrBundled(model) : null;
 
     /// <inheritdoc />
     /// <remarks>
@@ -637,24 +674,19 @@ public sealed class EngineProvider : IEngineProvider
     /// diariser path reads it, and a caller should not infer from its existence that one does.
     /// </remarks>
     public Task<IReadOnlyList<string>?> AvailableDiariserProvidersAsync(CancellationToken ct = default) =>
-        HasBundledPython
+        !UsesNativeDiariser && HasBundledPython
             ? SidecarExecutionProviders.QueryAsync(ct: ct)
             : Task.FromResult<IReadOnlyList<string>?>(null);
 
     /// <inheritdoc />
     /// <remarks>
-    /// Unconditional since 2026-08-27: the batch size applied to one of two diarisers and now
-    /// applies to the only one. Kept as a capability rather than folded away because the Settings
-    /// tab asks it, and an engine that cannot take one is what it exists to answer for.
+    /// The memory setting is passed to pyannote.
     /// </remarks>
-    public bool SupportsDiariserBatchSize => SupportsSpeakerLabelling;
+    public bool SupportsDiariserBatchSize => DiarisationModel is { } model
+        && !IsNemotron(model) && HasBundledPython;
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Unconditional for the same reason, and true rather than false: the ONNX diariser went to
-    /// <c>attic/sortformer/</c> and what remains is torch on both stages.
-    /// </remarks>
-    public bool DiariserRunsInTorch => true;
+    public bool DiariserRunsInTorch => !UsesNativeDiariser;
 
     /// <summary>
     /// True when the translation checkpoint for what <paramref name="recogniser"/> writes is

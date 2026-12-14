@@ -9,6 +9,7 @@ using Parakeet.Audio;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
+using Parakeet.Engine.Cohere;
 
 namespace Parakeet.App.Tests;
 
@@ -1519,8 +1520,9 @@ public class TranscribeViewModelTests
         var viewModel = new TranscribeViewModel(new EngineProvider(new LocalModelStore(TestTemp.NewDirectory("uindosill-vm")), () => true), () => new EngineSelection());
 
         Assert.False(viewModel.CanLabelSpeakers);
-        Assert.Contains("Download the speaker model", viewModel.SpeakerHint, StringComparison.Ordinal);
+        Assert.Contains("Download Nemotron or pyannote", viewModel.SpeakerHint, StringComparison.Ordinal);
         Assert.Contains("Models", viewModel.SpeakerHint, StringComparison.Ordinal);
+        Assert.Contains("Only pyannote requires a Hugging Face account", viewModel.SpeakerHint, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1650,7 +1652,7 @@ public class TranscribeViewModelTests
         // wiring between the model store and the window.
         var directory = TestTemp.NewDirectory("uindosill-diar");
         var store = new LocalModelStore(directory);
-        var model = Assert.Single(ModelCatalog.Default.DiarisationModels);
+        var model = ModelCatalog.Default.DiarisationModels.Single(model => model.Engine == "pyannote");
 
         var before = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
         Assert.False(before.CanLabelSpeakers);
@@ -1665,24 +1667,61 @@ public class TranscribeViewModelTests
     }
 
     [Fact]
-    public void TheReasonTheInterpreterWasNotFoundReachesTheHintRatherThanAGuessAboutReinstalling()
+    public async Task TheInterpreterHintAppliesToPyannoteAndNemotronReportsItsNativeBackendConflict()
     {
         // The resolver knows what it looked for — two bundle directories, or an override that
         // points at nothing — and until 2026-08-22 the window threw that away and said "reinstall",
         // which is the wrong advice when UINDOSILL_PYTHON names a path that does not exist.
         var directory = TestTemp.NewDirectory("uindosill-diar");
         var store = new LocalModelStore(directory);
-        var model = Assert.Single(ModelCatalog.Default.DiarisationModels);
+        var model = ModelCatalog.Default.DiarisationModels.Single(model => model.Engine == "pyannote");
         TestInstalls.FakeInstall(store, model);
 
+        string? preferred = null;
         var provider = new EngineProvider(
             store,
-            () => (false, "UINDOSILL_PYTHON points at C:\\nowhere\\python.exe, which is neither a file nor a directory holding one."));
-        var viewModel = new TranscribeViewModel(provider, () => new EngineSelection());
+            () => (false, "UINDOSILL_PYTHON points at C:\\nowhere\\python.exe, which is neither a file nor a directory holding one."),
+            () => preferred,
+            nemotronBackend: () => ComputeBackend.Vulkan);
+        var asrPath = Path.Combine(directory, "transcription.gguf");
+        File.WriteAllText(asrPath, "not a real checkpoint");
+        var viewModel = new TranscribeViewModel(provider, () => new EngineSelection
+        {
+            ModelPath = asrPath,
+            Backend = ComputeBackend.Cuda,
+        });
 
         Assert.False(viewModel.CanLabelSpeakers);
         Assert.Contains("points at", viewModel.SpeakerHint, StringComparison.Ordinal);
         Assert.DoesNotContain("reinstalling", viewModel.SpeakerHint, StringComparison.Ordinal);
+
+        var nemotron = ModelCatalog.Default.DiarisationModels.Single(
+            model => model.Engine == NemotronSpeakerLabeller.EngineId);
+        TestInstalls.FakeInstall(store, nemotron);
+        preferred = nemotron.Id;
+        viewModel.RefreshSpeakerAvailability();
+
+        Assert.True(viewModel.CanLabelSpeakers);
+        Assert.Null(viewModel.SpeakerHint);
+        Assert.Null(provider.DiarisationModelDirectory);
+        Assert.False(provider.SupportsDiariserBatchSize);
+        Assert.Equal(nemotron.Id, provider.SpeakerLimits?.Name);
+        Assert.Equal(8, provider.SpeakerLimits?.MaxSpeakers);
+        Assert.False(provider.SpeakerLimits?.SupportsFixedSpeakerCount);
+        await using var labeller = Assert.IsType<NemotronSpeakerLabeller>(provider.CreateSpeakerLabeller());
+
+        viewModel.LabelSpeakers = true;
+        viewModel.SpeakerCount = 9;
+        Assert.Contains("8", viewModel.SpeakerCountHint, StringComparison.Ordinal);
+        viewModel.SpeakerCount = 3;
+        Assert.Contains("folded down to 3", viewModel.SpeakerCountHint, StringComparison.Ordinal);
+        viewModel.AddFiles([WriteWav(directory, "speaker-conflict.wav")]);
+        await viewModel.StartCommand.ExecuteAsync(null);
+
+        Assert.Contains("Vulkan", viewModel.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CUDA", viewModel.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CPU", viewModel.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(Assert.Single(viewModel.Jobs).Document);
     }
 
     [Fact]
@@ -1694,10 +1733,7 @@ public class TranscribeViewModelTests
         // not on two instances either side of it.
         var directory = TestTemp.NewDirectory("uindosill-diar");
         var store = new LocalModelStore(directory);
-        // Taken as the only one again. It was named by id while two entries labelled speakers; the
-        // ONNX diariser went to attic/sortformer/ on 2026-08-27 and one is left. It is a five-file
-        // directory rather than a single graph, which is why faking it takes a helper.
-        var model = Assert.Single(ModelCatalog.Default.DiarisationModels);
+        var model = ModelCatalog.Default.DiarisationModels.Single(model => model.Engine == "pyannote");
         var viewModel = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
 
         var notified = new List<string?>();
@@ -1723,11 +1759,7 @@ public class TranscribeViewModelTests
         // command line refuses.
         var directory = TestTemp.NewDirectory("uindosill-diar");
         var store = new LocalModelStore(directory);
-        // Named rather than taken as the only one. Two entries label speakers since DiariZen
-        // was added, and this test is about the opt-in coming alive rather than about how many
-        // there are -- so it names the single-file entry, whose weights a test can fake with one
-        // File.WriteAllText.
-        var model = Assert.Single(ModelCatalog.Default.DiarisationModels);
+        var model = ModelCatalog.Default.DiarisationModels.Single(model => model.Engine == "pyannote");
         TestInstalls.FakeInstall(store, model);
 
         var viewModel = new TranscribeViewModel(new EngineProvider(store, () => true), () => new EngineSelection());
@@ -1746,24 +1778,159 @@ public class TranscribeViewModelTests
     [AvaloniaFact]
     public void TheModelsTabTellsTheTranscribeTabWhenTheDiariserArrives()
     {
-        // The two tabs are siblings that do not know about each other, so the wiring lives in the
-        // window's view model. Without it the checkbox never notices a download, which is what the
-        // hint tells the user to go and do.
         var directory = TestTemp.NewDirectory("uindosill-app");
         var store = new LocalModelStore(directory);
-        var main = new MainWindowViewModel(new FakeEngineProvider(), store, ModelCatalog.Default, player: new FakeMediaPlayer());
-        var diariser = main.Models.Models.Single(m => m.Descriptor.Task == ModelTask.Diarisation);
-
-        TestInstalls.FakeInstall(store, diariser.Descriptor);
+        var settings = new AppSettingsStore(Path.Combine(directory, "settings.json"));
+        Assert.True(settings.Save(new AppSettings { DiarisationProvider = "webgpu", DiarisationBatchSize = 16 }));
+        var pyannote = ModelCatalog.Default.DiarisationModels.Single(model => model.Engine == "pyannote");
+        TestInstalls.FakeInstall(store, pyannote);
+        var provider = new EngineProvider(
+            store, () => (false, "No Python in this fixture."),
+            () => settings.Load().DiarisationModelId,
+            () => (settings.Load().DiarisationProvider, settings.Load().DiarisationBatchSize),
+            () => settings.Load().NemotronBackend);
+        var graphPreparations = 0;
+        MainWindowViewModel MakeViewModel() => new(
+            provider, store, settings: settings,
+            backendsOnDisk: () => [ComputeBackend.Cpu, ComputeBackend.Vulkan],
+            player: new FakeMediaPlayer(),
+            answerEngines: new FakeAnswerEngineProvider(),
+            graphExporter: () =>
+            {
+                graphPreparations++;
+                throw new InvalidOperationException("Nemotron should never prepare speaker graphs.");
+            });
+        var main = MakeViewModel();
+        var diariser = main.Models.Models.Single(m => m.Descriptor.Engine == NemotronSpeakerLabeller.EngineId);
+        var sidecar = main.Models.Models.Single(m => m.Id == pyannote.Id);
 
         var notified = false;
         main.Transcribe.PropertyChanged += (_, e) =>
             notified |= e.PropertyName == nameof(TranscribeViewModel.CanLabelSpeakers);
 
-        // What ModelsViewModel sets when a download finishes, and what Refresh() sets on a rescan.
-        diariser.IsInstalled = true;
+        Assert.False(main.Transcribe.CanLabelSpeakers);
+        Assert.False(diariser.IsInstalled);
 
-        Assert.True(notified, "the Transcribe tab was never told the diariser arrived");
+        var window = new MainWindow { DataContext = main };
+        window.Show();
+        try
+        {
+            window.FindControl<RadioButton>("TabModels")!.IsChecked = true;
+            main.Models.Selected = diariser;
+            window.UpdateLayout();
+            var download = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                button => Equals(button.Content, "Download"));
+            Assert.True(download.IsEffectivelyEnabled);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsVisible && text.Text == diariser.Descriptor.License);
+            Assert.Equal("OpenMDW-1.1", diariser.Descriptor.License);
+
+            TestInstalls.FakeInstall(store, diariser.Descriptor);
+            main.Models.Refresh();
+            window.UpdateLayout();
+            Assert.True(notified, "the Transcribe tab was never told the diariser arrived");
+            Assert.True(diariser.IsInstalled);
+            Assert.False(diariser.IsActiveDiariser);
+            Assert.False(download.IsEffectivelyEnabled);
+            var useForSpeakers = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                button => Equals(button.Content, "Use this one for speakers"));
+            Assert.True(useForSpeakers.IsEffectivelyEnabled);
+            useForSpeakers.Command!.Execute(useForSpeakers.CommandParameter);
+            Assert.True(diariser.IsActiveDiariser);
+            Assert.Equal(diariser.Id, settings.Load().DiarisationModelId);
+            Assert.True(main.Transcribe.CanLabelSpeakers);
+            Assert.Contains(main.Transcribe.Formats, format => format.Id == "rttm");
+
+            window.FindControl<RadioButton>("TabSettings")!.IsChecked = true;
+            window.FindControl<RadioButton>("SettingsAdvanced")!.IsChecked = true;
+            window.UpdateLayout();
+            var picker = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                control => control.Name == "NemotronProviderPicker" && control.IsVisible);
+            Assert.True(picker.IsEffectivelyEnabled);
+            Assert.Equal(new[] { null, "cpu", "vulkan" },
+                picker.Items.Cast<DiarisationProviderChoice>().Select(row => row.Provider));
+            Assert.False(window.FindControl<StackPanel>("DiarisationBatchSettings")!.IsVisible);
+            picker.SelectedItem = main.NemotronProviders.Single(row => row.Provider == "vulkan");
+            Assert.Equal(ComputeBackend.Vulkan, settings.Load().NemotronBackend);
+            Assert.Equal("webgpu", settings.Load().DiarisationProvider);
+            Assert.Equal(16, settings.Load().DiarisationBatchSize);
+            Assert.Equal(0, graphPreparations);
+
+            // Blocking the atomic-write temporary path simulates a rejected save without
+            // changing ACLs or touching the user's configuration.
+            var blockedTemporaryPath = Directory.CreateDirectory(settings.Path + ".tmp");
+            var cpuChoice = main.NemotronProviders.Single(row => row.Provider == "cpu");
+            picker.SelectedItem = cpuChoice;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Equal(ComputeBackend.Vulkan, settings.Load().NemotronBackend);
+            Assert.Equal("vulkan", main.SelectedNemotronProvider.Provider);
+            Assert.Equal("vulkan", Assert.IsType<DiarisationProviderChoice>(picker.SelectedItem).Provider);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text =>
+                text.IsEffectivelyVisible && text.Text?.Contains("Could not save the Nemotron backend",
+                    StringComparison.Ordinal) == true);
+            blockedTemporaryPath.Delete();
+
+            picker.SelectedItem = cpuChoice;
+            Assert.Equal(ComputeBackend.Cpu, settings.Load().NemotronBackend);
+            Assert.Null(main.NemotronBackendMessage);
+            picker.SelectedItem = main.NemotronProviders.Single(row => row.Provider == "vulkan");
+
+            main.Models.UseForSpeakersCommand.Execute(sidecar);
+            Assert.False(picker.IsVisible);
+            Assert.Equal("webgpu", main.SelectedDiarisationProvider.Provider);
+            main.Models.UseForSpeakersCommand.Execute(diariser);
+            Assert.True(picker.IsVisible);
+            Assert.Equal("vulkan", Assert.IsType<DiarisationProviderChoice>(picker.SelectedItem).Provider);
+
+            // Removing the chosen model falls back to the installed Pyannote row. The choices
+            // for both engines survive, and the native opt-in cannot remain ticked without Python.
+            main.Transcribe.LabelSpeakers = true;
+            Assert.True(store.Remove(diariser.Descriptor));
+            main.Models.Refresh();
+            window.UpdateLayout();
+            Assert.False(diariser.IsActiveDiariser);
+            Assert.True(sidecar.IsActiveDiariser);
+            Assert.False(main.Transcribe.CanLabelSpeakers);
+            Assert.False(main.Transcribe.LabelSpeakers);
+            Assert.Contains("No Python", main.Transcribe.SpeakerHint, StringComparison.Ordinal);
+            Assert.True(window.FindControl<StackPanel>("DiarisationBatchSettings")!.IsVisible);
+            Assert.False(picker.IsVisible);
+            var pyannotePicker = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                control => control.Name == "DiarisationProviderPicker" && control.IsVisible);
+            Assert.Equal("webgpu", Assert.IsType<DiarisationProviderChoice>(pyannotePicker.SelectedItem).Provider);
+            Assert.Equal(ComputeBackend.Vulkan, settings.Load().NemotronBackend);
+
+            TestInstalls.FakeInstall(store, diariser.Descriptor);
+            main.Models.Refresh();
+            window.UpdateLayout();
+            Assert.True(diariser.IsActiveDiariser);
+            Assert.True(main.Transcribe.CanLabelSpeakers);
+            Assert.True(picker.IsVisible);
+            Assert.Equal("vulkan", Assert.IsType<DiarisationProviderChoice>(picker.SelectedItem).Provider);
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        var savedAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(settings.Path, savedAt);
+        var reopened = new MainWindow { DataContext = MakeViewModel() };
+        reopened.Show();
+        try
+        {
+            reopened.FindControl<RadioButton>("TabSettings")!.IsChecked = true;
+            reopened.FindControl<RadioButton>("SettingsAdvanced")!.IsChecked = true;
+            reopened.UpdateLayout();
+            var picker = reopened.FindControl<ComboBox>("NemotronProviderPicker")!;
+            Assert.Equal("vulkan", Assert.IsType<DiarisationProviderChoice>(picker.SelectedItem).Provider);
+            Assert.Equal(savedAt, File.GetLastWriteTimeUtc(settings.Path));
+        }
+        finally
+        {
+            reopened.Close();
+        }
     }
 
     [Fact]

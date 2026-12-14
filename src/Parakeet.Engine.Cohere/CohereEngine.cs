@@ -26,6 +26,8 @@ public sealed record CohereOptions
     public string? ModelId { get; init; }
     public string? Quantisation { get; init; }
     public ComputeBackend Backend { get; init; } = ComputeBackend.Vulkan;
+    /// <summary>Allow this CPU workload to share the GPU module needed by a native diariser.</summary>
+    public ComputeBackend? RegistrationBackend { get; init; }
     public bool AllowBackendFallback { get; init; } = true;
     public string? NativeDirectory { get; init; }
     public bool DisableVulkanBFloat16 { get; init; } = true;
@@ -98,7 +100,8 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
     private ModelHandle Load(CancellationToken ct)
     {
         var backend = TranscribeNativeLibrary.EnsureLoaded(
-            _options.Backend, _options.NativeDirectory, _options.AllowBackendFallback, ConfigureVulkan);
+            _options.Backend, _options.NativeDirectory, _options.AllowBackendFallback, ConfigureVulkan,
+            _options.RegistrationBackend);
         return LoadWithCpuFallback(backend, _options.AllowBackendFallback, LoadModelFile, model => FinishLoad(model, ct), ct);
     }
 
@@ -150,13 +153,8 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
         _capabilities = _capabilities with { Backend = actual };
     }
 
-    private void ConfigureVulkan()
-    {
-        if (_options.DisableVulkanBFloat16 && !NativeEnvironment.IsSet(VulkanDisableBFloat16Variable))
-        {
-            VulkanBFloat16WorkaroundApplied = NativeEnvironment.Set(VulkanDisableBFloat16Variable, "1");
-        }
-    }
+    private void ConfigureVulkan() =>
+        VulkanBFloat16WorkaroundApplied = NativeEnvironment.ConfigureVulkanBFloat16(_options.DisableVulkanBFloat16);
 
     internal static ModelHandle LoadWithCpuFallback(
         Backend backend, bool allowFallback, Func<Backend, ModelHandle> loadFile, Action<ModelHandle> finishLoad,

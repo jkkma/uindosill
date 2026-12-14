@@ -836,13 +836,7 @@
               </StackPanel>
 
               <!-- ── Which model labels speakers ────────────────────────────────────────
-                   Speaker labelling was the one job with two models to choose between, and neither
-                   was simply better: one was included, quick and told apart at most four voices,
-                   the other had no such limit but was a download. The four-voice one was retired to
-                   attic/sortformer/ on 2026-08-27, so the choice has one option and this control is
-                   effectively never enabled — kept because a second entry is the obvious next thing
-                   to want and would need it back. Only shown on a speaker model, and only when
-                   there is something to say. -->
+                   Chooses the installed model the speaker labelling opt-in uses. -->
               <StackPanel Spacing="6" IsVisible="{Binding Selected.IsDiarisationModel}">
                 <Button Classes="onPage" Content="Use this one for speakers"
                         Command="{Binding UseForSpeakersCommand}"
@@ -2252,11 +2246,19 @@
 
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Text="Run labelling on" Classes="secondary" VerticalAlignment="Center" />
-                <ComboBox ItemsSource="{Binding DiarisationProviders}"
+                <ComboBox Name="DiarisationProviderPicker" ItemsSource="{Binding DiarisationProviders}"
+                          IsVisible="{Binding !ShowNativeDiarisationSettings}"
                           SelectedItem="{Binding SelectedDiarisationProvider}" MinWidth="200" />
+                <ComboBox Name="NemotronProviderPicker" ItemsSource="{Binding NemotronProviders}"
+                          IsVisible="{Binding ShowNativeDiarisationSettings}"
+                          SelectedItem="{Binding SelectedNemotronProvider, Mode=OneWay}"
+                          SelectionChanged="OnNemotronProviderSelectionChanged" MinWidth="200" />
               </StackPanel>
               <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
                          Text="{Binding DiarisationProviderExplanation}" />
+              <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
+                         IsVisible="{Binding HasNemotronBackendMessage}"
+                         Text="{Binding NemotronBackendMessage}" />
               <!-- **The reference lines went on 2026-09-07**, at the maintainer's request. Advanced
                    had named every control twice — once in English above it, once as the
                    settings-file key, the CLI flag and the library name on a grey line beneath —
@@ -2270,20 +2272,19 @@
               <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
                          IsVisible="{Binding HasSpeakerGraphsMessage}"
                          Text="{Binding SpeakerGraphsMessage}" />
-              <!-- Disabled with the reason beside it rather than hidden, on the speech-detection
-                   row's terms: a control that vanishes when a different model is picked reads as a
-                   bug, and the reason is one a person can act on from the Models tab. -->
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <TextBlock Text="Memory use" Classes="secondary" VerticalAlignment="Center" />
-                <ComboBox ItemsSource="{Binding DiarisationBatchSizes}"
-                          SelectedItem="{Binding SelectedDiarisationBatchSize}" MinWidth="220"
-                          IsEnabled="{Binding CanSetDiarisationBatchSize}" />
-                <TextBlock Text="{Binding DiarisationBatchSizeHint}" Classes="meta" TextWrapping="Wrap"
-                           VerticalAlignment="Center" MaxWidth="300"
-                           IsVisible="{Binding DiarisationBatchSizeHint, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              <StackPanel Name="DiarisationBatchSettings" IsVisible="{Binding !ShowNativeDiarisationSettings}" Spacing="9">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock Text="Memory use" Classes="secondary" VerticalAlignment="Center" />
+                  <ComboBox ItemsSource="{Binding DiarisationBatchSizes}"
+                            SelectedItem="{Binding SelectedDiarisationBatchSize}" MinWidth="220"
+                            IsEnabled="{Binding CanSetDiarisationBatchSize}" />
+                  <TextBlock Text="{Binding DiarisationBatchSizeHint}" Classes="meta" TextWrapping="Wrap"
+                             VerticalAlignment="Center" MaxWidth="300"
+                             IsVisible="{Binding DiarisationBatchSizeHint, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                </StackPanel>
+                <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
+                           Text="{Binding DiarisationBatchSizeExplanation}" />
               </StackPanel>
-              <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
-                         Text="{Binding DiarisationBatchSizeExplanation}" />
             </StackPanel>
 
             <Separator />

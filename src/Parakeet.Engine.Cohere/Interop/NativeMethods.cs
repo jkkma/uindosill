@@ -92,12 +92,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library)] internal static partial void transcribe_word_init(out Word word);
     [LibraryImport(Library)] internal static partial int transcribe_batch_get_word(nint session, int index, int wordIndex, ref Word word);
 
-    internal static void Check(int status, string operation)
+    internal static void Check(int status, string operation, string engine = "Cohere Transcribe 2")
     {
         if (status != 0)
         {
             var detail = Marshal.PtrToStringUTF8(transcribe_status_string(status));
-            throw new CohereException($"Cohere Transcribe 2 could not {operation}: {detail} ({status}).", status);
+            throw new CohereException($"{engine} could not {operation}: {detail} ({status}).", status);
         }
     }
 }

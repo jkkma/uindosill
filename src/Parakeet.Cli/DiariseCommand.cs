@@ -72,6 +72,7 @@ internal static class DiariseCommand
                 Threads = TranscribeCommand.ParseThreads(parsed.Value("threads"), "--threads"),
                 Backend = parsed.Value("backend"),
                 BackendOption = "--backend",
+                ModelOption = "--model",
             },
             options,
             ct).ConfigureAwait(false);

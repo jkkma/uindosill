@@ -401,6 +401,7 @@ public sealed record ComponentLicence
 public static class Attributions
 {
     public const string CohereTranscribe2 = "cohere-transcribe-2.0";
+    public const string Nemotron3Diarization = "nemotron-3-diarization";
 
     public const string OpusMtBibleBigMulEn = "helsinki-opus-mt-tc-bible-big-mul-deu-eng-nld-onnx";
 
@@ -709,6 +710,14 @@ public static class Attributions
                 + "hosts no copy of it.",
         },
 
+        [Nemotron3Diarization] = new OpenMdwAttribution
+        {
+            Title = "Nemotron 3 Diarization",
+            Source = new Uri("https://huggingface.co/nvidia/Nemotron-3-Diarization"),
+            Conversion = new Uri("https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/tree/dfb4385f5adcd8a108821404b787dbf3835b4590"),
+            LicencePath = "licences/OpenMDW-1.1.txt",
+            NoticePath = "licences/Nemotron-3-Diarization-NOTICE.txt",
+        },
         [PyannoteSpeakerDiarizationCommunity1] = new CcByAttribution
         {
             Title = "pyannote speaker-diarization-community-1 (speaker diarisation pipeline: segmentation "

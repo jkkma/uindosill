@@ -1,9 +1,13 @@
 # Native binaries
 
-## Cohere Transcribe 2
+## Cohere Transcribe 2 and Nemotron 3 Diarization
 
 The app and CLI load [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0)
-through its C interface. The ASR model is a separate [download](MODELS.md).
+through its C interface. The ASR and diarisation models are separate [downloads](MODELS.md).
+Nemotron uses the release's standalone DIARIZE interface on CPU or Vulkan, with the same
+runtime and modules as Cohere. The process registers CPU and at most one of the packaged GPU
+backends. CPU for one stage can share a process with Vulkan for the other. To combine CUDA ASR
+with Nemotron, use CPU for speaker labelling.
 The Windows binaries import the x64 Microsoft Visual C++ runtime (including `MSVCP140.dll`
 and `VCRUNTIME140_1.dll`). Install the [x64 redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)
 if it is missing. Run these commands in PowerShell 7.4 or later from the repository root.

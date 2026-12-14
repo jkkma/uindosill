@@ -5,6 +5,11 @@ namespace Parakeet.Cli;
 /// <summary>The command surface, declared as data so help and parsing cannot drift apart.</summary>
 internal static class Commands
 {
+    private const string DiariserBackendHelp =
+        "Nemotron: auto, cpu or vulkan. An explicit backend must load successfully. " +
+        "pyannote: auto, cpu or cuda via torch. WebGPU and DirectML (webgpu or dml) use ONNX for " +
+        "the speaker embedder and require exported graphs. Auto selects a backend for the chosen model.";
+
     private static readonly OptionSpec Help = new()
     {
         Name = "help",
@@ -172,40 +177,28 @@ internal static class Commands
                 Name = "speaker-model",
                 TakesValue = true,
                 ValueName = "id",
-                Help = "Catalogue id of the diarisation model. Default: the installed one. One entry labels " +
-                       "speakers; the resolution is over what is installed rather than over the catalogue, so a " +
-                       "machine with a second one is asked rather than chosen for.",
+                Help = "Catalogue id of the diarisation model. Defaults to the only installed diarisation model.",
             },
             new OptionSpec
             {
                 Name = "speaker-model-path",
                 TakesValue = true,
-                ValueName = "dir",
-                Help = "Use a diarisation model directory directly instead of a catalogue entry. It is the pyannote " +
-                       "pipeline's own layout, config.yaml included, because the pipeline resolves its parts " +
-                       "through that file.",
+                ValueName = "path",
+                Help = "Use a Nemotron 3 Diarization GGUF or a pyannote model directory containing config.yaml.",
             },
             new OptionSpec
             {
                 Name = "speaker-threads",
                 TakesValue = true,
                 ValueName = "n",
-                Help = "Intra-op threads for the diariser. Default: 12, the diariser's own, and the number every CPU " +
-                       "figure in this project was measured with; not ONNX Runtime's choice, which is what the " +
-                       "translator defaults to.",
+                Help = "Inference threads. Defaults to the diariser's own setting.",
             },
             new OptionSpec
             {
                 Name = "speaker-backend",
                 TakesValue = true,
                 ValueName = "name",
-                Help = "Where the diariser runs: cpu, or cuda on a machine whose torch build has it, the bundle " +
-                       "installs the CPU one. Unset means auto, which elects cuda where torch can reach it and " +
-                       "the cpu otherwise. webgpu and dml name ONNX Runtime execution providers and move the " +
-                       "speaker embedder alone, leaving segmentation in torch; they need graphs the app derives " +
-                       "from Settings and are refused rather than quietly given the cpu when those are absent. " +
-                       "cuda needs no graphs and moves both stages: measured 13x the cpu on one ten-minute " +
-                       "recording, byte-identical turns. No DER has been scored on any route.",
+                Help = DiariserBackendHelp,
             },
             new OptionSpec
             {
@@ -386,18 +379,14 @@ internal static class Commands
                 Short = 'm',
                 TakesValue = true,
                 ValueName = "id",
-                Help = "Catalogue id of the diarisation model. Default: the installed one. One entry labels " +
-                       "speakers; the resolution is over what is installed rather than over the catalogue, so a " +
-                       "machine with a second one is asked rather than chosen for.",
+                Help = "Catalogue id of the diarisation model. Defaults to the only installed diarisation model.",
             },
             new OptionSpec
             {
                 Name = "model-path",
                 TakesValue = true,
-                ValueName = "dir",
-                Help = "Use a model directory directly instead of a catalogue entry. It is the pyannote pipeline's " +
-                       "own layout, config.yaml included, because the pipeline resolves its parts through that " +
-                       "file.",
+                ValueName = "path",
+                Help = "Use a Nemotron 3 Diarization GGUF or a pyannote model directory containing config.yaml.",
             },
             new OptionSpec
             {
@@ -405,22 +394,14 @@ internal static class Commands
                 Short = 't',
                 TakesValue = true,
                 ValueName = "n",
-                Help = "Threads for the diariser: torch's intra-op count. Default: 12, the diariser's own. That " +
-                       "number was inherited from the engine every CPU figure in this project was measured on, " +
-                       "and nothing about its effect on this one has been measured.",
+                Help = "Inference threads. Defaults to the diariser's own setting.",
             },
             new OptionSpec
             {
                 Name = "backend",
                 TakesValue = true,
                 ValueName = "name",
-                Help = "Where the diariser runs: cpu, or cuda on a machine whose torch build has it, the bundle " +
-                       "installs the CPU one. Unset means auto, which elects cuda where torch can reach it and " +
-                       "the cpu otherwise. webgpu and dml name ONNX Runtime execution providers and move the " +
-                       "speaker embedder alone, leaving segmentation in torch; they need graphs the app derives " +
-                       "from Settings and are refused rather than quietly given the cpu when those are absent. " +
-                       "cuda needs no graphs and moves both stages: measured 13x the cpu on one ten-minute " +
-                       "recording, byte-identical turns. No DER has been scored on any route.",
+                Help = DiariserBackendHelp,
             },
             new OptionSpec
             {
@@ -438,16 +419,11 @@ internal static class Commands
             "Audio in, RTTM out, no transcription: the same labeller behind the same seam as 'transcribe --speakers',\n" +
             "without the ASR pass, which costs orders of magnitude more and contributes nothing to a speaker turn.\n" +
             "This is what the diarisation measurements are run through, and what 'uindosill der' scores.\n\n" +
-            "Speakers are labelled spk0, spk1 and upwards by the model's own column rather than renamed in order\n" +
-            "of appearance: it is the label the model itself assigned, and a scorer wants to see what the\n" +
-            "model produced rather than a renaming of it.\n\n" +
+            "RTTM uses the speaker labels assigned by the model.\n\n" +
             "'der' pairs hypotheses to references by file stem, which is what --id is for: AMI's audio is\n" +
             "ES2004a.Mix-Headset.wav and its reference is ES2004a.rttm.\n\n" +
-            "How many speakers can be told apart is the loaded model's property rather than this command's. The\n" +
-            "pyannote pipeline has no ceiling; it clusters rather than tracks, so the count is something it\n" +
-            "returns rather than something it is bounded by, and it can return more speakers than were present as\n" +
-            "readily as fewer. The four-slot graph this project measured until 2026-08-27 is retired. See\n" +
-            "docs/UNPROVEN.md for what is and is not measured about what remains.",
+            "The pyannote pipeline has no ceiling and estimates the count by clustering.\n" +
+            "Nemotron 3 Diarization can label up to eight speakers.",
     };
 
     public static readonly CommandSpec Translate = new()

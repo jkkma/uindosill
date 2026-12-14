@@ -3,8 +3,20 @@
 The code is MIT — **except that a build carrying the video player is distributed under the GPL**, which is the first section below. The weights are neither, and their obligations are the ones worth reading twice.
 
 The speech recogniser and the Helsinki-NLP translation weights use Apache-2.0.
-The pyannote diariser uses CC BY 4.0, the FuguMT Japanese translator uses CC BY-SA 4.0,
-and Silero VAD uses MIT. The catalogue links each download to its own attribution.
+The pyannote diariser uses CC BY 4.0, the Nemotron 3 diariser uses OpenMDW 1.1, the FuguMT
+Japanese translator uses CC BY-SA 4.0, and Silero VAD uses MIT. The catalogue links each download
+to its own attribution.
+
+## Nemotron 3 Diarization
+
+The [OpenMDW 1.1 agreement](https://openmdw.ai/license/1-1/) requires a copy of the agreement and
+applicable source notices when distributing the model materials. Nemotron Q8_0 is a separate
+download. Its [pinned GGUF repository](https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/tree/dfb4385f5adcd8a108821404b787dbf3835b4590)
+identifies the NVIDIA checkpoint and the handy-computer conversion. The CLI and app model notice
+point to the upstream texts carried in [OpenMDW-1.1.txt](../licences/OpenMDW-1.1.txt) and
+[Nemotron-3-Diarization-NOTICE.txt](../licences/Nemotron-3-Diarization-NOTICE.txt).
+
+## Bundled models
 
 Since the installer began carrying weights on 2026-08-23 every channel ships the speech-detection
 graph, which is 2.2 MiB and would otherwise be a dead checkbox on a fresh install. Everything else
@@ -410,7 +422,7 @@ the open item it was.
 pinned commit for a NOTICE file and carries none, so there is nothing under that heading to
 reproduce; the MIT text is the whole of the obligation as far as it was read.
 
-## The diariser is CC BY 4.0 (pyannote), and it is now the only one — 2026-08-27
+## The pyannote diariser is CC BY 4.0
 
 `pyannote-speaker-diarization-community-1` replaced `diarizen-wavlm-large-s80-md-v2` as the
 speaker-labelling alternative beside Sortformer in the morning, and became the whole of speaker

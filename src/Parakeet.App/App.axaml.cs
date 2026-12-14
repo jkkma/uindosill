@@ -14,11 +14,7 @@ public partial class App : Application
     /// </summary>
     /// <remarks>
     /// <b>The third argument is what makes the Models tab's diariser choice reach a run.</b>
-    /// Without it the provider takes its no-argument default of "nobody has chosen" and resolves
-    /// the first installed diariser instead -- one entry since 2026-08-27, so "first" and "only" --
-    /// so the tab would write the setting, tick the row, and change nothing. It is a delegate
-    /// rather than a value because the choice can change while the window is open, and it reads
-    /// the store each time for the same reason.
+    /// The provider reads each preference when used because it can change while the window is open.
     /// </remarks>
     public static IEngineProvider EngineProvider { get; set; } =
         new EngineProvider(
@@ -29,7 +25,8 @@ public partial class App : Application
             {
                 var settings = new AppSettingsStore().Load();
                 return (settings.DiarisationProvider, settings.DiarisationBatchSize);
-            });
+            },
+            () => new AppSettingsStore().Load().NemotronBackend);
 
     /// <summary>
     /// Update source, replaceable for the same reason. The default reaches no network at all, so a

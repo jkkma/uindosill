@@ -31,18 +31,25 @@ public class ModelCatalogTests
             },
             catalog.TranslationModels.ToDictionary(m => m.Id, m => m.License));
 
-        // **The diarisers are asserted by id, because the two are under different licences and the
-        // difference is the point.** Sortformer is the NVIDIA Open Model License — a notice of a
-        // different shape, and a grant that is revocable where CC BY's is not. The pyannote
-        // pipeline is CC BY 4.0, and since 2026-08-27 it is why this product has no non-commercial
-        // component at all: the DiariZen checkpoint it replaced was CC BY-NC 4.0. An `Assert.All`
-        // over the task would have to name one of them and would pass while the other drifted.
+        // Each diariser keeps its own licence and attribution.
         Assert.Equal(
             new Dictionary<string, string>
             {
                 ["pyannote-speaker-diarization-community-1"] = "CC-BY-4.0",
+                ["nemotron-3-diarization-q8_0"] = "OpenMDW-1.1",
             },
             catalog.DiarisationModels.ToDictionary(m => m.Id, m => m.License));
+
+        var nemotron = Assert.Single(catalog.DiarisationModels, m => m.Engine == "nemotron3_diar");
+        Assert.False(nemotron.Recommended);
+        var weights = Assert.Single(nemotron.Files);
+        Assert.Equal("Nemotron-3-Diarization-Q8_0.gguf", weights.FileName);
+        Assert.Equal(108664384, weights.SizeBytes);
+        Assert.Equal("8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028", weights.Sha256);
+        Assert.Contains("/resolve/dfb4385f5adcd8a108821404b787dbf3835b4590/", weights.Url.AbsoluteUri, StringComparison.Ordinal);
+        var notice = Attributions.Get(Assert.Single(nemotron.AttributionIds)).ToPlainText();
+        Assert.Contains("licences/OpenMDW-1.1.txt", notice, StringComparison.Ordinal);
+        Assert.Contains("licences/Nemotron-3-Diarization-NOTICE.txt", notice, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -275,20 +282,11 @@ public class ModelCatalogTests
     [Fact]
     public void TheDiariserTheTranslatorTheSpeechDetectorAndTheAnswerersAreTheEntriesThatDoNotTranscribe()
     {
-        // The manifest carries two diarisation entries, one translation entry and one
-        // speech-detection entry, and every other entry is an ASR model. Both halves are asserted:
-        // an entry that lost its `task` field would surface as a transcription model and be offered
-        // to `transcribe`, which is the failure the discriminator exists to prevent.
+        // An entry that loses its task would surface as a transcription model.
         var catalog = ModelCatalog.Default;
 
-        // **One diariser since 2026-08-27, and it is not Recommended.** There were two from
-        // 2026-08-26: Sortformer, bundled, fast and capped at four voices, and the pyannote
-        // pipeline, a download with no cap needing a Hugging Face token because its repository is
-        // gated. The first was retired and the assertion below is now a single-element list, which
-        // is why it is written as one rather than as a count. Recommended picks the default *ASR*
-        // model, so a diariser carrying it would be the failure the discriminator exists to stop.
         Assert.Equal(
-            new[] { "pyannote-speaker-diarization-community-1" },
+            new[] { "pyannote-speaker-diarization-community-1", "nemotron-3-diarization-q8_0" },
             catalog.DiarisationModels.Select(m => m.Id));
         Assert.All(catalog.DiarisationModels, m => Assert.False(m.Recommended));
 

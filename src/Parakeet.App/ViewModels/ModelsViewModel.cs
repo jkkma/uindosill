@@ -446,8 +446,6 @@ public sealed partial class ModelsViewModel : ObservableObject
             ?? Models.FirstOrDefault(m => m.IsTranscriptionModel)
             ?? Models.FirstOrDefault();
 
-        SyncActiveDiariser();
-
         Refresh();
 
         if (_session is not null)
@@ -461,19 +459,9 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// Makes one installed diariser the one speaker labelling uses, and remembers it.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>One entry does this job since 2026-08-27</b>, so this command is effectively never
-    /// enabled: it needs an installed diarisation entry that is not already the active one. It is
-    /// kept rather than removed because the reasoning that made it a choice is intact — two entries
-    /// did the job that morning and neither was simply better, so the tab asked rather than deciding
-    /// — and a second entry would want it back. A permanently disabled control is the cost, and it
-    /// is noted here so the next reader knows it is deliberate.
-    /// </para>
-    /// <para>
     /// <b>The choice is written before the list is updated</b>, and the list is only updated when
     /// the write succeeded. A tab showing a tick against a model that a read-only settings file
     /// rejected would be telling the user their next run will use something it will not.
-    /// </para>
     /// </remarks>
     [RelayCommand]
     private void UseForSpeakers(ModelViewModel? model)
@@ -904,7 +892,6 @@ public sealed partial class ModelsViewModel : ObservableObject
             // Re-read the store on every outcome rather than claiming either the old or the intended
             // state, and resolve the active diariser from what actually remains.
             Refresh();
-            SyncActiveDiariser();
 
             if (!model.IsInstalled)
             {
@@ -999,7 +986,6 @@ public sealed partial class ModelsViewModel : ObservableObject
         // restores a failed entry to Installed instead of leaving the optimistic state the button
         // used to publish.
         Refresh();
-        SyncActiveDiariser();
 
         foreach (var model in attempted.Where(model => !model.IsInstalled))
         {
@@ -1054,6 +1040,8 @@ public sealed partial class ModelsViewModel : ObservableObject
             model.IsInstalled = _store.IsInstalled(model.Descriptor);
             model.HasStoredFiles = HasStoredFiles(_store, model.Descriptor);
         }
+
+        SyncActiveDiariser();
 
         var onDisk = _store.ListInstalled(_catalog);
 

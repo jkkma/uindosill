@@ -136,13 +136,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _huggingFaceToken = loaded.HuggingFaceToken;
         _askExpertPlacement = loaded.AskExpertPlacement;
         _diarisationProvider = loaded.DiarisationProvider;
+        _nemotronBackend = loaded.NemotronBackend;
         _diarisationBatchSize = loaded.DiarisationBatchSize;
 
         _engines = engines;
 
         Session = new ModelSession(engines);
 
-        Models = new ModelsViewModel(modelStore, modelCatalog, session: Session, backend: () => Backend);
+        Models = new ModelsViewModel(modelStore, modelCatalog, session: Session, backend: () => Backend,
+            settings: _settings);
         Transcribe = new TranscribeViewModel(
             engines,
             () => new EngineSelection
@@ -262,6 +264,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             model.PropertyChanged += (_, e) =>
             {
+                if (task == ModelTask.Diarisation && e.PropertyName == nameof(ModelViewModel.IsActiveDiariser))
+                {
+                    Transcribe.RefreshSpeakerAvailability();
+                    RefreshDiariserSettings();
+                    return;
+                }
+
                 if (e.PropertyName != nameof(ModelViewModel.IsInstalled))
                 {
                     return;
@@ -271,6 +280,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 {
                     case ModelTask.Diarisation:
                         Transcribe.RefreshSpeakerAvailability();
+                        RefreshDiariserSettings();
                         break;
                     case ModelTask.Translation:
                         Transcribe.RefreshTranslationAvailability();
@@ -461,6 +471,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
     }
 
+    private ComputeBackend? _nemotronBackend;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasNemotronBackendMessage))]
+    private string? _nemotronBackendMessage;
+
+    public bool HasNemotronBackendMessage => ShowNativeDiarisationSettings
+        && NemotronBackendMessage is { Length: > 0 };
+
     /// <summary>Whether the graphics option's one-time preparation has already been done.</summary>
     /// <remarks>
     /// A file check, read fresh every time rather than cached: the models folder is not this
@@ -486,7 +505,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSpeakerGraphsMessage));
 
     /// <summary>Whether there is a preparation message to draw. Bound to the line's visibility.</summary>
-    public bool HasSpeakerGraphsMessage => SpeakerGraphsMessage is { Length: > 0 };
+    public bool HasSpeakerGraphsMessage => !_engines.UsesNativeDiariser
+        && SpeakerGraphsMessage is { Length: > 0 };
 
     /// <summary>
     /// Prepares the graphics option, once, and puts the choice back if it cannot be prepared.
@@ -499,6 +519,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// </remarks>
     private async Task PrepareSpeakerGraphsAsync()
     {
+        if (_engines.UsesNativeDiariser)
+        {
+            return;
+        }
+
         if (_engines.DiarisationModelDirectory is not { Length: > 0 } directory)
         {
             SpeakerGraphsMessage = "Speaker labelling needs its model installed first.";
@@ -566,7 +591,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// </remarks>
     private async Task ProbeDiariserProvidersAsync()
     {
-        if (_diariserProviderProbeStarted)
+        if (_engines.UsesNativeDiariser || _diariserProviderProbeStarted)
         {
             return;
         }
@@ -590,6 +615,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(SelectedDiarisationBatchSize));
         _settings.Update(current => current with { DiarisationBatchSize = value });
+    }
+
+    private void RefreshDiariserSettings()
+    {
+        OnPropertyChanged(nameof(DiarisationProviderExplanation));
+        OnPropertyChanged(nameof(ShowNativeDiarisationSettings));
+        OnPropertyChanged(nameof(HasNemotronBackendMessage));
+        OnPropertyChanged(nameof(CanSetDiarisationBatchSize));
+        OnPropertyChanged(nameof(DiarisationBatchSizeHint));
+        OnPropertyChanged(nameof(SpeakerGraphsInstalled));
+        OnPropertyChanged(nameof(HasSpeakerGraphsMessage));
     }
 
     /// <summary>Remembers the choice; the panel reads it at the next question.</summary>
@@ -627,8 +663,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             // The batch setting belongs to one of the two diarisers, and which one is chosen is
             // changed on the Models tab — so the control's enabled state is stale exactly when
             // somebody has just been there. Opening this page is when they are about to read it.
-            OnPropertyChanged(nameof(CanSetDiarisationBatchSize));
-            OnPropertyChanged(nameof(DiarisationBatchSizeHint));
+            RefreshDiariserSettings();
 
             // And the provider rows, which cannot be known without asking the runtime. Deliberately
             // not awaited: the page draws now with every row on offer and narrows when the answer
@@ -784,6 +819,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         new("webgpu", "Graphics (WebGPU)"),
     ];
 
+    public IReadOnlyList<DiarisationProviderChoice> NemotronProviders { get; } =
+    [
+        new(null, "Automatic"),
+        new("cpu", "CPU"),
+        new("vulkan", "Graphics (Vulkan)"),
+    ];
+
     /// <summary>
     /// What ONNX Runtime registered here, or null until the probe has answered. Null keeps every
     /// row on offer — see <see cref="IEngineProvider.AvailableDiariserProvidersAsync"/> for why a
@@ -817,7 +859,51 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         get => DiarisationProviders.FirstOrDefault(choice => choice.Provider == DiarisationProvider)
                ?? DiarisationProviders[0];
-        set => DiarisationProvider = value.Provider;
+        set
+        {
+            if (value is not null)
+            {
+                DiarisationProvider = value.Provider;
+            }
+        }
+    }
+
+    public DiarisationProviderChoice SelectedNemotronProvider
+    {
+        get => NemotronProviders.FirstOrDefault(choice =>
+                   choice.Provider == _nemotronBackend?.ToString().ToLowerInvariant())
+               ?? NemotronProviders[0];
+        set
+        {
+            if (value is null)
+            {
+                return;
+            }
+
+            var backend = value.Provider switch
+            {
+                "cpu" => ComputeBackend.Cpu,
+                "vulkan" => ComputeBackend.Vulkan,
+                _ => (ComputeBackend?)null,
+            };
+            if (backend == _nemotronBackend)
+            {
+                return;
+            }
+
+            if (_settings.Update(current => current with { NemotronBackend = backend }))
+            {
+                _nemotronBackend = backend;
+                NemotronBackendMessage = null;
+                OnPropertyChanged(nameof(SelectedNemotronProvider));
+            }
+            else
+            {
+                _nemotronBackend = _settings.Load().NemotronBackend;
+                NemotronBackendMessage = "Could not save the Nemotron backend. Check write access to settings.json.";
+                OnPropertyChanged(nameof(SelectedNemotronProvider));
+            }
+        }
     }
 
     /// <summary>
@@ -856,6 +942,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// </summary>
     public bool CanSetDiarisationBatchSize => _engines.SupportsDiariserBatchSize;
 
+    public bool ShowNativeDiarisationSettings => _engines.UsesNativeDiariser;
+
     /// <summary>Why the batch picker is disabled, or null when it is not.</summary>
     public string? DiarisationBatchSizeHint =>
         CanSetDiarisationBatchSize
@@ -878,6 +966,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         get
         {
+            if (_engines.UsesNativeDiariser)
+            {
+                return "Automatic shares Vulkan with transcription when available and otherwise uses CPU.";
+            }
+
             var offered = DiarisationProviders.Select(row => row.Provider).ToArray();
 
             // **What automatic means gained a second state on 2026-08-28, and the CUDA pack makes

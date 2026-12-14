@@ -19,7 +19,15 @@ converted the checkpoint to GGUF and quantised it to Q8_0 for transcribe.cpp. Th
 downloads this conversion on request. The Apache License, Version 2.0 is included
 at `licences/Apache-License-2.0.txt`.
 
-## Speaker diarisation weights — CC BY 4.0
+## Nemotron 3 Diarization weights — OpenMDW 1.1
+
+[Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) is by NVIDIA Corporation.
+[handy-computer](https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf) converted the checkpoint
+to GGUF and quantised it to Q8_0 for transcribe.cpp. The app downloads these weights on request.
+The [agreement](licences/OpenMDW-1.1.txt) and [upstream notice](licences/Nemotron-3-Diarization-NOTICE.txt)
+are included in the distribution.
+
+## pyannote speaker diarisation weights — CC BY 4.0
 
 **pyannote speaker-diarization-community-1 (speaker diarisation pipeline: segmentation and embedding
 model weights, PLDA matrices and pipeline configuration)**
@@ -164,7 +172,7 @@ notice and `ThirdPartyNotices.txt` in `licences/` cover that copy directly — s
 
 | Component | Licence | Source |
 |---|---|---|
-| transcribe.cpp (Cohere Transcribe 2 inference) | MIT, Copyright (c) 2026 The transcribe.cpp authors | https://github.com/handy-computer/transcribe.cpp |
+| transcribe.cpp (Cohere Transcribe 2 and Nemotron 3 Diarization inference) | MIT, Copyright (c) 2026 The transcribe.cpp authors | https://github.com/handy-computer/transcribe.cpp |
 | ggml | MIT | https://github.com/ggml-org/ggml |
 | llama.cpp (the `llama-server` child process behind the Ask panel; the default channel ships the vulkan drop, win-cuda the CUDA drop) | MIT — Copyright (c) 2023-2026 The ggml authors. The release archives ship no licence file, so the MIT text is fetched from the source tree at the pinned tag and travels at `native/win-x64/llm/<backend>/LICENSE`; `docs/NATIVE-BINARIES.md` holds the pin and the digests | https://github.com/ggml-org/llama.cpp |
 | Avalonia | MIT | https://github.com/AvaloniaUI/Avalonia |

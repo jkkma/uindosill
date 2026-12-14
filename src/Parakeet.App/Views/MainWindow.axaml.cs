@@ -94,6 +94,25 @@ public partial class MainWindow : Window
     {
     }
 
+    private void OnNemotronProviderSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not ComboBox { IsEffectivelyVisible: true, SelectedItem: DiarisationProviderChoice choice } picker
+            || picker.DataContext is not MainWindowViewModel viewModel
+            || choice == viewModel.SelectedNemotronProvider)
+        {
+            return;
+        }
+
+        viewModel.SelectedNemotronProvider = choice;
+        if (choice != viewModel.SelectedNemotronProvider)
+        {
+            // The binding already holds the saved item. Restore the control once its selection
+            // event has finished, since the source value did not change on the failed save.
+            Dispatcher.UIThread.Post(() => picker.SetCurrentValue(ComboBox.SelectedItemProperty,
+                viewModel.SelectedNemotronProvider));
+        }
+    }
+
     internal MainWindow(Func<FilePickerOpenOptions, Task<IReadOnlyList<IStorageFile>>>? openRecordingFiles)
     {
         _openRecordingFiles = openRecordingFiles;

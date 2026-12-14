@@ -174,16 +174,40 @@ internal static class TranscribeCommand
         // is the message a user gets when the diariser is missing: "download the ASR model you have
         // not got" is the wrong answer to --speakers, and it is the answer they would get if the
         // engine were the first thing to fail.
-        if (speakerOptions is not null && !parsed.HasFlag("fake"))
+        var labellerRequest = speakerOptions is null ? null : new LabellerRequest
         {
-            LabellerFactory.ResolveModel(context, new LabellerRequest
-            {
-                ModelId = parsed.Value("speaker-model"),
-                ModelPath = parsed.Value("speaker-model-path"),
-            });
-        }
+            Fake = parsed.HasFlag("fake"),
+            ModelId = parsed.Value("speaker-model"),
+            ModelPath = parsed.Value("speaker-model-path"),
+            Threads = ParseThreads(parsed.Value("speaker-threads"), "--speaker-threads"),
+            Backend = parsed.Value("speaker-backend"),
+            NativeDirectory = parsed.Value("native-dir"),
+        };
 
+        var nativeSpeakers = false;
+        if (labellerRequest is { Fake: false })
+        {
+            var (speakerPath, descriptor) = LabellerFactory.ResolveModel(context, labellerRequest);
+            nativeSpeakers = LabellerFactory.UsesNemotron(speakerPath, descriptor);
+        }
         var requestedBackend = EngineFactory.ParseBackend(parsed.Value("backend"), parsed.Value("native-dir"));
+        var disableVulkanBFloat16 = EngineFactory.ParseVulkanBFloat16(
+            parsed.HasFlag("vk-disable-bf16"), parsed.HasFlag("vk-bf16"));
+        if (nativeSpeakers)
+        {
+            // The labeller loads first. An explicitly chosen GPU can also serve automatic ASR;
+            // when diarisation runs on CPU, let it register the companion ASR GPU without using it.
+            if (LabellerFactory.ResolveNemotronBackend(labellerRequest!) == ComputeBackend.Vulkan &&
+                parsed.Value("backend") is null)
+            {
+                requestedBackend = ComputeBackend.Vulkan;
+            }
+            labellerRequest = labellerRequest! with
+            {
+                RegistrationBackend = requestedBackend,
+                DisableVulkanBFloat16 = disableVulkanBFloat16,
+            };
+        }
 
         await using var engine = EngineFactory.Create(context, new EngineRequest
         {
@@ -192,8 +216,7 @@ internal static class TranscribeCommand
             ModelPath = parsed.Value("model-path"),
             Backend = requestedBackend,
             NativeDirectory = parsed.Value("native-dir"),
-            DisableVulkanBFloat16 = EngineFactory.ParseVulkanBFloat16(
-                parsed.HasFlag("vk-disable-bf16"), parsed.HasFlag("vk-bf16")),
+            DisableVulkanBFloat16 = disableVulkanBFloat16,
         });
 
         if (parsed.HasFlag("fake"))
@@ -201,11 +224,9 @@ internal static class TranscribeCommand
             context.WriteError("Using the canned engine: the audio pipeline is real, the words are not.");
         }
 
-        // The opt-in. Off, nothing below changes; on, a labeller is created — or refused, in this
-        // build, unless the canned one was asked for — and every file gets a second pass.
-        await using var labeller = speakerOptions is null
+        await using var labeller = labellerRequest is null
             ? null
-            : await CreateLabellerAsync(context, parsed, speakerOptions, ct).ConfigureAwait(false);
+            : await LabellerFactory.CreateAsync(context, labellerRequest, speakerOptions!, ct).ConfigureAwait(false);
 
         // The other opt-in, created after the labeller because it runs after it. Its capabilities
         // are checked against the formats now rather than at write time: refusing a file's fourth
@@ -547,30 +568,6 @@ internal static class TranscribeCommand
         context.WriteError(
             $"--language {hint} specifies the spoken language, not a translation target. --translate writes English.");
     }
-
-    /// <summary>
-    /// The real diariser, or the canned one under <c>--fake</c>.
-    /// </summary>
-    /// <remarks>
-    /// <c>--fake</c> keeps meaning what it always meant here: canned everything, no weights, so the
-    /// opt-in stays exercisable end to end on a machine with nothing installed. Without it,
-    /// <c>--speakers</c> now loads the real model, and the second read of the audio it costs is a
-    /// second decode as well as a second inference.
-    /// </remarks>
-    private static Task<ISpeakerLabeller> CreateLabellerAsync(
-        CliContext context, ParsedCommandLine parsed, SpeakerLabellingOptions options, CancellationToken ct) =>
-        LabellerFactory.CreateAsync(
-            context,
-            new LabellerRequest
-            {
-                Fake = parsed.HasFlag("fake"),
-                ModelId = parsed.Value("speaker-model"),
-                ModelPath = parsed.Value("speaker-model-path"),
-                Threads = ParseThreads(parsed.Value("speaker-threads"), "--speaker-threads"),
-                Backend = parsed.Value("speaker-backend"),
-            },
-            options,
-            ct);
 
     /// <summary>
     /// Parses a thread count. <paramref name="option"/> is the flag the caller's own command spells

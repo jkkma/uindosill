@@ -31,9 +31,9 @@ user.
 Open Model License. It left the installer that day because two entries then did the job and bundling
 one would have chosen for the user; the entry itself was retired on 2026-08-27. What replaced it
 could not be bundled in any case: `pyannote/speaker-diarization-community-1` is a gated repository,
-so **speaker labelling is dead on a fresh install until the user fetches it**, which needs a free
-Hugging Face account and an accepted user agreement.
-Speech recognition and translation models are separate downloads.
+which needs a free Hugging Face account and an accepted user agreement. Nemotron 3 Diarization
+is a public alternative. The Models tab downloads either diarisation model on request.
+Speech recognition and translation models are also separate downloads.
 
 A copy you downloaded always wins over the copy the installer carried. That is what keeps the Models
 tab meaningful — the entry it installs, updates and removes is the one the application then loads —
@@ -107,26 +107,41 @@ separate question and `docs/UNPROVEN.md` holds it.
 | `fugumt-ja-en-fp32` | nine files | per file; see `models.json` |
 | `silero-vad-v5.1.2` | 2,327,524 | `2623a295…5bdd788f` |
 | `pyannote-speaker-diarization-community-1` | five files, 32,821,421 | per file; see `models.json` — four from upstream LFS `oid`s, `config.yaml` from its git blob id (see above) |
+| `nemotron-3-diarization-q8_0` | 108,664,384 | `8bb6dbb3…9770028` |
 | `gemma-4-12b-it-qat-ud-q4-k-xl` | two files | per file; see `models.json` |
 | `gemma-4-26b-a4b-it-ud-q4-k-xl` | two files | per file; see `models.json` |
 | `gemma-4-e4b-it-qat-ud-q4-k-xl` | two files | per file; see `models.json` |
 
-### The diarisation entry is a different upstream, and it used to be a different licence
+### Speaker labelling
+
+**Nemotron 3 Diarization Q8_0** labels up to eight speakers with the transcribe.cpp native runtime.
+Download it from Models. Choose **Use this one for speakers** to change the active model, then
+enable **Label speakers** on the Transcribe tab. Use the diarisation settings to select CPU or
+Vulkan. The weights are a single public GGUF
+under OpenMDW 1.1, pinned at [the converter's model revision](https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/tree/dfb4385f5adcd8a108821404b787dbf3835b4590).
+
+```powershell
+uindosill models download nemotron-3-diarization-q8_0
+uindosill diarise --model nemotron-3-diarization-q8_0 --backend cpu -o cpu meeting.wav
+uindosill diarise --model nemotron-3-diarization-q8_0 --backend vulkan -o vulkan meeting.wav
+uindosill transcribe --speakers --speaker-model nemotron-3-diarization-q8_0 --speaker-backend vulkan -f srt,rttm meeting.wav
+```
+
+Select a GGUF directly with `diarise --model-path` or `transcribe --speaker-model-path`.
+If both diarisation models are installed, name one in the CLI. Explicit CPU or Vulkan requests for
+Nemotron must load on that backend. Automatic standalone Nemotron prefers Vulkan when available
+and can fall back to CPU. Automatic diarisation with transcription shares its registered backend
+when compatible and uses CPU on a CUDA-only lane.
+
+#### pyannote Community-1
 
 `pyannote-speaker-diarization-community-1` carries `"task": "diarisation"`, which is what keeps it
 out of every ASR path — `transcribe` refuses it by name, it is never the recommended entry, and the
 window's Load button does not offer it. That discriminator shipped in an earlier release **before**
 any such entry existed, deliberately, so that no build could ever list one as a transcription model.
 
-**It is CC BY 4.0, like the transcription weights**, and it is the only diarisation entry. There were
-two until 2026-08-27, and the other was the interesting one: `sortformer-4spk-v2.1`, 474,630,246
-bytes, `cc5d606a…52c0062a`, under the **NVIDIA Open Model License** — the one entry in this catalogue
-that was not CC BY 4.0. That licence was revocable where CC BY is not, wanted a copy of its Agreement
-rather than a link, and carried a use restriction about biometric processing. It was retired to
-`attic/sortformer/` with its weights, and the Agreement copy went with it. **The current catalogue
-uses CC BY 4.0, CC BY-SA 4.0, Apache-2.0 and MIT**; FuguMT Japanese translation added the ShareAlike
-licence on 2026-09-04. `docs/LICENSING.md` keeps the reading of the retired one and the FuguMT terms,
-and `attic/README.md` says what left with it.
+It is licensed under CC BY 4.0. The retired `sortformer-4spk-v2.1` and its NVIDIA Open Model License
+are documented in [the licensing record](LICENSING.md).
 
 **Its `quantisation` says `fp32` and nobody has opened its files to check.** The paragraph that stood
 here belonged to the Sortformer export and went to `attic/sortformer/` with it: on that entry the
@@ -215,14 +230,12 @@ entry into `models`. Nothing about it is installable before that.
 
 ## An entry is one file, or several
 
-Every ASR entry and the speech detector are a single file, and that shape is unchanged: `fileName`,
-`url`, `sizeBytes` and `sha256` on the entry itself, installed into the store root under that name.
-(**The diariser was on that list until 2026-08-27**, when the single-`.onnx` engine was retired; the
-pipeline that replaced it is a directory.)
+The ASR model, the speech detector and Nemotron each use `fileName`, `url`, `sizeBytes` and
+`sha256` on their catalogue entry. The model store installs each file under that name.
 
 An entry may instead list several. Both ONNX translation entries have nine files each; the
-diarisation entry has five files in three subdirectories; and each Gemma entry has two files.
-The diarisation entry, added on 2026-08-27, is the reason `directory` exists beside `fileName`.
+pyannote entry has five files in three subdirectories; and each Gemma entry has two files.
+The pyannote entry, added on 2026-08-27, is the reason `directory` exists beside `fileName`.
 The shape shipped in
 2026-08-20's earlier work with nothing using it, which is the same order the task discriminator and
 the diarisation entry arrived in and for the same reason: the code that has to understand a shape

@@ -1,3 +1,4 @@
+using Parakeet.Core.Transcription;
 using Parakeet.Engine.Cohere.Interop;
 using static Parakeet.Engine.Cohere.Interop.NativeMethods;
 
@@ -127,6 +128,17 @@ public class BackendLoadTests
 
             Assert.Equal(Backend.Vulkan, TranscribeNativeLibrary.RegistrationBackend(Backend.Cuda, directory.FullName));
             Assert.Equal(Backend.Cpu, TranscribeNativeLibrary.RegistrationBackend(Backend.Cpu, directory.FullName));
+
+            // The compute choice and the companion's shared registration are independent.
+            Assert.Equal(ComputeBackend.Vulkan,
+                TranscribeNativeLibrary.SelectRegistrationBackend(ComputeBackend.Cpu, ComputeBackend.Vulkan));
+            Assert.Equal(ComputeBackend.Vulkan,
+                TranscribeNativeLibrary.SelectRegistrationBackend(ComputeBackend.Vulkan, ComputeBackend.Cpu));
+            Assert.Equal(ComputeBackend.Cpu,
+                TranscribeNativeLibrary.SelectRegistrationBackend(ComputeBackend.Cpu, null));
+            var conflict = Assert.Throws<CohereException>(() =>
+                TranscribeNativeLibrary.SelectRegistrationBackend(ComputeBackend.Vulkan, ComputeBackend.Cuda));
+            Assert.Contains("Vulkan and Cuda", conflict.Message, StringComparison.Ordinal);
 
             File.WriteAllBytes(Path.Combine(directory.FullName, libraryPrefix + "ggml-cuda" + extension), []);
             Assert.Equal(Backend.Cuda, TranscribeNativeLibrary.RegistrationBackend(Backend.Cuda, directory.FullName));

@@ -32,7 +32,7 @@ or ask a question and jump back to the passage behind the answer.
 |---|---|
 | **Transcription** | [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) runs locally through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). One model supports 14 languages, automatic language detection and word timestamps. |
 | **Playback and search** | Clickable transcript cues, the current line highlighted during playback, a find box, and video through libmpv. Links queue the audio for transcription and stream the picture on the Ask tab. |
-| **Speaker labels and translation** | Optional pyannote speaker labels and Marian / FuguMT English translations, displayed beside the original transcript with its timing preserved. |
+| **Speaker labels and translation** | Optional Nemotron or pyannote speaker labels and Marian / FuguMT English translations, displayed beside the original transcript with its timing preserved. |
 | **Questions with citations** | A local llama-server answers questions and summarises the recording. Citations resolve transcript segment IDs to times in application code; unresolved references stay visibly unresolved. |
 | **A separate tidied copy** | Optional removal of fillers and false starts. A checked edit contract rejects unsupported rewrites and excessive deletions, while preserving the original transcript. |
 | **Useful exports** | Plain text, Markdown, SRT, VTT, word-timed VTT, timestamped JSON and speaker-turn RTTM. Translations and incomplete alignments use segment timing. |
@@ -56,8 +56,10 @@ Q8_0 model in **Models**. Existing speech model files remain on disk.
 | [**Command-line ZIP**](https://github.com/jkkma/uindosill/releases/latest/download/uindosill-cli-win-x64.zip) | Batch transcription, subtitle exports, diagnostics and measurement commands. Unzip and add it to your PATH. |
 
 1. Install the app. **The installers are unsigned**; Windows will show an unknown-publisher warning.
-2. Open **Models** and download a speech-recognition model. Other models are optional;
-   speaker labelling also requires a Hugging Face account, an accepted user agreement and a token.
+2. Open **Models** and download a speech-recognition model. For speaker labels, download Nemotron
+   3 Diarization Q8_0 or pyannote. Choose **Use this one for speakers** to change the active model,
+   then enable **Label speakers** on **Transcribe**. Nemotron is a public download. Pyannote
+   requires a Hugging Face account, an accepted user agreement and a token.
 3. Add a recording, choose the outputs you need, and start transcription.
 
 Speech detection is included. Recognition, translation, speaker-labelling and Gemma weights are
@@ -72,8 +74,8 @@ on stable releases and retain their standard or CUDA update channel.
 Uindosill, then uninstall the old copy from Windows Settings. If asked to delete downloaded models,
 choose **No**. Run the new installer. Future updates use the full installer for the same flavour.
 
-The [release guide](https://github.com/jkkma/uindosill/releases/latest) covers the optional CUDA
-download for speaker labelling and Python setup for the CLI.
+The [release guide](https://github.com/jkkma/uindosill/releases/latest) covers optional CUDA for
+pyannote and the CLI's Python setup for pyannote and translation.
 
 ## Engineering worth exploring
 
@@ -97,6 +99,7 @@ dependency on any adapter.
 flowchart LR
     Hosts["Avalonia desktop · CLI"] --> Pipeline["C# pipeline and contracts<br/>Parakeet.Core"]
     Pipeline --> ASR["Cohere Transcribe 2<br/>CPU · Vulkan · CUDA"]
+    Pipeline --> Diarisation["Nemotron 3 Diarization<br/>transcribe.cpp · CPU · Vulkan"]
     Pipeline --> VAD["Silero VAD<br/>ONNX Runtime · CPU"]
     Pipeline --> Python["Python sidecar<br/>pyannote · Marian · FuguMT"]
     Pipeline --> LLM["llama-server<br/>answers · transcript tidy"]
@@ -184,25 +187,30 @@ uindosill models download cohere-transcribe-2.0-q8_0
 uindosill transcribe -f srt,txt *.mp4
 uindosill bench recording.wav
 
-# Speaker labels: download requires an authorised Hugging Face token.
+# Nemotron speaker labels from a separate GGUF download.
+uindosill models download nemotron-3-diarization-q8_0
+uindosill diarise --model nemotron-3-diarization-q8_0 --backend vulkan meeting.wav
+uindosill transcribe --speakers --speaker-model nemotron-3-diarization-q8_0 --speaker-backend cpu -f srt,rttm meeting.wav
+
+# pyannote speaker labels require an authorised Hugging Face token.
 uindosill models download pyannote-speaker-diarization-community-1
-uindosill transcribe --speakers -f srt,rttm meeting.wav
-uindosill diarise --backend cuda meeting.wav
+uindosill transcribe --speakers --speaker-model pyannote-speaker-diarization-community-1 -f srt,rttm meeting.wav
 
 # Translation models are separate downloads; see the model catalogue.
 uindosill transcribe --language de --translate --translate-backend webgpu call.mp4
 uindosill translate --backend cpu segments.txt
 ```
 
-The installers include Python. CLI users who need speaker labels or translation should also
+The installers include Python. CLI users who need pyannote speaker labels or translation should also
 download [`uindosill-python-win-x64.zip`](https://github.com/jkkma/uindosill/releases/latest/download/uindosill-python-win-x64.zip)
 and unpack it into `%LOCALAPPDATA%\Uindosill`, with `python/` directly inside that directory.
 A source build includes no interpreter by default.
 
-The translator accepts `auto`, `cpu`, `cuda` or `webgpu`; the sidecar resolves availability.
-For transcription with speaker labels, `--speaker-backend` selects the labeller independently
-of the recogniser's `--backend`. Standalone `diarise` and `translate` use `--backend` for their
-single engine. `uindosill --help` lists the commands; add `--help` after a command for its options.
+The translator accepts `auto`, `cpu`, `cuda` or `webgpu`. The sidecar resolves availability.
+For transcription with speaker labels, `--speaker-backend` chooses the labeller's compute device.
+Nemotron runs on CPU or Vulkan and labels up to eight speakers. Use CPU for Nemotron when
+transcribing on CUDA. Standalone `diarise` and `translate` use `--backend` for their single engine.
+Run `uindosill --help` for the command list or append `--help` to a command for its options.
 
 Speech detection defaults to Silero wherever its model is installed. `--vad energy` selects the
 loudness gate. Try `--no-vad` if short phrases disappear around pauses. It uses fixed windows

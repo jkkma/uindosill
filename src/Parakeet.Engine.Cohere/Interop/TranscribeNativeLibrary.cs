@@ -78,14 +78,17 @@ public static class TranscribeNativeLibrary
     }
 
     internal static Backend EnsureLoaded(
-        ComputeBackend backend, string? directory, bool allowFallback, Action? beforeVulkanRegistration = null)
+        ComputeBackend backend, string? directory, bool allowFallback, Action? beforeVulkanRegistration = null,
+        ComputeBackend? registrationBackend = null)
     {
+        var registrationBackendToLoad = SelectRegistrationBackend(backend, registrationBackend);
         lock (Gate)
         {
             var request = Request(backend);
             if (_library == 0)
             {
-                var paths = Directories(backend, directory).Select(d => Path.Combine(d, FileName(Library))).ToArray();
+                var paths = Directories(registrationBackendToLoad, directory)
+                    .Select(d => Path.Combine(d, FileName(Library))).ToArray();
                 string? unavailablePath = null;
                 foreach (var path in paths)
                 {
@@ -128,8 +131,8 @@ public static class TranscribeNativeLibrary
             try
             {
                 var backendDirectory = Path.GetDirectoryName(LoadedPath!)!;
-                var registration = RegistrationBackend(request, backendDirectory);
-                if (!allowFallback && registration != request)
+                var registration = RegistrationBackend(Request(registrationBackendToLoad), backendDirectory);
+                if (request != Backend.Cpu && !allowFallback && registration != request)
                 {
                     throw Unavailable(backend, LoadedPath!);
                 }
@@ -148,7 +151,9 @@ public static class TranscribeNativeLibrary
                 }
                 else if (_registered != registration && request != Backend.Cpu)
                 {
-                    throw new CohereException("Restart the application to change the speech recognition backend.");
+                    throw new CohereException(
+                        $"transcribe.cpp already registered {_registered} in this process. Restart to use {backend}, " +
+                        "or choose CPU for one workload and use the same GPU backend for both.");
                 }
 
                 if (transcribe_backend_available(request) != 0)
@@ -167,6 +172,38 @@ public static class TranscribeNativeLibrary
             {
                 throw new CohereException($"Expected transcribe.cpp {ExpectedVersion} at {LoadedPath}. {ex.Message}", ex);
             }
+        }
+    }
+
+    internal static ComputeBackend SelectRegistrationBackend(ComputeBackend backend, ComputeBackend? companion)
+    {
+        if (backend == ComputeBackend.Cpu)
+        {
+            return companion ?? ComputeBackend.Cpu;
+        }
+        if (companion is { } other && other != ComputeBackend.Cpu && other != backend)
+        {
+            throw new CohereException(
+                $"transcribe.cpp cannot use both {backend} and {other} from the separate GPU packages in one process. " +
+                "Choose CPU for one workload or use the same GPU backend for both.");
+        }
+        return backend;
+    }
+
+    internal static ComputeBackend AutoDiarisationBackend(string? directory, ComputeBackend? companion)
+    {
+        lock (Gate)
+        {
+            if (companion is ComputeBackend.Cpu or ComputeBackend.Cuda || _registered is Backend.Cpu or Backend.Cuda)
+            {
+                return ComputeBackend.Cpu;
+            }
+            if (_registered == Backend.Vulkan || companion == ComputeBackend.Vulkan ||
+                BackendsPresentOnDisk(directory).Contains(ComputeBackend.Vulkan))
+            {
+                return ComputeBackend.Vulkan;
+            }
+            return ComputeBackend.Cpu;
         }
     }
 
@@ -230,13 +267,21 @@ public static class TranscribeNativeLibrary
         CheckSize(2, sizeof(RunParams));
         CheckSize(7, sizeof(Word));
         CheckSize(15, sizeof(BackendParams));
+    }
 
-        static void CheckSize(int which, int size)
+    internal static unsafe void CheckDiarizeAbi()
+    {
+        CheckSize(13, sizeof(DeviceInfo));
+        CheckSize(14, sizeof(SpeakerSegment));
+        CheckSize(16, sizeof(DiarizeInfo));
+        CheckSize(17, sizeof(DiarizeSessionParams));
+    }
+
+    private static void CheckSize(int which, int size)
+    {
+        if (transcribe_abi_struct_size(which) != (nuint)size)
         {
-            if (transcribe_abi_struct_size(which) != (nuint)size)
-            {
-                throw new CohereException($"Incompatible transcribe.cpp ABI for structure {which} at {LoadedPath}.");
-            }
+            throw new CohereException($"Incompatible transcribe.cpp ABI for structure {which} at {LoadedPath}.");
         }
     }
 }

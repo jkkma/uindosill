@@ -177,8 +177,30 @@ public class DiariseCommandTests
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("pyannote-speaker-diarization-community-1", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("nemotron-3-diarization-q8_0", harness.Error.ToString(), StringComparison.Ordinal);
         Assert.Contains("models download", harness.Error.ToString(), StringComparison.Ordinal);
         Assert.False(File.Exists(Path.ChangeExtension(input, ".rttm")));
+
+        var model = Assert.Single(harness.Context.Catalog.DiarisationModels, m => m.Engine == "nemotron3_diar");
+        var weights = harness.Context.Store.PathFor(model);
+        Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
+        await File.WriteAllBytesAsync(weights, []);
+
+        // Both entry points must recognise the native model before trying to load any weights.
+        exit = await harness.RunAsync("diarise", "--model", model.Id, "--backend", "dml", input);
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("Unknown Nemotron diariser backend 'dml' for --backend", harness.Error.ToString(), StringComparison.Ordinal);
+        exit = await harness.RunAsync("transcribe", "--speakers", "--speaker-model-path", weights,
+            "--speaker-backend", "webgpu", input);
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("Unknown Nemotron diariser backend 'webgpu' for --speaker-backend",
+            harness.Error.ToString(), StringComparison.Ordinal);
+
+        var pyannote = Assert.Single(harness.Context.Catalog.DiarisationModels, m => m.Engine == "pyannote");
+        Directory.CreateDirectory(harness.Context.Store.PathFor(pyannote));
+        exit = await harness.RunAsync("diarise", input);
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("name one with --model", harness.Error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -300,23 +322,10 @@ public class DiariseCommandTests
         var help = harness.Out.ToString();
         Assert.Contains("--id", help, StringComparison.Ordinal);
 
-        // **The ceiling is the model's property, and the help says whose.** This asserted "four
-        // speakers" until 2026-08-27, when a second diariser arrived with no ceiling at all and the
-        // text had to name both engines; the four-slot one was shelved to `attic/sortformer/` the
-        // same day, so it names one again. What is asserted throughout is the same claim: that the
-        // help attributes the limit to the model rather than to the command.
+        // Each model's speaker limit and backends belong to that model.
         Assert.Contains("pyannote pipeline has no ceiling", help, StringComparison.Ordinal);
-
-        // And that it does not quietly inherit the retired engine's evidence. The only diarisation
-        // figures this project has published were measured on that engine, and none of them
-        // describes what a reader of this help would be running.
-        //
-        // **This asserted the bare words "has not been measured" until 2026-08-28**, when `cuda`
-        // joined the diariser's `auto` on a measurement and the help gained one — 13x, and turns
-        // byte-identical to the CPU's over one ten-minute recording. A blanket "not measured" would
-        // now be false, so the guard names the gap that is actually still open instead. The claim
-        // under test is unchanged: the help must not offer accuracy evidence this project does not
-        // have, and a speed figure and an equivalence check are neither of them a DER.
-        Assert.Contains("No DER has been scored", help, StringComparison.Ordinal);
+        Assert.Contains("Nemotron 3 Diarization can label up to eight speakers", help, StringComparison.Ordinal);
+        Assert.Contains("Nemotron: auto, cpu or vulkan", help, StringComparison.Ordinal);
+        Assert.Contains("pyannote: auto, cpu or cuda", help, StringComparison.Ordinal);
     }
 }

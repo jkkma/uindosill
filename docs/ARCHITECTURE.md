@@ -177,10 +177,10 @@ the buffers only during the batch call and copies the borrowed UTF-8 text and wo
 before session reuse. The base engine lifts these offsets onto the original timeline.
 Incomplete alignment falls back to the full decoded text at segment granularity.
 
-## The process boundary
+## The Python process boundary
 
-The diariser and the translator do not run in this process. Each is a child interpreter started by
-`PythonSidecar`, driven over its stdin and stdout, and kept alive for the whole run.
+Pyannote speaker labelling and translation each use a child interpreter started by `PythonSidecar`.
+The host drives each interpreter over stdin and stdout and keeps it alive for the whole run.
 
 **One child per engine, and not one per file.** The translator's weights are 1.34 GiB and the
 diariser loads a torch pipeline whose resident size has not been measured, so a batch that reloaded
@@ -193,8 +193,8 @@ read the shutdown line until it finishes. On Windows it is also in a job object 
 system kills when this process ends however it ends, so a host that never reaches dispose does not
 leave a gigabyte of weights resident behind a closed pipe; and the staged WAVs such a death leaves
 behind are swept, once per process, before the first load. The two engines *could* share one — the
-constructor takes a sidecar — but neither the command line nor the window passes one, so a run with
-both opt-ins on has two children and two sets of resident weights.
+constructor takes a sidecar — but neither the command line nor the window passes one, so using
+pyannote and translation together starts two children and holds two sets of weights.
 
 **An isolated bootstrap runs `uindosill_engines`, and the interpreter is the bundled one.** Deliberately not
 whatever `python` resolves to on PATH — picking that up is how a working install turns into a
@@ -290,7 +290,7 @@ bill is here:
   CUDA and Vulkan natives beside it is **55 files** and costs nothing measurable, which is what
   proves this was never about size. So the publish now carries `python-bundle.zip` and
   `python-bundle.json`, and `PythonBundleInstaller` unpacks the archive **once, on first use of
-  speaker labelling or translation**, into `%LOCALAPPDATA%\Uindosill\python\<archive digest>` —
+  pyannote speaker labelling or translation**, into `%LOCALAPPDATA%\Uindosill\python\<archive digest>` —
   outside the install tree, so later updates leave it alone. **Measured 2026-09-07 by packing the
   changed script: the `win-cuda` full package went from 55,342 entries to 87**, and its uncompressed
   total from 3.40 GiB to 2.51 GiB, since the bundle now travels as one already-compressed member.
@@ -391,7 +391,19 @@ weights, no ONNX Runtime and no parity check in it — both fixtures above run a
 that has both halves, and CI never sees them. That is a loss rather than a tidy-up: seven checkpoint
 tests went to `attic/` with the C# translator and nothing in the suite replaces them.
 
-## The diariser is upstream's pipeline, and this project owns none of it
+## Speaker labelling
+
+Both labellers implement `ISpeakerLabeller` and return speaker turns from a second pass over the
+audio. The host uses those turns to attribute words in the transcript or write an RTTM file.
+
+### Nemotron 3 Diarization
+
+The Q8_0 GGUF runs in process on CPU or Vulkan through transcribe.cpp's standalone DIARIZE API.
+The adapter streams mono audio at 16 kHz through one session for the recording. Nemotron tracks up
+to eight speakers and can return overlapping turns. It shares the native module registration with
+Cohere Transcribe 2. See [speaker labelling models](MODELS.md#speaker-labelling) for setup.
+
+### Pyannote Community-1
 
 `pyannote/speaker-diarization-community-1`, loaded and called through `pyannote.audio` 4.0.7 in the
 bundled Python. Segmentation, speaker embedding and VBx clustering are all upstream's; what this

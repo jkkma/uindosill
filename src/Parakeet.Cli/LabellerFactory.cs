@@ -1,6 +1,7 @@
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
+using Parakeet.Engine.Cohere;
 using Parakeet.Engine.Python;
 
 namespace Parakeet.Cli;
@@ -13,11 +14,14 @@ internal sealed record LabellerRequest
     /// <summary>Catalogue id of a diarisation entry, or null for the only one installed.</summary>
     public string? ModelId { get; init; }
 
-    /// <summary>A model directory to load directly instead of a catalogue entry.</summary>
+    /// <summary>A model directory or Nemotron GGUF to load directly instead of a catalogue entry.</summary>
     public string? ModelPath { get; init; }
 
-    /// <summary>Torch intra-op threads, or 0 for the diariser's own default.</summary>
+    /// <summary>Inference threads, or 0 for the diariser's own default.</summary>
     public int Threads { get; init; }
+    public string? NativeDirectory { get; init; }
+    public ComputeBackend? RegistrationBackend { get; init; }
+    public bool DisableVulkanBFloat16 { get; init; } = true;
 
     /// <summary>
     /// The device or ONNX provider, or null for <c>auto</c>. Since 2026-08-28 <c>auto</c> elects
@@ -37,6 +41,7 @@ internal sealed record LabellerRequest
     /// does not have.
     /// </remarks>
     public string BackendOption { get; init; } = "--speaker-backend";
+    public string ModelOption { get; init; } = "--speaker-model";
 }
 
 /// <summary>
@@ -100,41 +105,18 @@ internal static class LabellerFactory
         else
         {
             var (path, descriptor) = ResolveModel(context, request);
-            var provider = ResolveBackend(request);
-
-            // **ONNX Runtime's execution providers name something here as of 2026-08-28, and only
-            // when the derived graphs exist.** The pipeline is still torch — the featuriser, the
-            // powerset decoding, the PLDA and the VBx clustering all are — but its two neural
-            // stages have an ONNX export (`scripts/export-diariser-onnx.py`), and with it a
-            // provider has a graph to run. Without it there is still nothing to select, so the
-            // refusal stays for that case and says which files are missing rather than what the
-            // engine is.
-            //
-            // Checked here rather than only in the sidecar — which must check too, since nothing
-            // stops another host asking — because this costs no subprocess and produces a usage
-            // error with a usage exit code, which is what an unbuilt route deserves.
-            if (provider is "webgpu" or "dml")
-            {
-                var graphs = Path.Combine(path, DiariserOnnxSubdirectory);
-                var missing = DiariserOnnxFiles
-                    .Where(name => !File.Exists(Path.Combine(graphs, name)))
-                    .ToArray();
-                if (missing.Length > 0)
+            labeller = UsesNemotron(path, descriptor)
+                ? new NemotronSpeakerLabeller(new NemotronDiarisationOptions
                 {
-                    throw new CliUsageException(
-                        $"{request.BackendOption} {provider} runs the diariser's two neural stages through ONNX " +
-                        $"Runtime, and {graphs} is missing {string.Join(", ", missing)}. Export them with " +
-                        "scripts/export-diariser-onnx.py against this model directory, or choose cpu.");
-                }
-            }
-
-            labeller = new SidecarSpeakerLabeller(new SidecarLabellerOptions
-            {
-                ModelPath = path,
-                ModelId = descriptor?.Id ?? Path.GetFileNameWithoutExtension(path),
-                IntraOpThreads = request.Threads,
-                Provider = provider,
-            });
+                    ModelPath = path,
+                    ModelId = descriptor?.Id,
+                    Threads = request.Threads,
+                    Backend = ResolveNemotronBackend(request),
+                    RegistrationBackend = request.RegistrationBackend,
+                    NativeDirectory = request.NativeDirectory,
+                    DisableVulkanBFloat16 = request.DisableVulkanBFloat16,
+                })
+                : CreateSidecar(path, descriptor, request);
         }
 
         // Disposed on a failed load rather than leaked: the sidecar is a process, and a batch that
@@ -147,6 +129,15 @@ internal static class LabellerFactory
         {
             await labeller.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+
+        if (labeller is NemotronSpeakerLabeller native)
+        {
+            var loaded = native.Capabilities;
+            var actual = loaded.Backend.ToString().ToLowerInvariant();
+            var device = native.DeviceDescription is { Length: > 0 } name ? $" ({name})" : "";
+            var asked = string.IsNullOrWhiteSpace(request.Backend) ? "auto" : request.Backend.Trim().ToLowerInvariant();
+            context.WriteError($"Diarisation: {loaded.ModelId} on {actual}{device} (requested {asked}).");
         }
 
         // **Four warnings stood here and went with the diariser on 2026-08-27.** Three quoted AMI
@@ -250,13 +241,67 @@ internal static class LabellerFactory
         };
     }
 
+    private static ISpeakerLabeller CreateSidecar(string path, ModelDescriptor? descriptor, LabellerRequest request)
+    {
+        var provider = ResolveBackend(request);
+
+        // **ONNX Runtime's execution providers name something here as of 2026-08-28, and only
+        // when the derived graphs exist.** The pipeline is still torch — the featuriser, the
+        // powerset decoding, the PLDA and the VBx clustering all are — but its two neural
+        // stages have an ONNX export (`scripts/export-diariser-onnx.py`), and with it a
+        // provider has a graph to run. Without it there is still nothing to select, so the
+        // refusal stays for that case and says which files are missing rather than what the
+        // engine is.
+        //
+        // Checked here rather than only in the sidecar — which must check too, since nothing
+        // stops another host asking — because this costs no subprocess and produces a usage
+        // error with a usage exit code, which is what an unbuilt route deserves.
+        if (provider is "webgpu" or "dml")
+        {
+            var graphs = Path.Combine(path, DiariserOnnxSubdirectory);
+            var missing = DiariserOnnxFiles
+                .Where(name => !File.Exists(Path.Combine(graphs, name)))
+                .ToArray();
+            if (missing.Length > 0)
+            {
+                throw new CliUsageException(
+                    $"{request.BackendOption} {provider} runs the diariser's two neural stages through ONNX " +
+                    $"Runtime, and {graphs} is missing {string.Join(", ", missing)}. Export them with " +
+                    "scripts/export-diariser-onnx.py against this model directory, or choose cpu.");
+            }
+        }
+
+        return new SidecarSpeakerLabeller(new SidecarLabellerOptions
+        {
+            ModelPath = path,
+            ModelId = descriptor?.Id ?? Path.GetFileNameWithoutExtension(path),
+            IntraOpThreads = request.Threads,
+            Provider = provider,
+        });
+    }
+
+    internal static bool UsesNemotron(string path, ModelDescriptor? descriptor) =>
+        descriptor is null
+            ? File.Exists(path) && Path.GetExtension(path).Equals(".gguf", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(descriptor.Engine, NemotronSpeakerLabeller.EngineId, StringComparison.Ordinal);
+
+    internal static ComputeBackend? ResolveNemotronBackend(LabellerRequest request) =>
+        request.Backend?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "auto" => null,
+            "cpu" => ComputeBackend.Cpu,
+            "vulkan" => ComputeBackend.Vulkan,
+            _ => throw new CliUsageException(
+                $"Unknown Nemotron diariser backend '{request.Backend}' for {request.BackendOption}. Choose auto, cpu or vulkan."),
+        };
+
     public static (string Path, ModelDescriptor? Descriptor) ResolveModel(CliContext context, LabellerRequest request)
     {
         if (request.ModelPath is { Length: > 0 } explicitPath)
         {
             if (!Exists(explicitPath))
             {
-                throw new CliUsageException($"Diarisation model directory not found: {explicitPath}");
+                throw new CliUsageException($"Diarisation model path not found: {explicitPath}");
             }
 
             return (explicitPath, null);
@@ -298,7 +343,7 @@ internal static class LabellerFactory
             {
                 1 => installed[0],
                 > 1 => throw new CliUsageException(
-                    "More than one diarisation model is installed; name one with --speaker-model. Installed: " +
+                    $"More than one diarisation model is installed; name one with {request.ModelOption}. Installed: " +
                     string.Join(", ", installed.Select(m => m.Id))),
                 _ when context.Catalog.DiarisationModels.Count == 0 =>
                     throw new CliUsageException("The model catalogue has no diarisation model."),
