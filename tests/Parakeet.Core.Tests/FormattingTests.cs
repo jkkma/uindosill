@@ -72,6 +72,33 @@ public class SubtitleCueBuilderTests
         Assert.Equal("hello there", cue.Text);
     }
 
+    [Theory]
+    [InlineData("srt", "00:00:01,000")]
+    [InlineData("vtt", "00:00:01.000")]
+    [InlineData("vtt-words", "00:00:01.000")]
+    public void ReadabilityPaddingStopsAtTheKnownEndOfTheRecording(string format, string timecode)
+    {
+        var duration = TimeSpan.FromSeconds(1);
+        var segments = new[] { Segment(0.98, 1.0, "Finished.") };
+        var document = new TranscriptDocument { AudioDuration = duration, Segments = segments };
+
+        Assert.True(Assert.Single(SubtitleCueBuilder.Build(segments)).End > duration);
+        Assert.Equal(duration, Assert.Single(SubtitleCueBuilder.Build(segments, audioDuration: duration)).End);
+
+        var formatted = TranscriptFormats.Get(format).Format(document);
+        Assert.Contains($" --> {timecode}", formatted, StringComparison.Ordinal);
+        Assert.Contains("Finished", formatted, StringComparison.Ordinal);
+
+        // Alignment may round the last word to the exact file boundary. Its cue still needs a
+        // nonzero interval at millisecond precision, and cannot overlap the previous text.
+        var nearEnd = new[] { Segment(0.9, 0.9999, "Earlier."), Segment(1.0, 1.0, "Finished.") };
+        var bounded = SubtitleCueBuilder.Build(nearEnd, audioDuration: duration);
+        Assert.Equal(2, bounded.Count);
+        Assert.True(bounded[0].End <= bounded[1].Start);
+        Assert.Equal(duration - TimeSpan.FromMilliseconds(1), bounded[1].Start);
+        Assert.Equal(duration, bounded[1].End);
+    }
+
     [Fact]
     public void LongSegmentIsSplitAtWordBoundaries()
     {

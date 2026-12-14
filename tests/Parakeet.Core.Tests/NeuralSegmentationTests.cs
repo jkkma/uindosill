@@ -84,6 +84,64 @@ public class NeuralSegmentationTests
         Assert.Equal(TimeSpan.Zero, report.SpeechAudio);
     }
 
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public void ABriefMidWordDropoutDoesNotEraseTheStartOfAnUtterance(int gapFrames, bool opens)
+    {
+        const int firstSpeech = 10;
+        const int burstFrames = 4;
+        var nextSpeech = firstSpeech + burstFrames + gapFrames;
+        var options = VoiceActivityOptions.Default with { PaddingBefore = TimeSpan.FromMilliseconds(30) };
+        using var detector = new FakeSpeechDetector(t =>
+        {
+            var frame = (int)Math.Round(t / 0.03) - 1;
+            return (frame >= firstSpeech && frame < firstSpeech + burstFrames)
+                || (frame >= nextSpeech && frame < nextSpeech + burstFrames) ? 0.7f : 0.2f;
+        });
+
+        var (segments, report) = Run(Bed(1.5), detector, options, blockSize: 307);
+
+        Assert.Equal(TimeSpan.FromMilliseconds(240), report.SpeechAudio);
+        if (opens)
+        {
+            var segment = Assert.Single(segments);
+            Assert.Equal(TimeSpan.FromMilliseconds(270), segment.Start);
+            Assert.True(segment.End >= TimeSpan.FromMilliseconds(30 * (nextSpeech + burstFrames)));
+        }
+        else
+        {
+            Assert.Empty(segments);
+        }
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.7f)]
+    public void SilenceOrSpacedClicksDoNotAccumulateTowardSpeech(float spikeProbability)
+    {
+        using var detector = new FakeSpeechDetector(t =>
+            (int)Math.Round(t / 0.03) % 3 == 1 ? spikeProbability : 0f);
+
+        // Stop on a negative frame so the end-of-file exception for unfinished speech cannot open it.
+        var (segments, _) = Run(Bed(1.8), detector);
+
+        Assert.Empty(segments);
+    }
+
+    [Fact]
+    public void AnUnconfirmedOnsetStillRequiresSpeechAtTheFileEnd()
+    {
+        using var detector = new FakeSpeechDetector(t => t < 0.10 ? 0.7f : 0.2f);
+
+        var (endsInSpeech, _) = Run(Bed(0.09), detector);
+        var (endsInSilence, _) = Run(Bed(0.12), detector);
+
+        var segment = Assert.Single(endsInSpeech);
+        Assert.Equal(TimeSpan.FromMilliseconds(90), segment.End);
+        Assert.Empty(endsInSilence);
+    }
+
     [Fact]
     public void TheThresholdsAreTheOptionsAndAreValidated()
     {
@@ -106,12 +164,42 @@ public class NeuralSegmentationTests
         // Fixed windows are the escape hatch for material no detector handles, so a detector that
         // says "never speech" must not turn them into "never decode".
         var bed = Bed(45);
-        using var detector = new FakeSpeechDetector(_ => 0f);
+        using var detector = new FakeSpeechDetector(_ => throw new InvalidOperationException("A detector ran during fixed windows."));
         var (segments, report) = Run(bed, detector, VoiceActivityOptions.Disabled);
 
         Assert.NotEmpty(segments);
         var covered = segments.Sum(s => s.Duration.TotalSeconds);
         Assert.InRange(covered, report.TotalAudio.TotalSeconds - 0.1, report.TotalAudio.TotalSeconds + 0.1);
+    }
+
+    [Fact]
+    public async Task FixedWindowEngineDoesNotOpenTheDetector()
+    {
+        using var detector = new FakeSpeechDetector();
+        await using var source = new ArrayAudioSource(Bed(1));
+        await using var engine = new FakeTranscriptionEngine();
+        var options = TranscriptionOptions.Default with
+        {
+            VoiceActivity = VoiceActivityOptions.Disabled,
+            SpeechDetector = detector,
+        };
+
+        var document = await TranscriptionRunner.RunAsync(engine, source, options);
+
+        Assert.NotEmpty(document.Segments);
+        Assert.Equal(0, detector.Opened);
+        Assert.Equal(StreamingSegmenter.FixedWindowsName, engine.LastSegmentationReport?.SpeechDetector);
+    }
+
+    [Fact]
+    public void AudiblePartialFrameWithoutSpeechCountsOnlyRealSamples()
+    {
+        using var detector = new FakeSpeechDetector(_ => 0f);
+        var (segments, report) = Run(Bed(0.01), detector);
+
+        Assert.Empty(segments);
+        Assert.Equal(TimeSpan.FromMilliseconds(10), report.UnsegmentedAudibleAudio);
+        Assert.Equal(TimeSpan.Zero, report.SpeechAudio);
     }
 
     [Fact]

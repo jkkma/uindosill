@@ -154,11 +154,11 @@ internal static class EngineFactory
     /// the old behaviour exactly.
     /// </para>
     /// </remarks>
-    public static ComputeBackend ParseBackend(string? value)
+    public static ComputeBackend ParseBackend(string? value, string? nativeDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
-            return DefaultBackend();
+            return DefaultBackend(nativeDirectory);
         }
 
         return value.Trim().ToLowerInvariant() switch
@@ -174,5 +174,6 @@ internal static class EngineFactory
     /// What <c>--backend</c> resolves to when it is not given. Shares its rule with the window's
     /// first-run default so one install does not disagree with itself about which tier it runs.
     /// </summary>
-    public static ComputeBackend DefaultBackend() => TranscribeNativeLibrary.PreferredBackendOnDisk();
+    public static ComputeBackend DefaultBackend(string? nativeDirectory = null) =>
+        TranscribeNativeLibrary.PreferredBackendOnDisk(nativeDirectory);
 }

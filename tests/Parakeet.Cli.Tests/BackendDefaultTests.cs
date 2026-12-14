@@ -54,6 +54,27 @@ public class BackendDefaultTests
         // that is exactly why it would rot into a second answer if it were left as a literal.
         Assert.Equal(EngineFactory.DefaultBackend(), new EngineRequest().Backend);
 
+    [Fact]
+    public void AFlatNativeDirectoryDeterminesTheDefaultUnlessTheBackendWasNamed()
+    {
+        var directory = Directory.CreateTempSubdirectory("uindosill-native-override-");
+        var extension = OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so";
+        var prefix = OperatingSystem.IsWindows() ? "" : "lib";
+        try
+        {
+            File.WriteAllBytes(Path.Combine(directory.FullName, prefix + "transcribe" + extension), []);
+            Assert.Equal(ComputeBackend.Cpu, EngineFactory.ParseBackend(value: null, directory.FullName));
+
+            File.WriteAllBytes(Path.Combine(directory.FullName, prefix + "ggml-cuda" + extension), []);
+            Assert.Equal(ComputeBackend.Cuda, EngineFactory.ParseBackend(value: null, directory.FullName));
+            Assert.Equal(ComputeBackend.Cpu, EngineFactory.ParseBackend("cpu", directory.FullName));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(ComputeBackend.Cuda)]
     [InlineData(ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda)]

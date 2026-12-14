@@ -227,7 +227,8 @@ public static class SubtitleCueBuilder
 {
     public static IReadOnlyList<SubtitleCue> Build(
         IEnumerable<TranscriptSegment> segments,
-        SubtitleOptions? options = null)
+        SubtitleOptions? options = null,
+        TimeSpan? audioDuration = null)
     {
         ArgumentNullException.ThrowIfNull(segments);
         options ??= SubtitleOptions.Default;
@@ -251,7 +252,38 @@ public static class SubtitleCueBuilder
             }
         }
 
-        return StripTrailingStops(Tidy(cues, options));
+        var tidied = Tidy(cues, options);
+        if (audioDuration is { Ticks: > 0 } audioEnd)
+        {
+            LimitToAudioEnd(tidied, audioEnd);
+        }
+
+        return StripTrailingStops(tidied);
+    }
+
+    private static void LimitToAudioEnd(List<SubtitleCue> cues, TimeSpan end)
+    {
+        if (cues.Count == 0 || cues[^1].End <= end)
+        {
+            return;
+        }
+
+        // Readability can borrow silence, but it cannot extend the recording. Work backward
+        // so a cue that starts at EOF keeps its text and a valid timestamp without overlapping
+        // the previous cue. Keep measured word times untouched for the word-timed formatter.
+        var minimum = TimeSpan.FromTicks(Math.Min(TimeSpan.TicksPerMillisecond, end.Ticks / cues.Count));
+        if (minimum == TimeSpan.Zero)
+        {
+            return;
+        }
+
+        for (var i = cues.Count - 1; i >= 0 && cues[i].End > end; i--)
+        {
+            var cue = cues[i];
+            var start = cue.Start < end - minimum ? cue.Start : end - minimum;
+            cues[i] = cue with { Start = start, End = end };
+            end = start;
+        }
     }
 
     /// <summary>

@@ -48,6 +48,9 @@ public sealed record TranscriptionJob
 
     public OverwritePolicy Overwrite { get; init; } = OverwritePolicy.Rename;
 
+    /// <summary>Other inputs and output destinations reserved by the caller for this batch.</summary>
+    public IReadOnlySet<string>? ReservedOutputPaths { get; init; }
+
     public string DisplayName => Path.GetFileName(InputPath);
 
     /// <summary>
@@ -306,7 +309,8 @@ public static class TranscriptWriter
         TranscriptDocument document,
         TranscriptionJob job,
         TranscriptFormatOptions? formatOptions = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<string>? onWritten = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(job);
@@ -321,76 +325,31 @@ public static class TranscriptWriter
 
         var stem = Path.GetFileNameWithoutExtension(job.InputPath) + job.StemSuffix;
         var written = new List<string>(job.Formats.Count);
+        var protectedPaths = TranscriptOutputPath.ForRead(job.InputPath).ToHashSet(TranscriptOutputPath.Comparer);
+        bool Reserved(string path)
+        {
+            var destination = TranscriptOutputPath.ForWrite(path);
+            return protectedPaths.Contains(destination) || job.ReservedOutputPaths?.Contains(destination) == true;
+        }
 
         foreach (var formatId in job.Formats)
         {
             ct.ThrowIfCancellationRequested();
 
             var formatter = TranscriptFormats.Get(formatId);
-            var path = ResolvePath(directory, stem, formatter.FileExtension, job.Overwrite);
+            var path = ResolvePath(directory, stem, formatter.FileExtension, job.Overwrite, Reserved);
             if (path is null)
             {
                 continue;
             }
 
             var content = formatter.Format(document, formatOptions);
-            await WriteAtomicallyAsync(path, content, ct).ConfigureAwait(false);
+            await TextOutput.WriteAtomicallyAsync(path, content, job.Overwrite == OverwritePolicy.Overwrite, ct).ConfigureAwait(false);
             written.Add(path);
+            onWritten?.Invoke(path);
         }
 
         return written;
-    }
-
-    /// <summary>
-    /// Writes beside the final name and moves into place, so a write that stops — cancelled, or
-    /// the disk filling — leaves nothing under the final name.
-    /// </summary>
-    /// <remarks>
-    /// Until 2026-08-22 the content went straight to the final name with a cancellable write, and a
-    /// Ctrl-C mid-write left a truncated transcript that the Rename policy then treated as a finished
-    /// one and wrote the next run beside.
-    /// </remarks>
-    private static async Task WriteAtomicallyAsync(string path, string content, CancellationToken ct)
-    {
-        // The directory keeps the final move on one volume. A unique, exclusively created file
-        // also keeps an unrelated output.txt.tmp (or another writer's staging file) intact.
-        var staging = Path.Combine(Path.GetDirectoryName(path) ?? ".", $".uindosill-{Guid.NewGuid():N}.tmp");
-        var ownsStaging = false;
-        try
-        {
-            await using (var stream = new FileStream(
-                staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
-            {
-                ownsStaging = true;
-                await using var writer = new StreamWriter(stream, TextOutput.Utf8NoBom, leaveOpen: true);
-                await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
-                await writer.FlushAsync(ct).ConfigureAwait(false);
-            }
-
-            ct.ThrowIfCancellationRequested();
-            File.Move(staging, path, overwrite: true);
-        }
-        catch
-        {
-            try
-            {
-                if (ownsStaging)
-                {
-                    File.Delete(staging);
-                }
-            }
-            catch (IOException)
-            {
-                // The staging file is the only thing left behind, and only when the disk or the
-                // directory is already refusing; the original failure is the one to report.
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // As above.
-            }
-
-            throw;
-        }
     }
 
     /// <summary>
@@ -419,10 +378,12 @@ public static class TranscriptWriter
             .ToList();
     }
 
-    internal static string? ResolvePath(string directory, string stem, string extension, OverwritePolicy policy)
+    internal static string? ResolvePath(
+        string directory, string stem, string extension, OverwritePolicy policy, Func<string, bool>? reserved = null)
     {
         var path = Path.Combine(directory, stem + extension);
-        if (!File.Exists(path))
+        var isReserved = reserved?.Invoke(path) == true;
+        if (!isReserved && !File.Exists(path))
         {
             return path;
         }
@@ -430,6 +391,11 @@ public static class TranscriptWriter
         switch (policy)
         {
             case OverwritePolicy.Overwrite:
+                if (isReserved)
+                {
+                    throw new IOException($"Cannot overwrite the reserved file '{path}'.");
+                }
+
                 return path;
 
             case OverwritePolicy.Skip:
@@ -440,7 +406,7 @@ public static class TranscriptWriter
                 for (var i = 2; i < 1000; i++)
                 {
                     var candidate = Path.Combine(directory, $"{stem} ({i}){extension}");
-                    if (!File.Exists(candidate))
+                    if (reserved?.Invoke(candidate) != true && !File.Exists(candidate))
                     {
                         return candidate;
                     }

@@ -18,7 +18,7 @@ public sealed class VttFormatter : ITranscriptFormatter
         ArgumentNullException.ThrowIfNull(document);
         options ??= TranscriptFormatOptions.Default;
 
-        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles);
+        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles, document.AudioDuration);
         var builder = new StringBuilder();
 
         builder.Append(Header(document, options.NewLine));

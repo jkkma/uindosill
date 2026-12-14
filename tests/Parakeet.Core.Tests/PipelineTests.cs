@@ -247,6 +247,55 @@ public class FakeEngineTests
         public void Report(TranscriptionProgress value) => handler(value);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task FinalCapCutAndPartialTailShareTheSameBatchLimitAsTheRestOfTheFile(int batchSize)
+    {
+        const int samplesPerFrame = 480;
+        const int framesPerWindow = 10;
+        var samples = new float[batchSize * framesPerWindow * samplesPerFrame - 1];
+        Array.Fill(samples, 0.5f);
+        // Leave one slot free as the final partial frame arrives. Its cap cut lands before
+        // the last frame, so Flush emits the cut and another segment for the remaining tail.
+        for (var i = 1; i < batchSize; i++)
+        {
+            Array.Clear(samples, (i * framesPerWindow - 1) * samplesPerFrame, samplesPerFrame);
+        }
+        Array.Clear(samples, (batchSize * framesPerWindow - 3) * samplesPerFrame, samplesPerFrame);
+
+        await using var audio = new ArrayAudioSource(samples);
+        await using var engine = new RecordsBatchesEngine(batchSize);
+        var progress = new List<TranscriptionProgress>();
+        var document = await TranscriptionRunner.RunAsync(engine, audio, new TranscriptionOptions
+        {
+            VoiceActivity = VoiceActivityOptions.Disabled,
+            MaxSegmentLength = TimeSpan.FromMilliseconds(300),
+        }, progress: new InlineProgress(progress.Add));
+
+        Assert.Equal(new[] { batchSize, 1 }, engine.BatchSizes);
+        Assert.Equal(Enumerable.Range(0, batchSize + 1), document.Segments.Select(s => s.SourceSegmentIndex));
+        Assert.Equal(audio.Duration, document.Segments[^1].End);
+        Assert.Equal(document.Segments[^2].End, document.Segments[^1].Start);
+        Assert.Equal(batchSize + 1, progress[^1].SegmentsCompleted);
+    }
+
+    private sealed class RecordsBatchesEngine(int batchSize) : SegmentingTranscriptionEngine
+    {
+        public List<int> BatchSizes { get; } = [];
+        public override EngineCapabilities Capabilities { get; } = new() { EngineName = "batch recorder" };
+        protected override int BatchSize => batchSize;
+        public override ValueTask LoadAsync(CancellationToken ct = default) => ValueTask.CompletedTask;
+
+        protected override ValueTask<IReadOnlyList<DecodedSegment>> DecodeAsync(
+            IReadOnlyList<AudioSegment> batch, TranscriptionOptions options, CancellationToken ct)
+        {
+            BatchSizes.Add(batch.Count);
+            return ValueTask.FromResult<IReadOnlyList<DecodedSegment>>(
+                batch.Select(_ => new DecodedSegment { Text = "speech" }).ToArray());
+        }
+    }
+
     [Fact]
     public async Task EngineReturningTheWrongNumberOfResultsIsRefused()
     {

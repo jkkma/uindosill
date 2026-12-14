@@ -47,7 +47,7 @@ public sealed class WordTimedVttFormatter : ITranscriptFormatter
         ArgumentNullException.ThrowIfNull(document);
         options ??= TranscriptFormatOptions.Default;
 
-        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles);
+        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles, document.AudioDuration);
         var builder = new StringBuilder();
 
         // The same header the plain vtt output writes, from the same method, so the strip-the-tags

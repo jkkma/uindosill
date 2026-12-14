@@ -66,7 +66,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     private readonly ModelSession? _session;
     private readonly Parakeet.App.Services.Tools.IMediaUrlFetcher _fetcher;
     private readonly Parakeet.App.Services.Tools.ISubtitleMuxer _muxer;
-    private readonly Func<TranscriptDocument, TranscriptionJob, CancellationToken, Task<IReadOnlyList<string>>> _writeTranscript;
+    private readonly Func<TranscriptDocument, TranscriptionJob, CancellationToken, Task<IReadOnlyList<string>>>? _writeTranscript;
     private string? _addToRecordingResult;
     private readonly string _downloadRoot;
     private CancellationTokenSource? _cancellation;
@@ -395,7 +395,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         _session = session;
         _fetcher = fetcher ?? new Parakeet.App.Services.Tools.YtDlpMediaUrlFetcher();
         _muxer = muxer ?? new Parakeet.App.Services.Tools.FfmpegSubtitleMuxer();
-        _writeTranscript = writeTranscript ?? (static (document, job, ct) => TranscriptWriter.WriteAsync(document, job, ct: ct));
+        _writeTranscript = writeTranscript;
 
         // Under the user's temp directory rather than beside the application: these are working
         // copies of somebody else's media, they can be large, and nothing downstream keeps them.
@@ -1071,10 +1071,23 @@ public sealed partial class TranscribeViewModel : ObservableObject
         OnPropertyChanged(nameof(ExportNotice));
 
         var outputDirectory = string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory;
+        var written = new List<string>();
+
+        async Task WriteAsync(TranscriptDocument version, TranscriptionJob export)
+        {
+            if (_writeTranscript is { } write)
+            {
+                written.AddRange(await write(version, export, cancellationToken).ConfigureAwait(true));
+            }
+            else
+            {
+                await TranscriptWriter.WriteAsync(version, export, ct: cancellationToken, onWritten: written.Add)
+                    .ConfigureAwait(true);
+            }
+        }
 
         try
         {
-            var written = new List<string>();
             var skipped = new List<string>();
 
             var spokenFormats = ticked;
@@ -1085,12 +1098,12 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 skipped.Add("no RTTM, because this transcript has no speaker turns and the file would be empty");
             }
 
-            written.AddRange(await _writeTranscript(document, new TranscriptionJob
+            await WriteAsync(document, new TranscriptionJob
             {
                 InputPath = job.Path,
                 Formats = spokenFormats,
                 OutputDirectory = outputDirectory,
-            }, cancellationToken).ConfigureAwait(true));
+            }).ConfigureAwait(true);
 
             if (english is not null)
             {
@@ -1105,13 +1118,13 @@ public sealed partial class TranscribeViewModel : ObservableObject
                     skipped.Add("no word-timed English, because translation does not carry word timings, that file describes the spoken transcript only");
                 }
 
-                written.AddRange(await _writeTranscript(english, new TranscriptionJob
+                await WriteAsync(english, new TranscriptionJob
                 {
                     InputPath = job.Path,
                     Formats = englishFormats,
                     OutputDirectory = outputDirectory,
                     StemSuffix = TranslatedInfix,
-                }, cancellationToken).ConfigureAwait(true));
+                }).ConfigureAwait(true);
             }
 
             if (tidied is not null)
@@ -1119,24 +1132,20 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 // Every format but the turns-only one: the tidied words carry the spoken words'
                 // timings, so the word-timed file is written for it too, and the turns are the
                 // spoken document's fact, written once above.
-                written.AddRange(await _writeTranscript(tidied, new TranscriptionJob
+                await WriteAsync(tidied, new TranscriptionJob
                 {
                     InputPath = job.Path,
                     Formats = ticked.Where(id => id != TranscriptFormats.Rttm.Id).ToList(),
                     OutputDirectory = outputDirectory,
                     StemSuffix = TranscriptTidy.FileInfix,
-                }, cancellationToken).ConfigureAwait(true));
+                }).ConfigureAwait(true);
             }
 
-            if (IsCurrentRun(job, source))
+            if (IsCurrentRun(job, source) && ReferenceEquals(SelectedJob, job))
             {
-                job.OutputFiles.AddRange(written);
-                if (ReferenceEquals(SelectedJob, job))
-                {
-                    var where = outputDirectory is null ? "beside the recording" : $"in {outputDirectory}";
-                    _exportResult = $"Wrote {written.Count} file{(written.Count == 1 ? string.Empty : "s")} {where}"
-                        + (skipped.Count > 0 ? $", {string.Join("; ", skipped)}." : ".");
-                }
+                var where = outputDirectory is null ? "beside the recording" : $"in {outputDirectory}";
+                _exportResult = $"Wrote {written.Count} file{(written.Count == 1 ? string.Empty : "s")} {where}"
+                    + (skipped.Count > 0 ? $", {string.Join("; ", skipped)}." : ".");
             }
         }
         catch (OperationCanceledException)
@@ -1150,11 +1159,17 @@ public sealed partial class TranscribeViewModel : ObservableObject
         {
             if (IsCurrentRun(job, source) && ReferenceEquals(SelectedJob, job))
             {
-                _exportResult = ex.Message;
+                _exportResult = written.Count == 0 ? ex.Message
+                    : $"Wrote {written.Count} file{(written.Count == 1 ? string.Empty : "s")} before export failed. {ex.Message}";
             }
         }
         finally
         {
+            if (written.Count > 0 && IsCurrentRun(job, source))
+            {
+                job.OutputFiles.AddRange(written);
+            }
+
             OnPropertyChanged(nameof(ExportNotice));
         }
     }
@@ -1234,7 +1249,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// Whether there is a finished run to ask for a second time. See <see cref="RunAgainAsync"/>
     /// for why that is a button of its own rather than something Start decides.
     /// </summary>
-    public bool CanRunAgain => !_isShuttingDown && !IsRunning && !IsFetchingUrl
+    public bool CanRunAgain => !_isShuttingDown && !IsRunning && !IsFetchingUrl && _session?.IsBusy != true
         && Jobs.Any(job => job.State == JobState.Completed) && (IsModelLoaded || IsModelInstalled);
 
     /// <summary>
@@ -1265,7 +1280,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// backend for the rest of the process, so doing it on startup would take the backend choice
     /// away from somebody who had not asked for anything yet.
     /// </remarks>
-    public bool CanStart => !_isShuttingDown && !IsRunning && !IsFetchingUrl
+    public bool CanStart => !_isShuttingDown && !IsRunning && !IsFetchingUrl && _session?.IsBusy != true
         && HasWorkToDo && (IsModelLoaded || IsModelInstalled);
 
     /// <summary>
@@ -1275,7 +1290,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// front of them is full.
     /// </summary>
     public string? StartHint =>
-        !IsModelLoaded && !IsModelInstalled ? "No model is installed: open the Models tab and download one."
+        _session?.IsBusy == true && !IsRunning ? "Wait for the model to finish loading."
+        : !IsModelLoaded && !IsModelInstalled ? "No model is installed: open the Models tab and download one."
         : HasJobs && !HasWorkToDo ? "Every file here is transcribed. 'Run again' runs them a second time; Clear empties the queue."
         : null;
 
@@ -1591,7 +1607,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
     private async Task RunAsync(bool rerun)
     {
-        if (_isShuttingDown || IsRunning || IsFetchingUrl || Jobs.Count == 0)
+        if (_isShuttingDown || IsRunning || IsFetchingUrl || _session?.IsBusy == true || Jobs.Count == 0)
         {
             return;
         }

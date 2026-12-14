@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Parakeet.Core.Formatting;
 using Parakeet.Core.Tidying;
 
 namespace Parakeet.Cli;
@@ -23,7 +24,7 @@ internal static class TidyTraceWriter
         ArgumentNullException.ThrowIfNull(stage);
         ArgumentNullException.ThrowIfNull(options);
 
-        var buffer = new MemoryStream();
+        using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
@@ -83,7 +84,8 @@ internal static class TidyTraceWriter
             Directory.CreateDirectory(directory);
         }
 
-        await File.WriteAllBytesAsync(path, buffer.ToArray(), ct).ConfigureAwait(false);
+        var content = TextOutput.Utf8NoBom.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+        await TextOutput.WriteAtomicallyAsync(path, content, overwrite: true, ct).ConfigureAwait(false);
     }
 
     private static double Seconds(TimeSpan span) => Math.Round(span.TotalSeconds, 3);

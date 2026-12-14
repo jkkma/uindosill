@@ -122,8 +122,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // The field, not the property: assigning the property here would fire OnBackendChanged and
         // write the file on every launch, including the launches where nothing was chosen.
         var loaded = _settings.Load();
-        _backend = loaded.Backend
-            ?? TranscribeNativeLibrary.PreferredBackend(_backendsOnDisk());
+        var detectedBackends = _backendsOnDisk();
+        var cudaOffered = detectedBackends.Count == 0 || detectedBackends.Contains(ComputeBackend.Cuda);
+        Backends = cudaOffered
+            ? [ComputeBackend.Vulkan, ComputeBackend.Cuda, ComputeBackend.Cpu]
+            : [ComputeBackend.Vulkan, ComputeBackend.Cpu];
+        var savedBackend = loaded.Backend == ComputeBackend.Cuda && !cudaOffered ? null : loaded.Backend;
+        _backend = savedBackend ?? TranscribeNativeLibrary.PreferredBackend(detectedBackends);
         _askThinking = loaded.AskThinking;
         _askMode = loaded.AskMode;
         _askEvidence = loaded.AskEvidence;
@@ -651,8 +656,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// <summary>Where the Settings page sits — the model picker reads the disk when it opens.</summary>
     private const int SettingsTabIndex = 5;
 
-    public IReadOnlyList<ComputeBackend> Backends { get; } =
-        [ComputeBackend.Vulkan, ComputeBackend.Cuda, ComputeBackend.Cpu];
+    public IReadOnlyList<ComputeBackend> Backends { get; }
 
     /// <summary>The ask-mode picker's rows. Plain names, not enum spellings: this list is read by
     /// someone choosing, not by a developer reading code.</summary>

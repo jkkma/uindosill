@@ -154,6 +154,54 @@ public class EndToEndTests
         Assert.Equal("An earlier transcript must survive the refusal.", await File.ReadAllTextAsync(occupied));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task OverwriteCannotReplaceAnInputRecognisedByItsAudioContents(bool sameInput, bool alternatePath)
+    {
+        using var harness = new Harness();
+        var disguised = harness.WriteWav("clip.words.vtt", (1, true));
+        var original = await File.ReadAllBytesAsync(disguised);
+        string[] inputs = sameInput ? [harness.WriteWav("clip.txt", (1, true))] :
+        [
+            harness.WriteWav("clip.wav", (1, true)), disguised,
+        ];
+        var protectedInput = sameInput ? inputs[0] : disguised;
+        var protectedContents = sameInput ? await File.ReadAllBytesAsync(protectedInput) : original;
+        if (alternatePath)
+        {
+            inputs[1] = OperatingSystem.IsWindows()
+                ? @"\\?\" + protectedInput
+                : Path.Combine(harness.Directory, ".", Path.GetFileName(protectedInput));
+        }
+
+        var exit = await harness.RunAsync(["transcribe", "--fake", "--overwrite", "-f",
+            sameInput ? "txt" : "vtt-words", .. inputs]);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("input recording", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(Path.GetFileName(protectedInput), harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Using the canned engine", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(protectedContents, await File.ReadAllBytesAsync(protectedInput));
+    }
+
+    [Fact]
+    public async Task LaterExportFailureReportsTheTranscriptThatWasAlreadySaved()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("clip.wav", (1, true));
+        Directory.CreateDirectory(Path.ChangeExtension(input, ".srt"));
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--overwrite", "-f", "txt,srt", input);
+
+        Assert.Equal(ExitCodes.PartialFailure, exit);
+        var written = Path.ChangeExtension(input, ".txt");
+        Assert.True(File.Exists(written));
+        Assert.Contains(written, harness.Out.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Transcript export failed", harness.Error.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ATidysWordTimedFileCannotCollideWithAnotherInputsPlainVtt()
     {
@@ -711,6 +759,7 @@ public class EndToEndTests
         Assert.Contains("cold load", output, StringComparison.Ordinal);
         Assert.Contains("RTF", output, StringComparison.Ordinal);
         Assert.Contains("threads:", output, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(output, "Process peak RSS for the whole benchmark"));
     }
 
     /// <summary>

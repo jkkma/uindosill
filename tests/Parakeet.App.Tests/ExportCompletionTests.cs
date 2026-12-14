@@ -112,6 +112,24 @@ public class ExportCompletionTests
         Assert.DoesNotContain("Wrote", vm.ExportNotice, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task AFailedLaterFormatKeepsTheFileAlreadyWrittenOnTheRecordingRow()
+    {
+        var vm = new TranscribeViewModel(new FakeEngineProvider(), () => new EngineSelection());
+        var row = CompletedRecording("partial.mp4");
+        vm.Jobs.Add(row);
+        vm.SelectedJob = row;
+        vm.Formats.Single(format => format.Id == "txt").IsSelected = true;
+        Directory.CreateDirectory(Path.ChangeExtension(row.Path, ".srt"));
+
+        await vm.ExportFilesCommand.ExecuteAsync(null);
+
+        var written = Path.ChangeExtension(row.Path, ".txt");
+        Assert.True(File.Exists(written));
+        Assert.Equal(written, Assert.Single(row.OutputFiles));
+        Assert.Contains("Wrote 1 file before export failed", vm.ExportNotice, StringComparison.Ordinal);
+    }
+
     private static JobViewModel CompletedRecording(string name, bool withVersions = false)
     {
         var directory = TestTemp.NewDirectory("uindosill-export-completion");

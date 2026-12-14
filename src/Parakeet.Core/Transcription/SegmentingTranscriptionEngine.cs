@@ -87,11 +87,11 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
         // One detector stream per recording, at the recording's own rate, closed with it: the
         // detector keeps context and state across windows, and two files sharing one stream would
         // have the second's first second judged in the light of the first's last.
-        using var detectorStream = options.SpeechDetector?.Open(audio.SampleRate);
+        using var detectorStream = vad.Enabled ? options.SpeechDetector?.Open(audio.SampleRate) : null;
         var segmenter = new StreamingSegmenter(audio.SampleRate, vad, detectorStream);
 
-        var completed = new List<AudioSegment>();
-        var batch = new List<AudioSegment>(BatchSize);
+        var batchSize = BatchSize;
+        var batch = new List<AudioSegment>(batchSize);
         var segmentsDecoded = 0;
 
         progress?.Report(new TranscriptionProgress
@@ -100,34 +100,22 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
             Total = audio.Duration,
         });
 
-        await foreach (var block in audio.ReadAsync(ct).ConfigureAwait(false))
+        await foreach (var segment in ReadSegmentsAsync().ConfigureAwait(false))
         {
-            ct.ThrowIfCancellationRequested();
-
-            completed.Clear();
-            segmenter.Push(block.Span, completed);
-
-            foreach (var segment in completed)
+            batch.Add(segment);
+            if (batch.Count < batchSize)
             {
-                batch.Add(segment);
-                if (batch.Count < BatchSize)
-                {
-                    continue;
-                }
-
-                await foreach (var result in DecodeBatchAsync(batch, options, audio.Duration, progress, ct).ConfigureAwait(false))
-                {
-                    yield return result;
-                }
-
-                segmentsDecoded += batch.Count;
-                batch.Clear();
+                continue;
             }
-        }
 
-        completed.Clear();
-        segmenter.Flush(completed);
-        batch.AddRange(completed);
+            await foreach (var result in DecodeBatchAsync(batch, options, audio.Duration, progress, ct).ConfigureAwait(false))
+            {
+                yield return result;
+            }
+
+            segmentsDecoded += batch.Count;
+            batch.Clear();
+        }
 
         var report = segmenter.CreateReport();
         OnSegmentationCompleted(report);
@@ -151,6 +139,31 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
             SegmentsCompleted = segmentsDecoded,
             SegmentsTotal = segmentsDecoded,
         });
+
+        async IAsyncEnumerable<AudioSegment> ReadSegmentsAsync()
+        {
+            var completed = new List<AudioSegment>();
+            await foreach (var block in audio.ReadAsync(ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                completed.Clear();
+                segmenter.Push(block.Span, completed);
+                foreach (var segment in completed)
+                {
+                    yield return segment;
+                }
+            }
+
+            // The final partial frame can force a cap cut and leave a separate tail.
+            // Feed both through the same batch limit as segments emitted during the read.
+            ct.ThrowIfCancellationRequested();
+            completed.Clear();
+            segmenter.Flush(completed);
+            foreach (var segment in completed)
+            {
+                yield return segment;
+            }
+        }
     }
 
     private async IAsyncEnumerable<TranscriptSegment> DecodeBatchAsync(

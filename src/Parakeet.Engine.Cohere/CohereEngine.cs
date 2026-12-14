@@ -16,6 +16,8 @@ public sealed class CohereException : Exception
     public CohereException() { }
     public CohereException(string message) : base(message) { }
     public CohereException(string message, Exception innerException) : base(message, innerException) { }
+    internal CohereException(string message, int nativeStatus) : base(message) => NativeStatus = nativeStatus;
+    internal int? NativeStatus { get; }
 }
 
 public sealed record CohereOptions
@@ -95,49 +97,104 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
 
     private ModelHandle Load(CancellationToken ct)
     {
-        if (_options.Backend == ComputeBackend.Vulkan && _options.DisableVulkanBFloat16
-            && !NativeEnvironment.IsSet(VulkanDisableBFloat16Variable))
+        var backend = TranscribeNativeLibrary.EnsureLoaded(
+            _options.Backend, _options.NativeDirectory, _options.AllowBackendFallback, ConfigureVulkan);
+        return LoadWithCpuFallback(backend, _options.AllowBackendFallback, LoadModelFile, model => FinishLoad(model, ct), ct);
+    }
+
+    private ModelHandle LoadModelFile(Backend backend)
+    {
+        transcribe_model_load_params_init(out var p);
+        p.Backend = backend;
+        var status = transcribe_model_load_file(_options.ModelPath, p, out var model);
+        if (status != 0)
+        {
+            model.Dispose();
+            Check(status, $"load '{_options.ModelPath}' as a transcribe.cpp GGUF on {backend}");
+        }
+
+        return model;
+    }
+
+    private void FinishLoad(ModelHandle model, CancellationToken ct)
+    {
+        var arch = Marshal.PtrToStringUTF8(transcribe_model_arch_string(model));
+        if (arch != "cohere_v2")
+        {
+            throw new CohereException($"Expected a Cohere Transcribe 2 GGUF (cohere_v2), found '{arch}'.");
+        }
+
+        var actual = ParseBackend(Marshal.PtrToStringUTF8(transcribe_model_backend(model)));
+        if (!_options.AllowBackendFallback && actual != _options.Backend)
+        {
+            throw new CohereException($"Requested {_options.Backend}, but the model loaded on {actual}.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        TimeSpan? warmUpDuration = null;
+        if (_options.WarmUp)
+        {
+            var samples = new float[8000];
+            AudioMath.FillDither(samples);
+            var clip = new AudioSegment
+            {
+                Index = 0, Start = TimeSpan.Zero, SampleRate = 16000, Samples = samples, SpeechDetected = false,
+            };
+            var start = Stopwatch.GetTimestamp();
+            Decode(model, [clip], TranscriptionOptions.Default, ct);
+            warmUpDuration = Stopwatch.GetElapsedTime(start);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        WarmUpDuration = warmUpDuration;
+        _capabilities = _capabilities with { Backend = actual };
+    }
+
+    private void ConfigureVulkan()
+    {
+        if (_options.DisableVulkanBFloat16 && !NativeEnvironment.IsSet(VulkanDisableBFloat16Variable))
         {
             VulkanBFloat16WorkaroundApplied = NativeEnvironment.Set(VulkanDisableBFloat16Variable, "1");
         }
+    }
 
-        var backend = TranscribeNativeLibrary.EnsureLoaded(_options.Backend, _options.NativeDirectory, _options.AllowBackendFallback);
-        transcribe_model_load_params_init(out var p);
-        p.Backend = backend;
-        Check(transcribe_model_load_file(_options.ModelPath, p, out var model),
-            $"load '{_options.ModelPath}' as a transcribe.cpp GGUF");
+    internal static ModelHandle LoadWithCpuFallback(
+        Backend backend, bool allowFallback, Func<Backend, ModelHandle> loadFile, Action<ModelHandle> finishLoad,
+        CancellationToken ct)
+    {
+        ModelHandle Attempt(Backend candidate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var model = loadFile(candidate);
+            try
+            {
+                finishLoad(model);
+                return model;
+            }
+            catch
+            {
+                model.Dispose();
+                throw;
+            }
+        }
+
         try
         {
-            var arch = Marshal.PtrToStringUTF8(transcribe_model_arch_string(model));
-            if (arch != "cohere_v2")
-            {
-                throw new CohereException($"Expected a Cohere Transcribe 2 GGUF (cohere_v2), found '{arch}'.");
-            }
-
-            var actual = ParseBackend(Marshal.PtrToStringUTF8(transcribe_model_backend(model)));
-            if (!_options.AllowBackendFallback && actual != _options.Backend)
-            {
-                throw new CohereException($"Requested {_options.Backend}, but the model loaded on {actual}.");
-            }
-
-            ct.ThrowIfCancellationRequested();
-            if (_options.WarmUp)
-            {
-                var samples = new float[8000];
-                AudioMath.FillDither(samples);
-                var clip = new AudioSegment { Index = 0, Start = TimeSpan.Zero, SampleRate = 16000, Samples = samples };
-                var start = Stopwatch.GetTimestamp();
-                Decode(model, [clip], TranscriptionOptions.Default, ct);
-                WarmUpDuration = Stopwatch.GetElapsedTime(start);
-            }
-
-            _capabilities = _capabilities with { Backend = actual };
-            return model;
+            return Attempt(backend);
         }
-        catch
+        catch (CohereException gpuFailure) when (allowFallback && backend != Backend.Cpu
+            && gpuFailure.NativeStatus is OutOfMemory or BackendFailure)
         {
-            model.Dispose();
-            throw;
+            try
+            {
+                return Attempt(Backend.Cpu);
+            }
+            catch (CohereException cpuFailure)
+            {
+                throw new CohereException(
+                    $"{cpuFailure.Message} The initial {backend} attempt failed: {gpuFailure.Message}",
+                    new AggregateException(gpuFailure, cpuFailure));
+            }
         }
     }
 
@@ -174,6 +231,34 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
         return samples.ToArray();
     }
 
+    internal static List<(int BatchIndex, ReadOnlyMemory<float> Samples)> PrepareDecodeBatch(
+        IReadOnlyList<AudioSegment> batch, CancellationToken ct)
+    {
+        const int MinimumDecodeSamples = 320;
+        var prepared = new List<(int, ReadOnlyMemory<float>)>(batch.Count);
+        for (var i = 0; i < batch.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var segment = batch[i];
+            // A VAD segment can be cut inside a retained pause. With an explicit language,
+            // the recognizer can produce words even when every input sample is exactly zero.
+            if (segment.SpeechDetected && AudioMath.IsDigitalSilence(segment.Samples.Span))
+            {
+                continue;
+            }
+
+            var pcm = ToMono16K(segment);
+            // The pinned native frontend requires two 160-sample hops at 16 kHz.
+            // As in its long-form path, an undersized remainder carries no decoded text.
+            if (pcm.Length >= MinimumDecodeSamples)
+            {
+                prepared.Add((i, pcm));
+            }
+        }
+
+        return prepared;
+    }
+
     [UnmanagedCallersOnly]
     private static byte ShouldAbort(nint state) =>
         GCHandle.FromIntPtr(state).Target is CancellationToken { IsCancellationRequested: true } ? (byte)1 : (byte)0;
@@ -186,10 +271,19 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
             throw new NotSupportedException("Cohere Transcribe 2 does not accept decoder head or beam search overrides.");
         }
 
+        var prepared = PrepareDecodeBatch(batch, ct);
+        var results = new DecodedSegment[batch.Count];
+        Array.Fill(results, new DecodedSegment { Text = "" });
+        ct.ThrowIfCancellationRequested();
+        if (prepared.Count == 0)
+        {
+            return results;
+        }
+
         var session = model.Session(DecodeThreadPlanner.Recommended(options.ThreadCount));
-        var pins = new MemoryHandle[batch.Count];
-        var pointers = new nint[batch.Count];
-        var lengths = new int[batch.Count];
+        var pins = new MemoryHandle[prepared.Count];
+        var pointers = new nint[prepared.Count];
+        var lengths = new int[prepared.Count];
         var language = options.Language?.Trim().ToLowerInvariant();
         transcribe_run_params_init(out var p);
         p.Timestamps = options.WordTimestamps ? 3 : 0; // WORD or NONE
@@ -198,10 +292,10 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
         var cancellation = GCHandle.Alloc(ct);
         try
         {
-            for (var i = 0; i < batch.Count; ++i)
+            for (var i = 0; i < prepared.Count; ++i)
             {
                 ct.ThrowIfCancellationRequested();
-                var pcm = ToMono16K(batch[i]);
+                var pcm = prepared[i].Samples;
                 pins[i] = pcm.Pin();
                 pointers[i] = (nint)pins[i].Pointer;
                 lengths[i] = pcm.Length;
@@ -211,23 +305,24 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
             fixed (nint* pcm = pointers)
             fixed (int* sizes = lengths)
             {
-                var status = transcribe_run_batch(session, (float**)pcm, sizes, batch.Count, p);
+                var status = transcribe_run_batch(session, (float**)pcm, sizes, prepared.Count, p);
                 ct.ThrowIfCancellationRequested();
                 Check(status, "decode audio");
             }
 
-            if (transcribe_batch_n_results(session) != batch.Count)
+            if (transcribe_batch_n_results(session) != prepared.Count)
             {
                 throw new CohereException("Unexpected number of results from transcribe.cpp.");
             }
 
-            var results = new DecodedSegment[batch.Count];
-            for (var i = 0; i < batch.Count; ++i)
+            for (var i = 0; i < prepared.Count; ++i)
             {
-                Check(transcribe_batch_status(session, i), $"decode segment {batch[i].Index}");
+                var batchIndex = prepared[i].BatchIndex;
+                var segment = batch[batchIndex];
+                Check(transcribe_batch_status(session, i), $"decode segment {segment.Index}");
                 var text = Marshal.PtrToStringUTF8(transcribe_batch_full_text(session, i)) ?? "";
-                var words = options.WordTimestamps ? ReadWords(session, i, batch[i].Duration) : [];
-                results[i] = Result(text, words);
+                var words = options.WordTimestamps ? ReadWords(session, i, segment.Duration) : [];
+                results[batchIndex] = Result(text, words);
             }
 
             return results;

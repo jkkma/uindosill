@@ -42,7 +42,7 @@ public sealed class MediaFoundationAudioSource : IAudioSource
 
     public int SampleRate { get; }
 
-    public TimeSpan? Duration { get; }
+    public TimeSpan? Duration { get; private set; }
 
     public static MediaFoundationAudioSource Open(string path, AudioFormatDetection detection)
     {
@@ -76,6 +76,7 @@ public sealed class MediaFoundationAudioSource : IAudioSource
         var interleaved = new float[FramesPerRead * _channels];
         var mono = new float[FramesPerRead];
         var scale = 1f / _channels;
+        long framesRead = 0;
 
         while (true)
         {
@@ -86,10 +87,14 @@ public sealed class MediaFoundationAudioSource : IAudioSource
             var read = await Task.Run(() => _samples.Read(interleaved, 0, interleaved.Length), ct).ConfigureAwait(false);
             if (read == 0)
             {
+                // Compressed media can advertise an edited or rounded duration while the
+                // decoder yields a different sample count. Record the timeline ASR consumed.
+                Duration = AudioMath.SamplesToTime(framesRead, SampleRate);
                 break;
             }
 
             var frames = read / _channels;
+            framesRead += frames;
             for (var frame = 0; frame < frames; frame++)
             {
                 var sum = 0f;

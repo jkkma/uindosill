@@ -61,7 +61,10 @@ public sealed record VoiceActivityOptions
     /// <summary>With a speech detector: the probability below which open speech closes. See <see cref="SpeechProbability"/>.</summary>
     public float SilenceProbability { get; init; } = 0.35f;
 
-    /// <summary>Speech must persist this long before a segment opens (rejects clicks).</summary>
+    /// <summary>Speech must be detected for this long before a segment opens, to reject clicks.</summary>
+    /// <remarks>A neural detector can briefly dip below its threshold before the minimum is met.
+    /// Those frames do not count as speech, and their total must stay below both duration minima.
+    /// The energy gate requires continuous speech.</remarks>
     public TimeSpan MinSpeechDuration { get; init; } = TimeSpan.FromMilliseconds(150);
 
     /// <summary>Silence must persist this long before a segment closes (survives stop consonants).</summary>

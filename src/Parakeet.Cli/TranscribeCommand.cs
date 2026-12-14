@@ -20,6 +20,11 @@ internal static class TranscribeCommand
     /// </summary>
     private const string TranslatedInfix = "." + TranslationTarget.LanguageTag;
 
+    private static readonly OptInPass TranscriptExport = new("Transcript export", "some requested transcript files");
+    private static readonly OptInPass TidyTraceExport = new("Tidy trace export", "the tidy trace");
+
+    private sealed record PlannedOutput(string InputPath, string Version, string Path, bool IsTrace = false);
+
     public static async Task<int> RunAsync(CliContext context, ParsedCommandLine parsed, CancellationToken ct)
     {
         if (parsed.Positionals.Count == 0)
@@ -60,12 +65,7 @@ internal static class TranscribeCommand
             _ => OverwritePolicy.Rename,
         };
 
-        // The speech detector, resolved before the ASR engine for the reason the diariser is below:
-        // "download the speech-detection model" is the answer to --vad neural, and it should arrive
-        // before the ASR weights load rather than after. One detector for the whole command —
-        // every file opens its own stream on it — disposed with the command.
-        using var speechDetector = SpeechDetectorFactory.Create(context, parsed);
-        var options = BuildOptions(parsed) with { SpeechDetector = speechDetector };
+        var options = BuildOptions(parsed);
         var quiet = parsed.HasFlag("quiet");
         var speakerOptions = BuildSpeakerOptions(parsed);
         var translationOptions = BuildTranslationOptions(parsed);
@@ -77,6 +77,81 @@ internal static class TranscribeCommand
                 "-f rttm carries speaker turns, and there are none without --speakers; an empty .rttm would be written. " +
                 "Add --speakers or drop the format.");
         }
+
+        var jobs = parsed.Positionals
+            .Select(path => new TranscriptionJob
+            {
+                InputPath = path,
+                Formats = formats,
+                OutputDirectory = parsed.Value("out"),
+                Overwrite = overwrite,
+
+                // What makes a translated run's output its own rather than the transcription run's.
+                StemSuffix = translationOptions is null ? string.Empty : TranslatedInfix,
+            })
+            .ToList();
+
+        // Every destination, including the tidy beside each primary document and the spoken
+        // fallback when translation fails. Checking only the primary stems let a.wav's tidy
+        // overwrite a.tidy.wav's transcript. Include extensions too: .words.vtt can collide with
+        // a plain .vtt from another input even when their stems differ. As with the existing
+        // batch collision refusal, this is checked before decoding under every overwrite policy.
+        var traces = PlanTraceFiles(jobs, parsed.Value("tidy-trace")).ToList();
+        var planned = PlanOutputFiles(jobs, tidyOptions is not null, translationOptions is not null)
+            .Concat(traces).ToList();
+        var inputPaths = jobs.SelectMany(job => TranscriptOutputPath.ForRead(job.InputPath)
+            .Select(path => (Path: path, job.InputPath)))
+            .ToLookup(input => input.Path, TranscriptOutputPath.Comparer);
+
+        // A trace replaces an existing file at its explicit destination. A normal export can
+        // instead rename or skip when it meets an input, depending on the selected policy.
+        if (parsed.Value("tidy-trace") is { Length: > 0 } traceBase
+            && inputPaths[TranscriptOutputPath.ForWrite(traceBase)].FirstOrDefault().InputPath is { } traceInput)
+        {
+            throw new CliUsageException($"The tidy trace path '{traceBase}' is an input recording ('{traceInput}'). Choose a different --tidy-trace path.");
+        }
+
+        foreach (var output in planned.Where(output => output.IsTrace || overwrite == OverwritePolicy.Overwrite))
+        {
+            if (inputPaths[TranscriptOutputPath.ForWrite(output.Path)].FirstOrDefault().InputPath is { } input)
+            {
+                throw new CliUsageException($"The {output.Version} from '{output.InputPath}' would overwrite the input recording '{input}' at '{output.Path}'. Choose a different output path.");
+            }
+        }
+
+        foreach (var trace in traces)
+        {
+            ValidateTraceDestination(trace.Path);
+        }
+
+        var outputCollisions = planned
+            .GroupBy(output => TranscriptOutputPath.ForWrite(output.Path), TranscriptOutputPath.Comparer)
+            .Where(group => group.Count() > 1);
+        foreach (var collision in outputCollisions)
+        {
+            var remedy = collision.Any(output => output.IsTrace)
+                ? "Choose a different --tidy-trace path or output directory."
+                : "Give the inputs different names, run them separately, or give each its own --out directory.";
+            context.WriteError(
+                $"{string.Join(" and ", collision.Select(output => $"The {output.Version} from '{output.InputPath}'"))} " +
+                $"would be written to the same file: {collision.Key}. {remedy}");
+            return ExitCodes.UsageError;
+        }
+
+        // A renamed output could reach a later input or trace even when its preferred name was
+        // checked above. Reserve those paths for the writer as well.
+        var reserved = inputPaths.Select(group => group.Key)
+            .Concat(traces.Select(trace => TranscriptOutputPath.ForWrite(trace.Path)))
+            .ToHashSet(TranscriptOutputPath.Comparer);
+        jobs = jobs.Select(job => job with { ReservedOutputPaths = reserved }).ToList();
+        var tracePaths = traces.ToDictionary(trace => trace.InputPath, trace => trace.Path, TranscriptOutputPath.Comparer);
+
+        // The speech detector, resolved before the ASR engine for the reason the diariser is below:
+        // "download the speech-detection model" is the answer to --vad neural, and it should arrive
+        // before the ASR weights load rather than after. One detector for the whole command —
+        // every file opens its own stream on it — disposed with the command.
+        using var speechDetector = SpeechDetectorFactory.Create(context, parsed);
+        options = options with { SpeechDetector = speechDetector };
 
         // Resolved before anything else, for the same reason the diariser is: the answer to
         // "--translate, and this build has no translator" is not a message about the ASR weights,
@@ -108,39 +183,7 @@ internal static class TranscribeCommand
             });
         }
 
-        var jobs = parsed.Positionals
-            .Select(path => new TranscriptionJob
-            {
-                InputPath = path,
-                Formats = formats,
-                OutputDirectory = parsed.Value("out"),
-                Overwrite = overwrite,
-
-                // What makes a translated run's output its own rather than the transcription run's.
-                StemSuffix = translationOptions is null ? string.Empty : TranslatedInfix,
-            })
-            .ToList();
-
-        // Every destination, including the tidy beside each primary document and the spoken
-        // fallback when translation fails. Checking only the primary stems let a.wav's tidy
-        // overwrite a.tidy.wav's transcript. Include extensions too: .words.vtt can collide with
-        // a plain .vtt from another input even when their stems differ. As with the existing
-        // batch collision refusal, this is checked before decoding under every overwrite policy.
-        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var outputCollisions = PlanOutputFiles(jobs, tidyOptions is not null, translationOptions is not null)
-            .GroupBy(output => output.Path, pathComparer)
-            .Where(group => group.Count() > 1);
-        foreach (var collision in outputCollisions)
-        {
-            context.WriteError(
-                $"{string.Join(" and ", collision.Select(output => $"The {output.Version} from '{output.InputPath}'"))} " +
-                $"would be written to the same file: {collision.Key}. " +
-                "Give the inputs different names, run them separately, or give each its own " +
-                "--out directory.");
-            return ExitCodes.UsageError;
-        }
-
-        var requestedBackend = EngineFactory.ParseBackend(parsed.Value("backend"));
+        var requestedBackend = EngineFactory.ParseBackend(parsed.Value("backend"), parsed.Value("native-dir"));
 
         await using var engine = EngineFactory.Create(context, new EngineRequest
         {
@@ -213,17 +256,16 @@ internal static class TranscribeCommand
             }
         }
 
-        var tidyTracePath = parsed.Value("tidy-trace");
         var runner = new BatchTranscriptionRunner((job, progress, token) => RunOneAsync(
             context, engine, EnsureEngineLoadedAsync, labeller, translator, job, options, speakerOptions,
-            translationOptions, tidier, tidyOptions, progress, quiet, token, tidyTracePath));
+            translationOptions, tidier, tidyOptions, progress, quiet, token, tracePaths.GetValueOrDefault(job.InputPath)));
 
         var results = await runner.RunAsync(jobs, progress: null, ct).ConfigureAwait(false);
 
         return Report(context, results, quiet);
     }
 
-    private static IEnumerable<(string InputPath, string Version, string Path)> PlanOutputFiles(
+    private static IEnumerable<PlannedOutput> PlanOutputFiles(
         IReadOnlyList<TranscriptionJob> jobs, bool tidy, bool translate)
     {
         foreach (var job in jobs)
@@ -250,9 +292,51 @@ internal static class TranscribeCommand
                 var stem = Path.GetFileNameWithoutExtension(version.InputPath) + version.StemSuffix;
                 foreach (var format in version.Formats)
                 {
-                    yield return (version.InputPath, name,
+                    yield return new PlannedOutput(version.InputPath, name,
                         Path.Combine(directory, stem + TranscriptFormats.Get(format).FileExtension));
                 }
+            }
+        }
+    }
+
+    private static IEnumerable<PlannedOutput> PlanTraceFiles(IReadOnlyList<TranscriptionJob> jobs, string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            yield break;
+        }
+
+        path = Path.GetFullPath(path);
+        if (jobs.Count == 1)
+        {
+            yield return new PlannedOutput(jobs[0].InputPath, "tidy trace", path, IsTrace: true);
+            yield break;
+        }
+
+        var directory = Path.GetDirectoryName(path) ?? ".";
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var extension = Path.GetExtension(path);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var name = string.Create(CultureInfo.InvariantCulture, $"{stem} ({i + 1}){extension}");
+            yield return new PlannedOutput(jobs[i].InputPath, "tidy trace", Path.Combine(directory, name), IsTrace: true);
+        }
+    }
+
+    private static void ValidateTraceDestination(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            throw new CliUsageException($"The tidy trace destination '{path}' is a directory. Choose a file path for --tidy-trace.");
+        }
+
+        for (var directory = Path.GetDirectoryName(path);
+            directory is not null && !Directory.Exists(directory);
+            directory = Path.GetDirectoryName(directory))
+        {
+            if (File.Exists(directory))
+            {
+                throw new CliUsageException($"The tidy trace directory '{directory}' is a file. Choose a different --tidy-trace path.");
             }
         }
     }
@@ -759,6 +843,7 @@ internal static class TranscribeCommand
         // document's edit with the spoken document's speakers put on it.
         TranscriptDocument? tidied = null;
         string? tidyWarning = null;
+        TimeSpan? tidyCompleteAt = null;
         if (stage is not null && tidier is not null)
         {
             TidySummary? summary = null;
@@ -776,6 +861,7 @@ internal static class TranscribeCommand
             {
                 tidied = result;
                 tidyWarning = summary?.Describe();
+                tidyCompleteAt = stage.Elapsed;
             }
             else
             {
@@ -783,12 +869,6 @@ internal static class TranscribeCommand
                 context.WriteError($"{job.InputPath}: {failure.Describe()}");
             }
 
-            if (tidyTracePath is { Length: > 0 })
-            {
-                await TidyTraceWriter.WriteAsync(
-                    tidyTracePath, stage, tidyOptions!, raw.Segments.Count, transcriptCompleteAt ?? TimeSpan.Zero,
-                    failure is null ? stage.Elapsed : null, ct).ConfigureAwait(false);
-            }
         }
 
         if (!quiet && context.Interactive)
@@ -801,15 +881,44 @@ internal static class TranscribeCommand
         // Written as what it is: a transcript the translation failed on is the spoken one and goes
         // under the plain name rather than the .en one that promises English, and one the speaker
         // pass failed on has no turns for an .rttm to carry.
-        var files = await TranscriptWriter.WriteAsync(document, job.WithoutFailedPasses(failures), ct: ct)
-            .ConfigureAwait(false);
-
-        // And the tidied version beside it, under the .tidy infix, when there is one. The plain
-        // files above are what they always were; this never replaces them.
-        if (tidied is not null)
+        var files = new List<string>();
+        try
         {
-            var tidyFiles = await TranscriptWriter.WriteAsync(tidied, job.ForTidiedVersion(), ct: ct).ConfigureAwait(false);
-            files = [.. files, .. tidyFiles];
+            await TranscriptWriter.WriteAsync(document, job.WithoutFailedPasses(failures), ct: ct, onWritten: files.Add)
+                .ConfigureAwait(false);
+
+            if (tidied is not null)
+            {
+                await TranscriptWriter.WriteAsync(tidied, job.ForTidiedVersion(), ct: ct, onWritten: files.Add)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (files.Count > 0 && exception is IOException or UnauthorizedAccessException)
+        {
+            RecordOutputFailure(TranscriptExport, exception);
+        }
+
+        // Save the user's transcripts before optional diagnostics. A trace I/O error is a
+        // partial failure and must keep both the files already written and their reporting.
+        if (stage is not null && tidyTracePath is { Length: > 0 })
+        {
+            try
+            {
+                await TidyTraceWriter.WriteAsync(
+                    tidyTracePath, stage, tidyOptions!, raw.Segments.Count, transcriptCompleteAt ?? TimeSpan.Zero,
+                    tidyCompleteAt, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                RecordOutputFailure(TidyTraceExport, exception);
+            }
+        }
+
+        void RecordOutputFailure(OptInPass pass, Exception exception)
+        {
+            var failure = new PassFailure(pass, exception.Message, exception);
+            failures.Add(failure);
+            context.WriteError($"{job.InputPath}: {failure.Describe()}");
         }
 
         return new JobResult

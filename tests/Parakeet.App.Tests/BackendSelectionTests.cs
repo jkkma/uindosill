@@ -100,6 +100,30 @@ public class BackendSelectionTests
     }
 
     [Fact]
+    public void StandardPackageOmitsCudaAndPreservesTheSavedPreferenceForTheCudaPackage()
+    {
+        var path = TempSettingsPath();
+        try
+        {
+            var settings = new AppSettingsStore(path);
+            Assert.True(settings.Save(new AppSettings { Backend = ComputeBackend.Cuda }));
+
+            var standard = NewViewModel(settings, ComputeBackend.Cpu, ComputeBackend.Vulkan);
+            Assert.Equal(ComputeBackend.Vulkan, standard.Backend);
+            Assert.DoesNotContain(ComputeBackend.Cuda, standard.Backends);
+            Assert.Equal(ComputeBackend.Cuda, settings.Load().Backend);
+
+            var cuda = NewViewModel(settings, ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda);
+            Assert.Equal(ComputeBackend.Cuda, cuda.Backend);
+            Assert.Contains(ComputeBackend.Cuda, cuda.Backends);
+        }
+        finally
+        {
+            Cleanup(path);
+        }
+    }
+
+    [Fact]
     public void ChoosingABackendRemembersIt()
     {
         var path = TempSettingsPath();

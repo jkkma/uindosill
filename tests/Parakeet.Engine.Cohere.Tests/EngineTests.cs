@@ -92,6 +92,59 @@ public class EngineTests
     }
 
     [Fact]
+    public void NativeBatchSkipsOnlyClipsBelowTheResampledMinimumAndRetainsTheirOriginalSlots()
+    {
+        var batch = new[]
+        {
+            Segment(41, 16000, 319),
+            Segment(42, 16000, 320),
+            Segment(43, 48000, 957), // 319 samples after conversion.
+            Segment(44, 48000, 960), // Exactly 320 samples after conversion.
+        };
+
+        var prepared = CohereEngine.PrepareDecodeBatch(batch, default);
+
+        Assert.Equal(new[] { 1, 3 }, prepared.Select(clip => clip.BatchIndex));
+        Assert.Equal(batch[1].Samples, prepared[0].Samples);
+        Assert.Equal(320, prepared[1].Samples.Length);
+        Assert.Equal(TimeSpan.FromMilliseconds(20), batch[3].Duration);
+    }
+
+    [Fact]
+    public void AllShortClipsLeaveNothingToSendToTheNativeBatch()
+    {
+        var batch = new[] { Segment(0, 16000, 0), Segment(1, 48000, 1), Segment(2, 8000, 159) };
+
+        Assert.Empty(CohereEngine.PrepareDecodeBatch(batch, default));
+        Assert.Throws<OperationCanceledException>(() => CohereEngine.PrepareDecodeBatch(batch, new(true)));
+    }
+
+    [Fact]
+    public void ExactSilenceIsSkippedOnlyInVadSegmentsAndLeavesOtherSlotsInOrder()
+    {
+        var silentVad = Segment(0, 16000, 960, level: 0f);
+        var veryQuietVad = Segment(1, 16000, 960, level: 1e-10f);
+        var resampledSilentVad = Segment(2, 48000, 2880, level: 0f);
+        var silentFixedWindow = Segment(3, 16000, 960, level: 0f, speechDetected: false);
+
+        var prepared = CohereEngine.PrepareDecodeBatch([silentVad, veryQuietVad, resampledSilentVad, silentFixedWindow], default);
+
+        Assert.Equal(new[] { 1, 3 }, prepared.Select(clip => clip.BatchIndex));
+        Assert.Equal(veryQuietVad.Samples, prepared[0].Samples);
+        Assert.Equal(silentFixedWindow.Samples, prepared[1].Samples);
+        Assert.Empty(CohereEngine.PrepareDecodeBatch([silentVad, resampledSilentVad], default));
+    }
+
+    private static AudioSegment Segment(int index, int rate, int sampleCount, float level = 0.5f, bool speechDetected = true) => new()
+    {
+        Index = index,
+        SampleRate = rate,
+        Start = TimeSpan.FromSeconds(index),
+        Samples = Enumerable.Repeat(level, sampleCount).ToArray(),
+        SpeechDetected = speechDetected,
+    };
+
+    [Fact]
     public void WordsUseMillisecondsWithoutInventingConfidenceOrRunningPastTheCut()
     {
         var cut = TimeSpan.FromMilliseconds(437);

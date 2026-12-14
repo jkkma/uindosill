@@ -35,6 +35,7 @@ public sealed class StreamingSegmenter
     private readonly int _frameSamples;
     private readonly int _minSpeechFrames;
     private readonly int _minSilenceFrames;
+    private readonly int _onsetGapLimit;
     private readonly int _preRollFrames;
     private readonly int _postRollFrames;
     private readonly int _maxSegmentFrames;
@@ -49,15 +50,18 @@ public sealed class StreamingSegmenter
     private long _bufferStartSample;
     private long _totalSamples;
     private State _state = State.Idle;
-    private int _speechRun;
+    private int _onsetSpeechFrames;
+    private int _onsetFrames;
     private int _silenceRun;
+    private int _leadingFrames;
+    private bool _lastFrameWasSpeech;
     private int _nextIndex;
     private long _segmentedSamples;
-    private long _speechFrames;
+    private long _speechSamples;
     private bool _digitalSilence = true;
     private float _peak;
     private float _noiseFloorDb;
-    private long _unsegmentedAudibleFrames;
+    private long _unsegmentedAudibleSamples;
     private bool _lastEmitReachedBufferEnd;
 
     /// <summary>The speech detector in place of the gate, or null for the gate.</summary>
@@ -94,13 +98,14 @@ public sealed class StreamingSegmenter
         _options = options ?? VoiceActivityOptions.Default;
         _options.Validate();
         _sampleRate = sampleRate;
-        _detector = detector;
+        _detector = _options.Enabled ? detector : null;
 
         _frameSamples = Math.Max(1, (int)Math.Round(_options.FrameLength.TotalSeconds * sampleRate));
         _partialFrame = new float[_frameSamples];
 
         _minSpeechFrames = FramesFor(_options.MinSpeechDuration, minimum: 1);
         _minSilenceFrames = FramesFor(_options.MinSilenceDuration, minimum: 1);
+        _onsetGapLimit = Math.Min(_minSpeechFrames, _minSilenceFrames);
         _preRollFrames = FramesFor(_options.PaddingBefore, minimum: 0);
         _postRollFrames = FramesFor(_options.PaddingAfter, minimum: 0);
         // Round down so the final whole frame cannot extend a decode past the cap.
@@ -118,8 +123,8 @@ public sealed class StreamingSegmenter
         _noiseFloorDb = _options.AbsoluteThresholdDb - _options.SpeechMarginDb;
     }
 
-    /// <summary>Frames whose energy sat above the speech threshold.</summary>
-    public TimeSpan SpeechDuration => AudioMath.SamplesToTime(_speechFrames * _frameSamples, _sampleRate);
+    /// <summary>Audio in frames classified as speech by the detector or energy gate.</summary>
+    public TimeSpan SpeechDuration => AudioMath.SamplesToTime(_speechSamples, _sampleRate);
 
     /// <summary>Running estimate of the noise floor, in dBFS.</summary>
     public float NoiseFloorDb => _noiseFloorDb;
@@ -145,7 +150,7 @@ public sealed class StreamingSegmenter
 
             if (_partialCount == _frameSamples)
             {
-                ProcessFrame(_partialFrame, completed);
+                ProcessFrame(_partialFrame, _partialCount, completed);
                 _partialCount = 0;
             }
         }
@@ -168,13 +173,18 @@ public sealed class StreamingSegmenter
             // as every other frame rather than exaggerated by a short window.
             padding = _frameSamples - _partialCount;
             Array.Clear(_partialFrame, _partialCount, padding);
-            ProcessFrame(_partialFrame, completed);
+            ProcessFrame(_partialFrame, _partialCount, completed);
             _partialCount = 0;
         }
 
-        if (_state == State.Speech || _speechRun > 0)
+        var hasOpenSpeech = _state == State.Speech && (!_options.Enabled || _silenceRun < _frameDb.Count);
+        if (hasOpenSpeech || (_onsetSpeechFrames > 0 && _lastFrameWasSpeech))
         {
             // A short final utterance may still be waiting for the onset threshold.
+            if (_state == State.Idle)
+            {
+                TrimOnsetPreRoll();
+            }
             SplitAtCap(completed);
 
             // In fixed-window mode this branch always holds — every frame is speech by fiat —
@@ -215,8 +225,10 @@ public sealed class StreamingSegmenter
         DropFront(_frameDb.Count);
 
         _state = State.Idle;
-        _speechRun = 0;
+        _onsetSpeechFrames = 0;
+        _onsetFrames = 0;
         _silenceRun = 0;
+        _leadingFrames = 0;
     }
 
     public SegmentationReport CreateReport() => new()
@@ -226,7 +238,7 @@ public sealed class StreamingSegmenter
         TotalAudio = AudioMath.SamplesToTime(_totalSamples, _sampleRate),
         SegmentedAudio = AudioMath.SamplesToTime(_segmentedSamples, _sampleRate),
         SpeechAudio = SpeechDuration,
-        UnsegmentedAudibleAudio = AudioMath.SamplesToTime(_unsegmentedAudibleFrames * _frameSamples, _sampleRate),
+        UnsegmentedAudibleAudio = AudioMath.SamplesToTime(_unsegmentedAudibleSamples, _sampleRate),
         AudibleThresholdDb = _options.AbsoluteThresholdDb,
         IsDigitalSilence = _digitalSilence,
         PeakDb = AudioMath.ToDecibels(_peak),
@@ -253,7 +265,7 @@ public sealed class StreamingSegmenter
         }
     }
 
-    private void ProcessFrame(ReadOnlySpan<float> frame, List<AudioSegment> completed)
+    private void ProcessFrame(ReadOnlySpan<float> frame, int realSamples, List<AudioSegment> completed)
     {
         var db = AudioMath.RmsDecibels(frame);
 
@@ -262,9 +274,8 @@ public sealed class StreamingSegmenter
         var aboveThreshold = UpdateGate(db);
 
         // The detector's answer, with hysteresis: open at one threshold, closed only below a lower
-        // one, and a probability between them leaves the state where it was. Asked every frame even
-        // when fixed windows will ignore it, so the model's own context and state run over the
-        // whole recording rather than over whatever frames happened to be consulted.
+        // one, and a probability between them leaves the state where it was. When a detector is
+        // enabled, ask it every frame so its context and state run over the whole recording.
         if (_detector is not null)
         {
             var probability = _detector.Push(frame);
@@ -280,12 +291,12 @@ public sealed class StreamingSegmenter
 
         var detected = _detector is null ? aboveThreshold : _detectorSpeaking;
         var isSpeech = !_options.Enabled || detected;
+        _lastFrameWasSpeech = isSpeech;
 
-        // What the report calls speech is whatever decided the cut: the gate's frames when the gate
-        // cut, the detector's when the detector did.
+        // Report actual speech samples even when the final decision used a zero-padded frame.
         if (detected)
         {
-            _speechFrames++;
+            _speechSamples += realSamples;
         }
 
         _buffer.AddRange(frame);
@@ -338,21 +349,33 @@ public sealed class StreamingSegmenter
     {
         if (isSpeech)
         {
-            _speechRun++;
-            if (_speechRun >= _minSpeechFrames)
+            _onsetSpeechFrames++;
+            _onsetFrames++;
+            if (_onsetSpeechFrames >= _minSpeechFrames)
             {
-                // Open a segment starting pre-roll frames before the onset.
-                var onsetFrame = _frameDb.Count - _speechRun;
-                var keepFrom = Math.Max(0, onsetFrame - _preRollFrames);
-                DropFront(keepFrom);
+                TrimOnsetPreRoll();
                 _state = State.Speech;
+                _onsetSpeechFrames = 0;
+                _onsetFrames = 0;
                 _silenceRun = 0;
             }
 
             return;
         }
 
-        _speechRun = 0;
+        // A neural score can briefly dip within a word. Count only positive frames toward
+        // the minimum and bound the total gaps so isolated events never build up over time.
+        if (_detector is not null && _onsetSpeechFrames > 0)
+        {
+            _onsetFrames++;
+            if (_onsetFrames - _onsetSpeechFrames < _onsetGapLimit)
+            {
+                return;
+            }
+        }
+
+        _onsetSpeechFrames = 0;
+        _onsetFrames = 0;
 
         // Idle: retain only enough tail to serve as pre-roll for a future onset.
         var retain = _preRollFrames + _minSpeechFrames;
@@ -360,6 +383,14 @@ public sealed class StreamingSegmenter
         {
             DropFront(_frameDb.Count - retain);
         }
+    }
+
+    private void TrimOnsetPreRoll()
+    {
+        var onsetFrame = _frameDb.Count - _onsetFrames;
+        // Reserve space for detected speech even when a short cap cannot fit the usual pre-roll.
+        _leadingFrames = Math.Min(onsetFrame, Math.Min(_preRollFrames, _maxSegmentFrames - 1));
+        DropFront(onsetFrame - _leadingFrames);
     }
 
     private void ProcessSpeechFrame(bool isSpeech, List<AudioSegment> completed)
@@ -373,22 +404,25 @@ public sealed class StreamingSegmenter
             _silenceRun++;
         }
 
-        if (_silenceRun >= _minSilenceFrames)
+        var atCap = _frameDb.Count >= _maxSegmentFrames;
+        // A caller can set a cap shorter than the silence threshold. In that case an
+        // entirely silent remainder would otherwise be cut repeatedly before it could close.
+        if (_silenceRun >= _minSilenceFrames || (atCap && _silenceRun == _frameDb.Count))
         {
             var offsetFrame = _frameDb.Count - _silenceRun;
             var endFrame = Math.Min(_frameDb.Count, offsetFrame + _postRollFrames);
 
-            // Long enough to be worth a decode on its own: close it here. Too short, and it keeps
-            // accumulating so the fragment is glued to the next utterance rather than decoded alone
-            // or, worse, dropped — but it falls through to the cap below rather than returning,
-            // because "too short to emit" and "at the cap" are not exclusive: with a minimum
-            // segment length past the speech-plus-padding minimum, the early return let the buffer
-            // grow to three times the cap before 2026-08-22.
-            if (endFrame >= _minSegmentFrames)
+            // Keep a short utterance for the next onset while there is room. At the cap, close
+            // it at its padded end instead of forcing a cut into the silence. If a previous cap
+            // cut already emitted every speech frame, wait idle for the next onset.
+            if (offsetFrame == 0 || endFrame >= _minSegmentFrames || atCap)
             {
-                EmitFrames(endFrame, completed, speechDetected: true);
+                if (offsetFrame > 0)
+                {
+                    EmitFrames(endFrame, completed, speechDetected: true);
+                }
                 _state = State.Idle;
-                _speechRun = 0;
+                _onsetSpeechFrames = 0;
                 _silenceRun = 0;
             }
         }
@@ -399,7 +433,10 @@ public sealed class StreamingSegmenter
         // Onset and pre-roll can already span several short windows when the gate opens.
         while (_frameDb.Count >= _maxSegmentFrames)
         {
-            var cut = FindQuietestFrame(_maxSegmentFrames - _splitSearchFrames, _maxSegmentFrames);
+            // The quietest frame can sit inside the pre-roll. Make the first cut include
+            // detected speech so the decoder never receives a clip made from only that padding.
+            var searchStart = Math.Max(_maxSegmentFrames - _splitSearchFrames, _leadingFrames);
+            var cut = FindQuietestFrame(searchStart, _maxSegmentFrames);
 
             // A cap cut mid-utterance is still detected speech — the clock placed the cut, the
             // detector affirmed the content — so the flag follows the mode, not the cut: in
@@ -459,6 +496,7 @@ public sealed class StreamingSegmenter
         });
 
         _segmentedSamples += sampleCount;
+        _leadingFrames = 0;
         _lastEmitReachedBufferEnd = frameCount == _frameDb.Count;
         TrimFront(frameCount);
     }
@@ -476,7 +514,8 @@ public sealed class StreamingSegmenter
         {
             if (_frameDb[i] >= _options.AbsoluteThresholdDb)
             {
-                _unsegmentedAudibleFrames++;
+                var frameStart = _bufferStartSample + (long)i * _frameSamples;
+                _unsegmentedAudibleSamples += Math.Clamp(_totalSamples - frameStart, 0, _frameSamples);
             }
         }
 

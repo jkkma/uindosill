@@ -115,6 +115,92 @@ public class TidyUnitOptionsTests
     }
 
     [Fact]
+    public async Task TraceCannotReplaceALaterInputInABatch()
+    {
+        using var harness = new Harness();
+        var first = harness.WriteWav("first.wav", (1, true));
+        var later = harness.WriteWav("later.wav", (1, true));
+        var original = await File.ReadAllBytesAsync(later);
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--tidy", "--tidy-trace", later, first, later);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("input recording", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(original, await File.ReadAllBytesAsync(later));
+        Assert.False(File.Exists(Path.ChangeExtension(first, ".txt")));
+    }
+
+    [Theory]
+    [InlineData("clip.json")]
+    [InlineData("clip.tidy.json")]
+    public async Task ATraceCannotShareATranscriptDestination(string name)
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("clip.wav", (1, true));
+        var trace = Path.Combine(harness.Directory, name);
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--tidy", "--tidy-trace", trace, "-f", "json", input);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("tidy trace", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("same file", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.ChangeExtension(input, ".json")));
+        Assert.False(File.Exists(trace));
+    }
+
+    [Fact]
+    public async Task BatchTracesAreNumberedInInputOrder()
+    {
+        using var harness = new Harness();
+        var first = harness.WriteWav("first.wav", (2, true));
+        var second = harness.WriteWav("second.wav", (2, true), (0.6, false), (2, true));
+        var trace = Path.Combine(harness.Directory, "trace.json");
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--tidy", "--tidy-trace", trace, first, second);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.False(File.Exists(trace));
+        using var one = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(harness.Directory, "trace (1).json")));
+        using var two = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(harness.Directory, "trace (2).json")));
+        Assert.Equal(1, one.RootElement.GetProperty("segments").GetInt32());
+        Assert.Equal(2, two.RootElement.GetProperty("segments").GetInt32());
+    }
+
+    [Fact]
+    public async Task TranscriptRenameSkipsAReservedTracePath()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("clip.wav", (1, true));
+        await File.WriteAllTextAsync(Path.ChangeExtension(input, ".json"), "earlier output");
+        var trace = Path.Combine(harness.Directory, "clip (2).json");
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--tidy", "--tidy-trace", trace, "-f", "json", input);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Equal("earlier output", await File.ReadAllTextAsync(Path.ChangeExtension(input, ".json")));
+        using var traceJson = JsonDocument.Parse(await File.ReadAllTextAsync(trace));
+        Assert.Equal("tandem", traceJson.RootElement.GetProperty("shape").GetString());
+        using var transcript = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(harness.Directory, "clip (3).json")));
+        Assert.True(transcript.RootElement.TryGetProperty("text", out _));
+    }
+
+    [Fact]
+    public async Task AnExistingDirectoryIsRejectedAsATraceBeforeTranscription()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("clip.wav", (1, true));
+        var trace = Path.Combine(harness.Directory, "trace.json");
+        Directory.CreateDirectory(trace);
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--tidy", "--tidy-trace", trace, input);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("is a directory", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Using the canned engine", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.ChangeExtension(input, ".txt")));
+    }
+
+    [Fact]
     public async Task TheMeasurementOptionsMeanNothingWithoutTheTidyAndRefuseWhatTheyDoNotKnow()
     {
         using var harness = new Harness();

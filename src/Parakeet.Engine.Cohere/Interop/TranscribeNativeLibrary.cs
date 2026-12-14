@@ -37,13 +37,15 @@ public static class TranscribeNativeLibrary
         yield return Path.Combine(native, "asr");
     }
 
-    public static IReadOnlyList<ComputeBackend> BackendsPresentOnDisk()
+    public static IReadOnlyList<ComputeBackend> BackendsPresentOnDisk() => BackendsPresentOnDisk(null);
+
+    private static IReadOnlyList<ComputeBackend> BackendsPresentOnDisk(string? directory)
     {
         var present = new List<ComputeBackend>();
         foreach (var backend in new[] { ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda })
         {
             var module = FileName("ggml-" + backend.ToString().ToLowerInvariant());
-            if (Directories(backend, null).Any(dir => File.Exists(Path.Combine(dir, FileName(Library)))
+            if (Directories(backend, directory).Any(dir => File.Exists(Path.Combine(dir, FileName(Library)))
                 && (backend == ComputeBackend.Cpu || File.Exists(Path.Combine(dir, module)))))
             {
                 present.Add(backend);
@@ -57,7 +59,8 @@ public static class TranscribeNativeLibrary
         present.Contains(ComputeBackend.Cuda) ? ComputeBackend.Cuda :
         present.Contains(ComputeBackend.Vulkan) || present.Count == 0 ? ComputeBackend.Vulkan : ComputeBackend.Cpu;
 
-    public static ComputeBackend PreferredBackendOnDisk() => PreferredBackend(BackendsPresentOnDisk());
+    public static ComputeBackend PreferredBackendOnDisk(string? directory = null) =>
+        PreferredBackend(BackendsPresentOnDisk(directory));
 
     internal static Backend Request(ComputeBackend backend) => backend switch
     {
@@ -74,7 +77,8 @@ public static class TranscribeNativeLibrary
         return $"transcribe.cpp {ExpectedVersion} from {LoadedPath}";
     }
 
-    internal static Backend EnsureLoaded(ComputeBackend backend, string? directory, bool allowFallback)
+    internal static Backend EnsureLoaded(
+        ComputeBackend backend, string? directory, bool allowFallback, Action? beforeVulkanRegistration = null)
     {
         lock (Gate)
         {
@@ -82,9 +86,23 @@ public static class TranscribeNativeLibrary
             if (_library == 0)
             {
                 var paths = Directories(backend, directory).Select(d => Path.Combine(d, FileName(Library))).ToArray();
+                string? unavailablePath = null;
                 foreach (var path in paths)
                 {
-                    if (File.Exists(path) && TryLoad(path, out _library))
+                    if (!File.Exists(path))
+                    {
+                        continue;
+                    }
+
+                    // A strict request must leave the process free to choose another backend.
+                    // A known standard package has no CUDA module and cannot satisfy strict CUDA.
+                    if (!allowFallback && RegistrationBackend(request, Path.GetDirectoryName(path)!) != request)
+                    {
+                        unavailablePath = path;
+                        continue;
+                    }
+
+                    if (TryLoad(path, out _library))
                     {
                         LoadedPath = path;
                         break;
@@ -93,6 +111,11 @@ public static class TranscribeNativeLibrary
 
                 if (_library == 0)
                 {
+                    if (unavailablePath is not null)
+                    {
+                        throw Unavailable(backend, unavailablePath);
+                    }
+
                     throw new CohereException($"Could not load transcribe.cpp {ExpectedVersion} and its dependencies. " +
                         $"Run scripts/vendor-natives.ps1 (docs/NATIVE-BINARIES.md) or set {DirectoryEnvironmentVariable}. " +
                         $"Paths tried: {string.Join(", ", paths)}");
@@ -104,14 +127,26 @@ public static class TranscribeNativeLibrary
 
             try
             {
+                var backendDirectory = Path.GetDirectoryName(LoadedPath!)!;
+                var registration = RegistrationBackend(request, backendDirectory);
+                if (!allowFallback && registration != request)
+                {
+                    throw Unavailable(backend, LoadedPath!);
+                }
+
                 // transcribe.cpp fixes the allowed backend mask on the first registration.
                 if (_registered is null)
                 {
                     CheckAbi();
-                    Initialise(Path.GetDirectoryName(LoadedPath!)!, request);
-                    _registered = request;
+                    if (registration == Backend.Vulkan)
+                    {
+                        beforeVulkanRegistration?.Invoke();
+                    }
+
+                    Initialise(backendDirectory, registration);
+                    _registered = registration;
                 }
-                else if (_registered != request && request != Backend.Cpu)
+                else if (_registered != registration && request != Backend.Cpu)
                 {
                     throw new CohereException("Restart the application to change the speech recognition backend.");
                 }
@@ -126,7 +161,7 @@ public static class TranscribeNativeLibrary
                     return Backend.Cpu;
                 }
 
-                throw new CohereException($"The {backend} backend is unavailable in {LoadedPath}. Check the modules and driver.");
+                throw Unavailable(backend, LoadedPath!);
             }
             catch (EntryPointNotFoundException ex)
             {
@@ -134,6 +169,18 @@ public static class TranscribeNativeLibrary
             }
         }
     }
+
+    private static CohereException Unavailable(ComputeBackend backend, string path) =>
+        new($"The {backend} backend is unavailable in {path}. Check the modules and driver.");
+
+    internal static Backend RegistrationBackend(Backend request, string directory) =>
+        // A CUDA request can land in the standard dynamic package. Keep its Vulkan module
+        // registered for later use. The current request still resolves to CPU if CUDA is absent.
+        request == Backend.Cuda
+            && File.Exists(Path.Combine(directory, FileName("ggml-vulkan")))
+            && !File.Exists(Path.Combine(directory, FileName("ggml-cuda")))
+                ? Backend.Vulkan
+                : request;
 
     private static bool TryLoad(string path, out nint handle) =>
         NativeLibrary.TryLoad(path, typeof(NativeMethods).Assembly,
@@ -159,6 +206,8 @@ public static class TranscribeNativeLibrary
         p.Directory = Marshal.StringToCoTaskMemUTF8(directory);
         try
         {
+            // CPU is already allowed. When initialization itself fails, the upstream mask is
+            // still fixed and the failure does not describe a recoverable GPU model load.
             Check(transcribe_init_backends_ex(p), $"initialise {backend} modules in '{directory}'");
         }
         finally

@@ -16,6 +16,39 @@ namespace Parakeet.App.Tests;
 
 public class StartupShutdownTests
 {
+    [Fact]
+    public async Task StartIsUnavailableUntilAnIndependentModelLoadCompletes()
+    {
+        var provider = new GatedProvider();
+        var (main, tone) = Create(provider);
+        main.Transcribe.AddFiles([tone]);
+        Assert.True(main.Transcribe.CanStart);
+        var modelLoad = main.Session.LoadAsync(new EngineSelection());
+        await provider.Engine.LoadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.True(main.Session.IsBusy);
+            Assert.False(main.Transcribe.CanStart);
+            Assert.Equal("Wait for the model to finish loading.", main.Transcribe.StartHint);
+
+            var status = main.Transcribe.StatusMessage;
+            await main.Transcribe.StartCommand.ExecuteAsync(null);
+            Assert.Equal(status, main.Transcribe.StatusMessage);
+            Assert.Equal(0, provider.Engine.DecodeCount);
+        }
+        finally
+        {
+            provider.Engine.FinishLoad.TrySetResult();
+            await modelLoad.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(main.Transcribe.CanStart);
+        await main.Transcribe.StartCommand.ExecuteAsync(null);
+        Assert.Equal(1, provider.Engine.DecodeCount);
+        Assert.Equal(Parakeet.Core.Jobs.JobState.Completed, Assert.Single(main.Transcribe.Jobs).State);
+        await main.ShutdownAsync();
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

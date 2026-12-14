@@ -326,7 +326,8 @@ internal static class Commands
                 ValueName = "file",
                 Help = "Write a JSON record of every request the tidy made — what it carried, when it was queued, " +
                        "sent and answered, and whether the check accepted it — with the moments the transcript and " +
-                       "the tidied version were complete. For measuring the tidy's pace; nothing else reads it.",
+                       "the tidied version were complete. A batch writes numbered files such as trace (1).json, " +
+                       "in input order. For measuring the tidy's pace.",
             },
             new OptionSpec
             {
@@ -604,7 +605,7 @@ internal static class Commands
         Details =
             "The first decode pays arena allocation and graph construction, so a warm-up pass runs before anything\n" +
             "is timed and cold load is reported as its own number rather than folded in. Peak working set is\n" +
-            "reported because it is what decides whether a machine can run the model at all.\n\n" +
+            "reported for the whole process. Run separate invocations to compare memory use across batch sizes.\n\n" +
             "The benchmark uses the default CPU thread count.",
     };
 

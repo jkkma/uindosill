@@ -21,4 +21,56 @@ public static class TextOutput
 {
     /// <summary>UTF-8 with no byte order mark.</summary>
     public static Encoding Utf8NoBom { get; } = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>
+    /// Writes beside the final name and moves into place, so a write that stops — cancelled, or
+    /// the disk filling — leaves nothing under the final name.
+    /// </summary>
+    /// <remarks>
+    /// Until 2026-08-22 the content went straight to the final name with a cancellable write, and a
+    /// Ctrl-C mid-write left a truncated transcript that the Rename policy then treated as a finished
+    /// one and wrote the next run beside.
+    /// </remarks>
+    public static async Task WriteAtomicallyAsync(string path, string content, bool overwrite, CancellationToken ct)
+    {
+        // The directory keeps the final move on one volume. A unique, exclusively created file
+        // also keeps an unrelated output.txt.tmp (or another writer's staging file) intact.
+        var staging = Path.Combine(Path.GetDirectoryName(path) ?? ".", $".uindosill-{Guid.NewGuid():N}.tmp");
+        var ownsStaging = false;
+        try
+        {
+            await using (var stream = new FileStream(
+                staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+            {
+                ownsStaging = true;
+                await using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
+                await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
+                await writer.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            File.Move(staging, path, overwrite);
+        }
+        catch
+        {
+            try
+            {
+                if (ownsStaging)
+                {
+                    File.Delete(staging);
+                }
+            }
+            catch (IOException)
+            {
+                // The staging file is the only thing left behind, and only when the disk or the
+                // directory is already refusing; the original failure is the one to report.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // As above.
+            }
+
+            throw;
+        }
+    }
 }

@@ -342,7 +342,7 @@ public class StreamingSegmenterTests
     }
 
     [Fact]
-    public void AFragmentTooShortToEmitDoesNotLetTheBufferGrowPastTheCap()
+    public void AFragmentTooShortToEmitClosesAtItsPaddedEndWhenSilenceReachesTheCap()
     {
         // A minimum segment length past the speech-plus-padding minimum — which no shipped surface
         // sets, but the options allow — made "too short to emit" an early return that skipped the
@@ -357,10 +357,81 @@ public class StreamingSegmenterTests
         var samples = TestAudio.Build((0.2, true), (20, false));
         var (segments, _) = Run(samples, options);
 
-        Assert.NotEmpty(segments);
-        Assert.All(segments, s => Assert.True(
-            s.Duration <= TimeSpan.FromSeconds(5.05),
-            $"segment #{s.Index} is {s.Duration.TotalSeconds:0.##} s against a 5 s cap"));
+        var segment = Assert.Single(segments);
+        Assert.InRange(segment.Duration.TotalSeconds, 0.48, 0.54);
+    }
+
+    [Theory]
+    [InlineData(0.12)]
+    [InlineData(2)]
+    public void AVadCapCutDoesNotLeaveAnExtraSegmentOfOnlySilence(double trailingSilence)
+    {
+        var options = VoiceActivityOptions.Default with
+        {
+            MaxSegmentLength = TimeSpan.FromMilliseconds(600),
+            ForcedSplitSearchWindow = TimeSpan.FromMilliseconds(300),
+        };
+        var samples = TestAudio.Build((0.54, true), (trailingSilence, false));
+        var (segments, _) = Run(samples, options);
+
+        var segment = Assert.Single(segments);
+        Assert.Equal(TimeSpan.FromMilliseconds(570), segment.End);
+    }
+
+    [Fact]
+    public void ACapShorterThanTheSilenceThresholdNeverRepeatsSilentSegments()
+    {
+        var options = VoiceActivityOptions.Default with
+        {
+            MaxSegmentLength = TimeSpan.FromMilliseconds(120),
+            ForcedSplitSearchWindow = TimeSpan.FromMilliseconds(60),
+        };
+        var samples = TestAudio.Build((0.3, true), (2, false), (0.3, true), (2, false));
+        var (segments, _) = Run(samples, options);
+
+        Assert.Contains(segments, s => s.Start < TimeSpan.FromMilliseconds(300));
+        Assert.Contains(segments, s => s.Start >= TimeSpan.FromSeconds(2));
+        Assert.DoesNotContain(segments, s =>
+            s.Start >= TimeSpan.FromMilliseconds(420) && s.End < TimeSpan.FromSeconds(2));
+        Assert.DoesNotContain(segments, s => s.Start >= TimeSpan.FromSeconds(2.72));
+        Assert.All(segments, segment => Assert.True(segment.Duration <= options.MaxSegmentLength));
+    }
+
+    [Theory]
+    [InlineData(0.3, 0.4)]
+    [InlineData(0.05, 0)]
+    public void ACapShorterThanThePreRollStillIncludesSpeechInTheFirstClip(double speech, double trailingSilence)
+    {
+        var samples = TestAudio.Build((0.3, false), (speech, true), (trailingSilence, false));
+        // Cover every whole-frame cap the default 240 ms of pre-roll cannot fit in with speech.
+        for (var capMs = 120; capMs <= 240; capMs += 30)
+        {
+            var options = VoiceActivityOptions.Default with
+            {
+                MaxSegmentLength = TimeSpan.FromMilliseconds(capMs),
+                ForcedSplitSearchWindow = TimeSpan.FromMilliseconds(capMs - 30),
+            };
+            var (segments, _) = Run(samples, options, blockSize: 133);
+
+            Assert.NotEmpty(segments);
+            Assert.True(segments[0].Start < TimeSpan.FromMilliseconds(300));
+            Assert.True(segments[0].End > TimeSpan.FromMilliseconds(300));
+            Assert.All(segments, segment =>
+            {
+                Assert.True(segment.Duration <= options.MaxSegmentLength);
+                Assert.Contains(segment.Samples.ToArray(), sample => sample != 0f);
+            });
+        }
+    }
+
+    [Fact]
+    public void SpeechInAPartialFrameCountsOnlyRealSamples()
+    {
+        var (segments, report) = Run(TestAudio.Build((0.01, true)));
+
+        Assert.Equal(TimeSpan.FromMilliseconds(10), Assert.Single(segments).Duration);
+        Assert.Equal(report.TotalAudio, report.SpeechAudio);
+        Assert.Equal(report.TotalAudio, report.SegmentedAudio);
     }
 
     /// <summary>A plain sine at a chosen RMS level, for tests about the gate's thresholds.</summary>

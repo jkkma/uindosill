@@ -59,7 +59,7 @@ internal static class BenchCommand
         context.WriteLine($"threads:  {DecodeThreadPlanner.Recommended()} (CPU)");
         context.WriteLine($"warm-up:  {(warmUp ? "yes" : "NO — the first pass below is inflated by arena allocation and graph construction")}");
         context.WriteLine();
-        context.WriteLine("batch  pass  audio      decode     RTF     peak RSS");
+        context.WriteLine("batch  pass  audio      decode     RTF");
 
         var anyFailure = false;
 
@@ -70,7 +70,7 @@ internal static class BenchCommand
                 Fake = parsed.HasFlag("fake"),
                 ModelId = parsed.Value("model"),
                 ModelPath = parsed.Value("model-path"),
-                Backend = EngineFactory.ParseBackend(parsed.Value("backend")),
+                Backend = EngineFactory.ParseBackend(parsed.Value("backend"), parsed.Value("native-dir")),
                 NativeDirectory = parsed.Value("native-dir"),
                 DisableVulkanBFloat16 = EngineFactory.ParseVulkanBFloat16(
                     parsed.HasFlag("vk-disable-bf16"), parsed.HasFlag("vk-bf16")),
@@ -114,8 +114,7 @@ internal static class BenchCommand
                     context.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
                         $"{batchSize,5}  {pass,4}  {duration.TotalSeconds,8:0.00}s  " +
-                        $"{stopwatch.Elapsed.TotalSeconds,8:0.000}s  {rtf,6:0.000}  " +
-                        $"{ModelsCommand.Bytes(PeakWorkingSet()),10}"));
+                        $"{stopwatch.Elapsed.TotalSeconds,8:0.000}s  {rtf,6:0.000}"));
                 }
 #pragma warning disable CA1031 // A failed pass is a data point, not a reason to abandon the sweep.
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -128,6 +127,7 @@ internal static class BenchCommand
         }
 
         context.WriteLine();
+        context.WriteLine($"Process peak RSS for the whole benchmark: {ModelsCommand.Bytes(PeakWorkingSet())}");
         context.WriteLine(
             "Compare results only for the same recording, model, backend and machine.");
 

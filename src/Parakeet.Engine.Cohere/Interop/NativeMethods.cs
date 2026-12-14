@@ -8,6 +8,8 @@ internal static unsafe partial class NativeMethods
 {
     internal const string Library = "transcribe";
     internal const string ExpectedVersion = "0.6.0";
+    internal const int OutOfMemory = 7;
+    internal const int BackendFailure = 8;
 
     internal enum Backend { Cpu = 1, Vulkan = 3, Cuda = 5 }
 
@@ -95,7 +97,7 @@ internal static unsafe partial class NativeMethods
         if (status != 0)
         {
             var detail = Marshal.PtrToStringUTF8(transcribe_status_string(status));
-            throw new CohereException($"Cohere Transcribe 2 could not {operation}: {detail} ({status}).");
+            throw new CohereException($"Cohere Transcribe 2 could not {operation}: {detail} ({status}).", status);
         }
     }
 }
