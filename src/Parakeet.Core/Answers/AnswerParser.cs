@@ -56,7 +56,9 @@ public static class AnswerParser
                 continue;
             }
 
-            var bullet = ParseBullet(line, out var marked);
+            var marked = TryStripBulletMarker(line, out var body);
+            var isLead = allowLead && lead is null && bullets.Count == 0 && !marked;
+            var bullet = ParseBullet(body, allowLabel: !isLead);
             if (bullet is null)
             {
                 continue;
@@ -78,7 +80,7 @@ public static class AnswerParser
             // been seen, a later unmarked line is a claim the model forgot to mark, not a second
             // framing sentence. Only the first such line is taken — a model that writes three
             // paragraphs of preamble has written claims, and they are marked as claims.
-            if (allowLead && lead is null && bullets.Count == 0 && !marked)
+            if (isLead)
             {
                 lead = bullet;
                 continue;
@@ -170,10 +172,8 @@ public static class AnswerParser
         return false;
     }
 
-    private static AnswerBullet? ParseBullet(string line, out bool marked)
+    private static AnswerBullet? ParseBullet(string body, bool allowLabel)
     {
-        marked = TryStripBulletMarker(line, out var body);
-
         var (text, citations) = ExtractCitations(body);
         var (remaining, quote, quoteStart, quoteEnd) = ExtractQuote(text);
 
@@ -183,9 +183,9 @@ public static class AnswerParser
         // quote's position, which the label search below stops at, survives it.
         remaining = remaining.Replace('«', '“').Replace('»', '”');
 
-        var (finalText, label, textOffset) = ExtractLabel(remaining, quoteStart);
-        var primaryStart = quoteStart < 0 ? -1 : quoteStart - textOffset;
-        var primaryEnd = quoteEnd < 0 ? -1 : quoteEnd - textOffset;
+        // The lead is one sentence, so a colon belongs to its prose. Check the entire line for
+        // unchecked quotation marks because a bullet's label is also visible and copyable.
+        var (finalText, label) = allowLabel ? ExtractLabel(remaining, quoteStart) : (remaining, null);
 
         if (finalText.Length == 0 && citations.Count == 0 && quote is null)
         {
@@ -197,7 +197,7 @@ public static class AnswerParser
             Label = label,
             Text = finalText,
             Quote = quote,
-            HasUncheckedQuotedText = ContainsQuoteMarkOutside(finalText, primaryStart, primaryEnd),
+            HasUncheckedQuotedText = ContainsQuoteMarkOutside(remaining, quoteStart, quoteEnd),
             Citations = citations,
         };
     }
@@ -287,7 +287,7 @@ public static class AnswerParser
         return quote.Length == 0 ? (text, null, -1, -1) : (text, quote, open, close);
     }
 
-    private static (string Text, string? Label, int TextOffset) ExtractLabel(string text, int quoteStart)
+    private static (string Text, string? Label) ExtractLabel(string text, int quoteStart)
     {
         // The grammar's label: up to forty characters before ": ", with brackets and colons
         // excluded by construction. The quote is transcript speech and says what it likes —
@@ -297,18 +297,16 @@ public static class AnswerParser
         var separator = text.IndexOf(": ", StringComparison.Ordinal);
         if (separator is <= 0 or > 40 || (quoteStart >= 0 && separator >= quoteStart))
         {
-            return (text, null, 0);
+            return (text, null);
         }
 
         var candidate = text[..separator];
         if (candidate.Contains('[', StringComparison.Ordinal) || candidate.Contains(']', StringComparison.Ordinal))
         {
-            return (text, null, 0);
+            return (text, null);
         }
 
-        var claim = text[(separator + 2)..];
-        var leadingWhitespace = claim.Length - claim.TrimStart().Length;
-        return (claim.Trim(), candidate.Trim(), separator + 2 + leadingWhitespace);
+        return (text[(separator + 2)..].Trim(), candidate.Trim());
     }
 
     /// <summary>
@@ -327,7 +325,9 @@ public static class AnswerParser
                 continue;
             }
 
-            if (text[i] is '"' or '“' or '”')
+            // Use specific delimiters so apostrophes in contractions stay ordinary text.
+            if (text[i] is '"' or '“' or '”' or '„' or '‟' or '＂'
+                or '「' or '」' or '『' or '』' or '｢' or '｣' or '〝' or '〞' or '〟')
             {
                 return true;
             }
@@ -361,13 +361,9 @@ public static class AnswerParser
 
             if (pendingSpace)
             {
-                // A citation lifted from mid-sentence leaves the space that was in front of it:
-                // "…the staging environment [S1-S4]." becomes "…the staging environment ." on
-                // screen. Only a space a citation actually sat in is closed up — "as .csv" is
-                // the model's own spacing — and only before the period and the comma: a space
-                // before ; : ! ? is correct French typography, and the twenty-five languages
-                // are the requirement.
-                if (!(pendingHole && ch is '.' or ','))
+                // A lifted citation can leave a space before a stop or comma. Close that
+                // gap while retaining authored spaces and French spacing before ASCII ; : ! ?.
+                if (!pendingHole || !ClosesCitationGap(ch))
                 {
                     builder.Append(' ');
                 }
@@ -379,13 +375,13 @@ public static class AnswerParser
             // leaves ",.", which is our own damage and is not punctuation in any of them. A
             // separated citation list — "…refunds, [S1], [S2], [S3]." — leaves a run of commas
             // by the same mechanism. Punctuation the model stacked itself is left as written.
-            if (pendingHole && builder.Length > 0 && builder[^1] is ',' or ';')
+            if (pendingHole && builder.Length > 0 && IsCitationSeparator(builder[^1]))
             {
-                if (ch == '.')
+                if (IsCitationSentenceEnd(ch))
                 {
                     builder.Length--;
                 }
-                else if (ch is ',' or ';')
+                else if (IsCitationSeparator(ch))
                 {
                     continue;
                 }
@@ -398,6 +394,14 @@ public static class AnswerParser
         // And a citation that ended the sentence leaves the comma before it dangling — but only
         // a citation does; a bullet the model itself ended on a comma keeps it.
         var collapsed = builder.ToString().TrimEnd(' ');
-        return pendingHole ? collapsed.TrimEnd(' ', ',', ';') : collapsed;
+        return pendingHole ? collapsed.TrimEnd(' ', ',', ';', '、', '，', '；') : collapsed;
     }
+
+    private static bool ClosesCitationGap(char ch) =>
+        IsCitationSentenceEnd(ch)
+        || ch is ',' or '、' or '，' or '；' or '：' or '」' or '』' or '）' or '】' or '〉' or '》' or '〕' or '］' or '｝';
+
+    private static bool IsCitationSentenceEnd(char ch) => ch is '.' or '。' or '．' or '！' or '？';
+
+    private static bool IsCitationSeparator(char ch) => ch is ',' or ';' or '、' or '，' or '；';
 }

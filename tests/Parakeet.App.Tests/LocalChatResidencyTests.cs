@@ -206,7 +206,8 @@ public class LocalChatResidencyTests
         public MoeExpertPlacement ExpertPlacement => MoeExpertPlacement.Automatic;
         public int EvidenceWindows => 8;
         public AnswerEngineAvailability Check() => new() { ModelFileName = "controlled-answer.gguf" };
-        public IAnswerEngine Create(int promptChars = 0)
+        public AnswerEngineSelection SelectEngine() => new("controlled-answer.gguf", ThinkingMode, ExpertPlacement);
+        public IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens)
         {
             var engine = new ControlledAnswerEngine(Created.Count == 0 ? this : null);
             Created.Add(engine);

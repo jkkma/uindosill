@@ -37,6 +37,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
     private readonly SemaphoreSlim _loading = new(1, 1);
     private LlamaServerInstall? _install;
     private LlamaServerProcess? _server;
+    private int _availableContextTokens;
     private bool _disposed;
 
     public LlamaServerAnswerEngine(LlamaServerOptions options)
@@ -92,7 +93,10 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
                         ? $"No {LlamaServerLocator.BackendDirectoryName(wanted)} llama-server drop is vendored. Run scripts/vendor-llm-natives.ps1 -Backends {LlamaServerLocator.BackendDirectoryName(wanted)}."
                         : "No llama-server drop is vendored at all. Run scripts/vendor-llm-natives.ps1.");
 
-            _server = await LlamaServerProcess.StartAsync(_install, _options, ct).ConfigureAwait(false);
+            var server = await LlamaServerProcess.StartAsync(_install, _options, ct, readContextSize: true)
+                .ConfigureAwait(false);
+            _availableContextTokens = server.AvailableContextTokens!.Value;
+            _server = server;
         }
         finally
         {
@@ -163,17 +167,12 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         var grammar = BuildCitationGrammar(request, _options, allowAbstain, requireQuote, wantLead);
         var maxTokens = GenerationTokenBudget(request, _options);
 
-        // A prompt past the context would be truncated server-side in silence, leaving the
-        // grammar's ids live for evidence the model never saw. Four characters per token is an
-        // estimate and the message says so; the panel's ~2k-token evidence never comes near it.
-        var estimatedTokens = (instruction.Length + userContent.Length) / 4;
-        if (estimatedTokens > _options.ContextSize)
-        {
-            throw new InvalidOperationException(
-                $"The prompt is roughly {estimatedTokens} tokens (estimated at four characters per token) "
-                + $"against a context of {_options.ContextSize}. Fewer or shorter evidence windows are the "
-                + "fix; a silent truncation is not.");
-        }
+        // Count the same request with the model's own template and tokenizer before sending it.
+        // The configured context may differ from the slot's available capacity.
+        var requestBody = BuildRequestBody(instruction, userContent, grammar, maxTokens);
+        var inputTokens = await LlamaServerPromptBudget.CountInputTokensAsync(server.Client, requestBody, ct)
+            .ConfigureAwait(false);
+        LlamaServerPromptBudget.EnsureFits(inputTokens, maxTokens, _availableContextTokens);
 
         // The chat endpoint, not /completion: the model's template supplies the turn structure
         // end-of-turn was trained against. The raw-prompt path was measured on 2026-08-24
@@ -181,11 +180,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         // filler to the token cap (docs/UNPROVEN.md, the product-path gauntlet). `grammar` and
         // `return_progress` both work on this endpoint at the vendored build — probed before
         // this change, prompt_progress frames and grammar-shaped output observed.
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri("v1/chat/completions", UriKind.Relative))
-        {
-            Content = new ByteArrayContent(BuildRequestBody(instruction, userContent, grammar, maxTokens)),
-        };
-        message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        using var message = LlamaServerPromptBudget.JsonPost("v1/chat/completions", requestBody);
 
         using var response = await server.Client
             .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct)
@@ -194,6 +189,12 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         if (!response.IsSuccessStatusCode)
         {
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.BadRequest
+                && TryReadContextOverflow(body, maxTokens) is { } overflow)
+            {
+                throw overflow;
+            }
+
             throw new InvalidOperationException(
                 $"llama-server answered {(int)response.StatusCode} to /v1/chat/completions: {body}");
         }
@@ -262,6 +263,11 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
             // came before as a truncated answer.
             if (root.TryGetProperty("error", out var error))
             {
+                if (generated == 0 && LlamaServerPromptBudget.ReadOverflow(error, maxTokens) is { } overflow)
+                {
+                    throw overflow;
+                }
+
                 throw new InvalidOperationException(
                     $"llama-server reported an error mid-answer: {error.GetRawText()}");
             }
@@ -372,6 +378,22 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
             throw new InvalidOperationException(
                 $"The answer hit its {maxTokens}-token cap before it finished. A larger answer or "
                 + "thinking budget is the fix; rendering the cut-off text as a complete answer is not.");
+        }
+    }
+
+    private static AnswerContextExceededException? TryReadContextOverflow(string body, int generationTokens)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("error", out var error)
+                ? LlamaServerPromptBudget.ReadOverflow(error, generationTokens)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

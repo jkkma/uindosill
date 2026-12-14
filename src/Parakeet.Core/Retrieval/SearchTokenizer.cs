@@ -3,10 +3,9 @@ using System.Text;
 namespace Parakeet.Core.Retrieval;
 
 /// <summary>
-/// The one definition of "the same text" that retrieval and citation checking share: runs of
-/// letters and digits, lower-cased culture-invariantly, everything else a separator. Both sides
-/// of every comparison — window against query, quote against cited span — go through here, so
-/// <c>year-over-year</c> matches <c>year over year</c> and <c>Hello,</c> matches <c>hello</c>.
+/// Culture-invariant words for retrieval and citation checks. Han, kana and Hangul use character
+/// boundaries because a space need not separate a cited phrase from the rest of its sentence.
+/// Punctuation separates tokens, so <c>year-over-year</c> matches <c>year over year</c>.
 /// </summary>
 /// <remarks>
 /// Deliberately not <c>Text.TranscriptNormalizer</c>: that class defines how word error rates
@@ -18,7 +17,15 @@ namespace Parakeet.Core.Retrieval;
 /// </remarks>
 public static class SearchTokenizer
 {
-    public static IReadOnlyList<string> Tokenize(string text)
+    public static IReadOnlyList<string> Tokenize(string text) => Tokenize(text, TokenKind.Normalized);
+
+    // Index adjacent characters as well as single ones. A multi-character query asks for the
+    // adjacent pairs, so one shared kanji or particle cannot anchor it in an unrelated passage.
+    internal static IReadOnlyList<string> IndexTerms(string text) => Tokenize(text, TokenKind.Index);
+
+    internal static IReadOnlyList<string> QueryTerms(string text) => Tokenize(text, TokenKind.Query);
+
+    private static IReadOnlyList<string> Tokenize(string text, TokenKind kind)
     {
         ArgumentNullException.ThrowIfNull(text);
 
@@ -41,33 +48,100 @@ public static class SearchTokenizer
         var tokens = new List<string>();
         var current = new StringBuilder();
         Span<char> encoded = stackalloc char[2];
+        string? previousCharacter = null;
+        var hasPair = false;
 
         foreach (var rune in text.EnumerateRunes())
         {
+            if (IsEastAsianLetter(rune))
+            {
+                FlushWord();
+                var character = rune.ToString();
+                if (kind != TokenKind.Query)
+                {
+                    tokens.Add(character);
+                }
+
+                if (kind != TokenKind.Normalized && previousCharacter is not null)
+                {
+                    tokens.Add(previousCharacter + character);
+                    hasPair = true;
+                }
+
+                previousCharacter = character;
+                continue;
+            }
+
+            FlushCharacters();
             if (Rune.IsLetterOrDigit(rune))
             {
                 var lowered = Rune.ToLowerInvariant(rune);
                 var length = lowered.EncodeToUtf16(encoded);
                 current.Append(encoded[..length]);
             }
-            else if (current.Length > 0)
+            else
+            {
+                FlushWord();
+            }
+        }
+
+        FlushWord();
+        FlushCharacters();
+        return tokens;
+
+        void FlushWord()
+        {
+            if (current.Length > 0)
             {
                 tokens.Add(current.ToString());
                 current.Clear();
             }
         }
 
-        if (current.Length > 0)
+        void FlushCharacters()
         {
-            tokens.Add(current.ToString());
-        }
+            if (kind == TokenKind.Query && previousCharacter is not null && !hasPair)
+            {
+                tokens.Add(previousCharacter);
+            }
 
-        return tokens;
+            previousCharacter = null;
+            hasPair = false;
+        }
     }
+
+    private static bool IsEastAsianLetter(Rune rune) =>
+        Rune.IsLetter(rune) && rune.Value is
+            >= 0x1100 and <= 0x11FF       // Hangul jamo
+            or >= 0x3040 and <= 0x30FF    // Hiragana and katakana
+            or >= 0x3130 and <= 0x318F    // Hangul compatibility jamo
+            or >= 0x31F0 and <= 0x31FF    // Katakana phonetic extensions
+            or >= 0x3400 and <= 0x4DBF    // CJK extension A
+            or >= 0x4E00 and <= 0x9FFF    // CJK unified ideographs
+            or >= 0xA960 and <= 0xA97F    // Hangul jamo extended A
+            or >= 0xAC00 and <= 0xD7FF    // Hangul syllables and extended jamo B
+            or >= 0xF900 and <= 0xFAFF    // CJK compatibility ideographs
+            or >= 0xFF66 and <= 0xFF9F    // Half-width katakana
+            or >= 0x1AFF0 and <= 0x1B16F  // Supplementary kana
+            or >= 0x20000 and <= 0x2FA1F  // Supplementary CJK extensions and compatibility
+            or >= 0x30000 and <= 0x3347F; // Tertiary CJK extensions
 
     /// <summary>
     /// Tokens joined by single spaces: the normalised form the quote-substring check compares in.
     /// <c>«Wir haben's gesehen!»</c> and <c>wir haben s gesehen</c> normalise identically.
     /// </summary>
     public static string Normalize(string text) => string.Join(' ', Tokenize(text));
+
+    /// <summary>Finds a contiguous run of normalized tokens without matching partial words.</summary>
+    public static bool ContainsNormalized(string span, string quote)
+    {
+        ArgumentNullException.ThrowIfNull(span);
+        ArgumentNullException.ThrowIfNull(quote);
+
+        var normalizedQuote = Normalize(quote);
+        return normalizedQuote.Length > 0 &&
+            (" " + Normalize(span) + " ").Contains(" " + normalizedQuote + " ", StringComparison.Ordinal);
+    }
+
+    private enum TokenKind { Normalized, Index, Query }
 }

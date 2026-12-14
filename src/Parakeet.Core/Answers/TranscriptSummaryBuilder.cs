@@ -21,8 +21,7 @@ public static class TranscriptSummaryBuilder
 
     /// <summary>
     /// Keeps every supplied cover window intact and in order, exactly once. The budget includes
-    /// each rendered id and newline, using the prompt's <c>[id] text\n</c> shape. A window that
-    /// cannot fit fails explicitly instead of truncating speech or silently sampling it away.
+    /// each rendered id and newline, and accounts for scripts that tokenize more densely.
     /// </summary>
     public static IReadOnlyList<IReadOnlyList<TranscriptWindow>> Partition(
         IReadOnlyList<TranscriptWindow> cover, int budgetChars = DefaultBudgetChars)
@@ -40,11 +39,11 @@ public static class TranscriptSummaryBuilder
                 throw new ArgumentException("A summary cover window has invalid segment bounds.", nameof(cover));
             }
 
-            var size = (long)window.Text.Length + window.CitationId.Length + 4;
+            var size = (long)AnswerPromptSize.MeasureText(window.Text) + window.CitationId.Length + 4;
             if (size > budgetChars)
             {
                 throw new InvalidOperationException(
-                    $"Summary source window {window.CitationId} exceeds the {budgetChars}-character pass budget. " +
+                    $"Summary source window {window.CitationId} exceeds the estimated prompt budget. " +
                     "It cannot be summarized without splitting that source window.");
             }
 
@@ -78,11 +77,17 @@ public static class TranscriptSummaryBuilder
     /// and explicit verbatim quotes must match an original cited span. A failed result aborts
     /// the summary; dropping a failed section would misrepresent complete source coverage.
     /// </summary>
+    /// <param name="raw">The model's intermediate output.</param>
+    /// <param name="document">The transcript as shown to the model, including display names.</param>
+    /// <param name="shownEvidence">Original source windows shown for this pass.</param>
+    /// <param name="budgetChars">The maximum size of the validated note.</param>
+    /// <param name="citationTranscript">The same transcript before renaming speakers, if applicable.</param>
     public static TranscriptSummaryNote CreateNote(
         string raw,
         TranscriptDocument document,
         IReadOnlyList<TranscriptWindow> shownEvidence,
-        int budgetChars = DefaultNoteBudgetChars)
+        int budgetChars = DefaultNoteBudgetChars,
+        TranscriptDocument? citationTranscript = null)
     {
         ArgumentNullException.ThrowIfNull(raw);
         ArgumentNullException.ThrowIfNull(document);
@@ -125,7 +130,12 @@ public static class TranscriptSummaryBuilder
                 throw new InvalidOperationException("A summary pass returned an empty or uncited claim. Its notes cannot be used as evidence.");
             }
 
-            var resolved = CitationValidator.Resolve(claim, document);
+            var resolved = CitationValidator.Resolve(claim, citationTranscript ?? document);
+            if (resolved.QuoteDependsOnTidyReplacement)
+            {
+                throw new InvalidOperationException("A summary pass quoted wording changed by transcript cleanup. It could not be verified as spoken words.");
+            }
+
             if (resolved.QuoteFound == false || resolved.Citations.Any(c =>
                     !c.Check.Resolves || !c.Check.NonEmpty || !c.Check.WithinDuration))
             {
@@ -239,13 +249,14 @@ public static class TranscriptSummaryBuilder
                 throw new InvalidOperationException("A summary note is empty or has no checked source references.");
             }
 
-            if (note.Text.Length > budgetChars)
+            var size = AnswerPromptSize.MeasureText(note.Text);
+            if (size > budgetChars)
             {
-                throw new InvalidOperationException($"A summary note exceeds the {budgetChars}-character synthesis budget.");
+                throw new InvalidOperationException("A summary note exceeds the estimated synthesis prompt budget.");
             }
 
             var separator = current.Count == 0 ? 0 : 2;
-            if (current.Count > 0 && chars + separator + note.Text.Length > budgetChars)
+            if (current.Count > 0 && chars + separator + size > budgetChars)
             {
                 groups.Add(Combine(current));
                 current.Clear();
@@ -254,7 +265,7 @@ public static class TranscriptSummaryBuilder
             }
 
             current.Add(note);
-            chars += separator + note.Text.Length;
+            chars += separator + size;
         }
 
         if (current.Count > 0)
@@ -286,7 +297,8 @@ public static class TranscriptSummaryBuilder
             throw new InvalidOperationException($"The summary exceeded {maxRounds} intermediate reduction rounds.");
         }
 
-        if (next.Count == 0 || next.Sum(n => (long)n.Text.Length) >= previous.Sum(n => (long)n.Text.Length))
+        if (next.Count == 0 || next.Sum(n => (long)AnswerPromptSize.MeasureText(n.Text))
+            >= previous.Sum(n => (long)AnswerPromptSize.MeasureText(n.Text)))
         {
             throw new InvalidOperationException("The summary reduction did not shorten its notes. Another pass would not make bounded progress.");
         }

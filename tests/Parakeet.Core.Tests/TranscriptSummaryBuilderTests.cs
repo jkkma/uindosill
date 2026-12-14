@@ -37,6 +37,10 @@ public class TranscriptSummaryBuilderTests
 
         Assert.Same(cover[0], batches[0][0]);
         Assert.Same(cover[^1], batches[^1][^1]);
+
+        var dense = Windows(Transcript("金曜日", "予算案", "開発者"));
+        var denseBatches = TranscriptSummaryBuilder.Partition(dense, budgetChars: 25);
+        Assert.Equal(dense, denseBatches.Select(batch => Assert.Single(batch)));
     }
 
     [Fact]
@@ -193,6 +197,53 @@ public class TranscriptSummaryBuilderTests
 
         Assert.Equal("- Models: they said the models “look wet” throughout the trailer [S1]", note.Text);
         Assert.Equal(1, note.Text.Split("look wet", StringSplitOptions.None).Length - 1);
+
+        var original = Transcript("We will not", "ship on Friday.");
+        original = original with
+        {
+            Segments =
+            [
+                original.Segments[0] with { Speaker = "Speaker 1" },
+                original.Segments[1] with { Speaker = "Speaker 2" },
+            ],
+        };
+        var named = original.WithSpeakerNames(new Dictionary<string, string>
+        {
+            ["Speaker 1"] = "Sam",
+            ["Speaker 2"] = "Sam",
+        });
+        var evidence = Windows(named);
+        var genuine = TranscriptSummaryBuilder.CreateNote(
+            "- Topic: they said «ship on Friday» [S2]", named, evidence, citationTranscript: original);
+        Assert.Equal("Sam: ship on Friday.", Assert.Single(genuine.Evidence).Text);
+        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+            "- Topic: a fabricated quote «not ship on Friday» [S1-S2]", named, evidence, citationTranscript: original));
+
+        var tidied = Transcript("approved", "approved");
+        tidied = tidied with
+        {
+            Segments =
+            [
+                tidied.Segments[0] with
+                {
+                    Words =
+                    [
+                        new TranscriptWord
+                        {
+                            Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10),
+                            Text = "approved", ReplacedFrom = "opposed",
+                        },
+                    ],
+                },
+                tidied.Segments[1],
+            ],
+        };
+        var cleanedEvidence = Windows(tidied);
+        var error = Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+            "- Topic: «approved» [S1]", tidied, cleanedEvidence));
+        Assert.Contains("wording changed by transcript cleanup", error.Message, StringComparison.Ordinal);
+        var verifiedNote = TranscriptSummaryBuilder.CreateNote("- Topic: «approved» [S1, S2]", tidied, cleanedEvidence);
+        Assert.Contains("“approved” [S1, S2]", verifiedNote.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -286,6 +337,12 @@ public class TranscriptSummaryBuilderTests
         Assert.Equal(first.Text, groups[1].Text);
         Assert.Equal(new[] { "S1", "S3" }, groups[0].Evidence.Select(w => w.CitationId));
         Assert.All(groups, group => Assert.True(group.Text.Length <= budget));
+
+        var denseFirst = first with { Text = "- 金曜日の会議 [S1]" };
+        var denseLast = last with { Text = "- 予算案のお話 [S3]" };
+        var denseGroups = TranscriptSummaryBuilder.GroupNotes(
+            [denseFirst, denseLast], budgetChars: AnswerPromptSize.MeasureText(denseFirst.Text) + 1);
+        Assert.Equal(new[] { denseFirst.Text, denseLast.Text }, denseGroups.Select(group => group.Text));
     }
 
     [Fact]

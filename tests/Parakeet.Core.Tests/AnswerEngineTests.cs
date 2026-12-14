@@ -43,22 +43,42 @@ public class AnswerEngineTests
     {
         // The property the whole seam promises: an engine's stream, parsed by the one parser
         // and checked by the one validator, resolves against the transcript it was asked about.
-        var transcript = Transcript(
-            "we opened with the forecast",
-            "then the budget took an hour",
-            "and the closing thanks were brief");
-        var windows = TranscriptWindowBuilder.Build(
-            transcript, new TranscriptWindowOptions { WindowLength = TimeSpan.FromSeconds(10), Stride = TimeSpan.FromSeconds(10) });
+        var transcript = Transcript("Statement We will not. Ship Friday.", "ship on Friday.", "次の会議は金曜日に開きます。");
+        transcript = transcript with
+        {
+            Segments =
+            [
+                transcript.Segments[0] with
+                {
+                    Speaker = "Alice",
+                    Words = "Statement We will not Ship Friday".Split(' ').Select((word, i) => new TranscriptWord
+                    {
+                        Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = word,
+                        Speaker = i < 4 ? "Alice" : "Bob",
+                        ReplacedFrom = word == "Statement" ? "Comment" : null,
+                    }).ToArray(),
+                },
+                transcript.Segments[1] with { Speaker = "Bob" },
+                transcript.Segments[2] with { Speaker = "Chihiro" },
+            ],
+        };
+        var evidence = new[]
+        {
+            TranscriptWindowBuilder.FromRun(transcript, 1, 2),
+            TranscriptWindowBuilder.FromRun(transcript, 3, 3),
+        };
+        Assert.Equal("Alice: Statement We will not. Ship Friday. Bob: ship on Friday.", evidence[0].Text);
 
         await using var engine = new FakeAnswerEngine();
         await engine.LoadAsync();
 
-        var text = await Collect(engine, new AskRequest
+        var request = new AskRequest
         {
             Question = "what happened?",
             Transcript = transcript,
-            Evidence = [windows[0], windows[2]],
-        });
+            Evidence = evidence,
+        };
+        var text = await Collect(engine, request);
 
         // Parsed as the app parses it: every mode asks for an opening sentence (2026-08-25),
         // so every mode reads one back — the fake included.
@@ -67,17 +87,24 @@ public class AnswerEngineTests
         Assert.NotNull(answer.Lead);
         Assert.Equal(3, answer.Bullets.Count);
 
-        var validation = CitationValidator.Validate(answer, transcript);
+        var validation = CitationValidator.Validate(answer, transcript, shownEvidence: evidence);
         Assert.True(validation.AllCitationsPass);
         Assert.NotNull(validation.Lead);
 
         // The quote came from the cited span, so the strictest check the validator has is
         // exercised end to end — QuoteMatches, not merely null.
-        var quoted = validation.Bullets[0].Citations[0];
-        Assert.True(quoted.Check.QuoteMatches);
+        Assert.Equal("We will not", answer.Bullets[0].Quote);
+        Assert.Equal("次の会議は金曜日に開きます。", answer.Bullets[1].Quote);
+        Assert.All(validation.Bullets.Take(2), bullet => Assert.True(bullet.QuoteFound));
 
         // And the admitted-uncited case is present for a renderer to show.
         Assert.True(answer.Bullets[^1].IsUncited);
+
+        var sectionText = await Collect(engine, request with { Mode = AnswerMode.MapReduce, SummaryStage = SummaryStage.Section });
+        var notes = TranscriptSummaryBuilder.CreateNote(sectionText, transcript, evidence);
+        Assert.Equal(evidence, notes.Evidence);
+        Assert.Contains("“We will not” [S1-S2]", notes.Text, StringComparison.Ordinal);
+        Assert.Contains("“次の会議は金曜日に開きます。” [S3]", notes.Text, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -163,6 +163,9 @@ public class QuestionRouterTests
         // punctuation are handled once rather than three ways.
         Assert.True(QuestionRouter.AsksForTheWholeRecording("TL;DR?"));
         Assert.True(QuestionRouter.AsksForTheWholeRecording("Overall, how did it go?"));
+        Assert.True(QuestionRouter.AsksForTheWholeRecording("この会議を要約してください。"));
+        Assert.True(QuestionRouter.AsksForTheWholeRecording("What did they decide?"));
+        Assert.False(QuestionRouter.AsksForTheWholeRecording("What did they decide about pricing?"));
 
         // A stem matches the start of a word, not its middle: "consummate" is not "summary".
         Assert.False(QuestionRouter.AsksForTheWholeRecording("was the deal consummated"));
@@ -170,6 +173,54 @@ public class QuestionRouterTests
         // And a phrase needs its own words, not a substring of a longer one.
         Assert.False(QuestionRouter.AsksForTheWholeRecording("who is the main topicality expert"));
         Assert.False(QuestionRouter.AsksForTheWholeRecording(string.Empty));
+
+        foreach (var question in new[]
+        {
+            "Why did she not mention it?", "What did she also say?", "What did she actually say about the cutover?",
+            "What did her manager say?", "What else did her manager say she should change?",
+        })
+        {
+            Assert.Null(QuestionRouter.RequestedSpeaker(question));
+            Assert.True(QuestionRouter.NeedsConversationContext(question));
+        }
+
+        Assert.Equal("bob", QuestionRouter.RequestedSpeaker("What else did Bob say she should change?"));
+        Assert.Equal("maria flores", QuestionRouter.RequestedSpeaker("What did Maria Flores actually say?"));
+        Assert.Equal("maria", QuestionRouter.RequestedSpeaker("What did Maria actually say?"));
+        Assert.Equal("maria", QuestionRouter.RequestedSpeaker("What did Maria try to explain?"));
+        Assert.Equal("maria flores", QuestionRouter.RequestedSpeaker("What did Maria Flores really want to say?"));
+        Assert.Equal("bob flores", QuestionRouter.RequestedSpeaker("What did Bob Flores have to explain about her role?"));
+        Assert.Null(QuestionRouter.RequestedSpeaker("When was the cutover?"));
+
+        foreach (var question in new[]
+        {
+            "What did she forget to mention?", "What did she have to say?", "What did she have to add?",
+            "What did she want to explain?", "What did he choose to say about the cutover?",
+        })
+        {
+            Assert.Null(QuestionRouter.RequestedSpeaker(question));
+            Assert.True(QuestionRouter.NeedsConversationContext(question));
+            Assert.Equal(FollowUpSpeakerReference.SameSpeaker, QuestionRouter.SpeakerReference(question));
+        }
+
+        Assert.True(QuestionRouter.AsksForMoreFromSpeaker("What did she have to add?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("What did she have to say?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("What else did her manager have to say she should change?"));
+        Assert.Equal(FollowUpSpeakerReference.RelatedPerson,
+            QuestionRouter.SpeakerReference("What else did her manager have to say she should change?"));
+        Assert.True(QuestionRouter.AsksForMoreFromSpeaker("What else did she say?"));
+        Assert.True(QuestionRouter.AsksForMoreFromSpeaker("What did she also say?"));
+        Assert.True(QuestionRouter.AsksForMoreFromSpeaker("Did she say anything else?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("What else did her manager say she should change?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("What else did Bob say she should change?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("What did she actually say about the cutover?"));
+        Assert.False(QuestionRouter.AsksForMoreFromSpeaker("Why did she add that?"));
+        Assert.Equal(FollowUpSpeakerReference.SameSpeaker,
+            QuestionRouter.SpeakerReference("What did she actually say about the cutover?"));
+        Assert.Equal(FollowUpSpeakerReference.RelatedPerson,
+            QuestionRouter.SpeakerReference("What else did her manager say she should change?"));
+        Assert.Equal(FollowUpSpeakerReference.None,
+            QuestionRouter.SpeakerReference("What else did Bob say she should change?"));
     }
 
     [Fact]

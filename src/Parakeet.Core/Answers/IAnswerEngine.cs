@@ -42,10 +42,16 @@ public enum SummaryStage
     Reduction = 3,
 }
 
+/// <summary>The previous question and answer excerpt, available to resolve references in a follow-up.</summary>
+public sealed record AskConversationTurn(string Question, string Answer, string? Speaker = null);
+
 /// <summary>One question against one transcript, with everything the engine may see.</summary>
 public sealed record AskRequest
 {
     public required string Question { get; init; }
+
+    /// <summary>Reference context only. Current citations resolve against <see cref="Evidence"/>.</summary>
+    public AskConversationTurn? PreviousTurn { get; init; }
 
     /// <summary>The recording's display title, when the caller has one. Naming only, not evidence.</summary>
     public string? RecordingName { get; init; }

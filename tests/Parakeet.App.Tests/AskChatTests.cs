@@ -420,18 +420,29 @@ public class AskChatTests
         // negotiable of the set: the engine serves one file for its whole life. The comparison
         // skipped the model until 2026-08-30, so a mid-chat pick stayed inert until some
         // unrelated teardown, with only the provenance line telling on it.
-        var (chat, provider, _) = Chat();
+        var disposeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (chat, provider, _) = Chat(options: new FakeAnswerOptions { DisposeGate = disposeGate.Task });
 
         await AskAsync(chat, "what about the axolotl?");
         Assert.Equal(1, provider.Created);
 
         provider.ModelFileName = "some-other-model.gguf";
-        await AskAsync(chat, "and the budget?");
+        chat.QuestionText = "and the budget?";
+        var asking = chat.AskCommand.ExecuteAsync(null);
+        Assert.True(chat.IsAsking);
+        provider.ModelFileName = "changed-during-dispose.gguf";
+        disposeGate.SetResult();
+        await asking;
         Assert.Equal(2, provider.Created);
+        Assert.Equal("some-other-model.gguf", provider.LastSelection!.ModelPath);
+
+        await AskAsync(chat, "who presented?");
+        Assert.Equal(3, provider.Created);
+        Assert.Equal("changed-during-dispose.gguf", provider.LastSelection!.ModelPath);
 
         // Unchanged between questions keeps the child, exactly as the other dials do.
         await AskAsync(chat, "who presented?");
-        Assert.Equal(2, provider.Created);
+        Assert.Equal(3, provider.Created);
     }
 
     [Fact]
@@ -556,6 +567,35 @@ public class AskChatTests
 
         // And the lead is not also one of the claims below it.
         Assert.DoesNotContain(entry.Bullets, b => b.Text == entry.Lead.Text);
+
+        // A later follow-up must get the later subjects along with their source passages.
+        var manyTopics = new JobViewModel("/tmp/topics.wav");
+        manyTopics.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = manyTopics.Path },
+            State = JobState.Completed,
+            Document = new TranscriptDocument
+            {
+                AudioDuration = TimeSpan.FromMinutes(51),
+                Segments = Enumerable.Range(1, 5).Select(i => new TranscriptSegment
+                {
+                    Start = TimeSpan.FromMinutes(10 * i),
+                    End = TimeSpan.FromMinutes(10 * i) + TimeSpan.FromSeconds(20),
+                    Text = $"Supporting explanation for subject {i}.",
+                }).ToArray(),
+            },
+        });
+        var script = new SectionAnswerProvider((request, _, _) =>
+            Task.FromResult(string.Join('\n', request.Evidence.Select(window =>
+                $"- Subject {window.FirstSegment} was discussed. [{window.CitationId}]"))));
+        var topicChat = new AskChatViewModel(script, null, null, null);
+        topicChat.SetRecording(manyTopics);
+        await AskAsync(topicChat, "Give me a summary");
+        await AskAsync(topicChat, "Why?");
+        var followUp = script.Requests[^1];
+        Assert.Equal(AnswerMode.Retrieval, followUp.Mode);
+        Assert.Equal(Enumerable.Range(1, 5), followUp.Evidence.Select(window => window.FirstSegment));
+        Assert.Contains("Subject 5 was discussed.", followUp.PreviousTurn!.Answer, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -622,7 +662,7 @@ public class AskChatTests
         };
 
         var answer = AnswerParser.Parse(
-            "This recording is about a budget\n- Budget: it was approved [S1]\n", allowLead: true);
+            "This recording is about a budget [?]\n- Budget: it was approved [S1]\n", allowLead: true);
         var entry = new ChatEntryViewModel("give me a summary", _ => Task.CompletedTask);
 
         string? copied = null;
@@ -646,6 +686,7 @@ public class AskChatTests
             copied,
             StringComparison.Ordinal);
         Assert.DoesNotContain(ChatEntryViewModel.UncitedNotice, copied, StringComparison.Ordinal);
+        Assert.DoesNotContain("the model marked part of this claim as unsupported", copied, StringComparison.Ordinal);
 
         // And a lead that does cite carries its times instead of the marker.
         var cited = AnswerParser.Parse(
@@ -754,16 +795,42 @@ public class AskChatTests
     }
 
     [Fact]
-    public async Task ALongAutomaticSummaryReadsEverySectionBeforeSynthesizingOriginalCitations()
+    public async Task ALongAutomaticSummaryKeepsItsEngineSelectionAndCitationsThroughAnOverflow()
     {
-        var (chat, provider) = SectionChat();
+        SectionAnswerProvider provider = null!;
+        var (chat, sectionProvider) = SectionChat((request, call, _) =>
+        {
+            if (request.SummaryStage == SummaryStage.Section && call == 2)
+            {
+                provider.ModelFileName = "next-question.gguf";
+                provider.ThinkingMode = true;
+                provider.ExpertPlacement = MoeExpertPlacement.Device;
+                throw new AnswerContextExceededException(16_384, 1_024, 16_384);
+            }
+
+            return Task.FromResult(SectionAnswer(request));
+        });
+        provider = sectionProvider;
         await AskAsync(chat, "give me a summary");
 
         var entry = Assert.Single(chat.Entries);
         Assert.Null(entry.Failure);
         Assert.False(entry.Abstained);
 
-        var sections = provider.Requests.Where(r => r.SummaryStage == SummaryStage.Section).ToArray();
+        Assert.Same(provider.Requests[1], provider.Requests[2]);
+        Assert.Collection(provider.EngineCreations,
+            first => Assert.Equal(AnswerContextBudget.Minimum, first.Context),
+            retry =>
+            {
+                Assert.Equal(20_480, retry.Context);
+                Assert.Equal(provider.EngineCreations[0].Selection, retry.Selection);
+                Assert.Equal("section-test-model.gguf", retry.Selection.ModelPath);
+                Assert.False(retry.Selection.ThinkBeforeAnswer);
+                Assert.Equal(MoeExpertPlacement.Automatic, retry.Selection.ExpertPlacement);
+            });
+        Assert.Contains("section-test-model", entry.ModelLine, StringComparison.Ordinal);
+
+        var sections = provider.Requests.Where(r => r.SummaryStage == SummaryStage.Section).Distinct().ToArray();
         Assert.True(sections.Length > 1, "a long transcript must be read in several bounded requests");
         Assert.All(sections, request =>
         {
@@ -793,6 +860,41 @@ public class AskChatTests
         Assert.Equal(requestsBefore + 1, provider.Requests.Count);
         Assert.Equal(AnswerMode.WholeTranscript, provider.Requests[^1].Mode);
         Assert.Null(chat.Entries[^1].RoutingNotice);
+
+        // Force enough notes to require a reduction. Only the final section records a decision.
+        const string decisionQuestion = "What did they decide?";
+        const string decision = "They agreed to launch on Friday.";
+        var (decisionChat, decisionProvider) = SectionChat((request, _, _) =>
+        {
+            var source = request.Evidence[^1];
+            var hasDecision = request.SummaryStage == SummaryStage.Section
+                ? source.Text.Contains(decision, StringComparison.Ordinal)
+                : request.SummaryNotes?.Contains(decision, StringComparison.Ordinal) == true;
+            var text = hasDecision ? decision : "They discussed the quarterly budget.";
+            var filler = request.SummaryStage == SummaryStage.Section ? new string('x', 7_000) : string.Empty;
+            return Task.FromResult($"- Note: {text} {filler} [{source.CitationId}]");
+        }, segmentCount: 200, lastSegmentSuffix: decision);
+
+        await AskAsync(decisionChat, decisionQuestion);
+        Assert.Null(Assert.Single(decisionChat.Entries).Failure);
+        Assert.Contains(decisionProvider.Requests, request => request.SummaryStage == SummaryStage.Reduction);
+        Assert.Equal(SummaryStage.Synthesis, decisionProvider.Requests[^1].SummaryStage);
+        Assert.All(decisionProvider.Requests, request =>
+        {
+            Assert.Equal(decisionQuestion, request.Question);
+            var (instruction, prompt) = AnswerPromptBuilder.BuildMessages(request);
+            Assert.Contains(decisionQuestion, prompt, StringComparison.Ordinal);
+            Assert.Contains("explicitly agreed decisions", instruction, StringComparison.Ordinal);
+            if (request.SummaryStage is SummaryStage.Section or SummaryStage.Reduction)
+            {
+                Assert.Contains("without inferring agreement", instruction, StringComparison.Ordinal);
+            }
+        });
+        Assert.Contains(decision, Assert.Single(decisionChat.Entries[0].Bullets).Text, StringComparison.Ordinal);
+        Assert.Equal(
+            new AnswerEngineSelection("next-question.gguf", true, MoeExpertPlacement.Device),
+            provider.EngineCreations[^1].Selection);
+        Assert.Contains("next-question", chat.Entries[^1].ModelLine, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -1080,7 +1182,7 @@ public class AskChatTests
         await AskAsync(chat, "give me a summary");
         Assert.Equal(1, provider.Created);
         Assert.True(
-            AnswerContextBudget.ContextTokensFor(provider.LastPromptChars) > AnswerContextBudget.Minimum,
+            provider.LastContextTokens > AnswerContextBudget.Minimum,
             "the whole-transcript prompt was meant to outgrow the retrieval-tier context");
 
         // The same mode over the same recording needs the same context: no rebuild.
@@ -1091,20 +1193,555 @@ public class AskChatTests
         await AskAsync(chat, "what about filler segment three?");
         Assert.Equal(2, provider.Created);
         Assert.Equal(
-            AnswerContextBudget.Minimum, AnswerContextBudget.ContextTokensFor(provider.LastPromptChars));
+            AnswerContextBudget.Minimum, provider.LastContextTokens);
     }
 
     [Fact]
-    public async Task SwitchingRecordingsClearsTheConversation()
+    public async Task FollowUpsUseGroundedContextUntilTheRecordingChanges()
     {
-        // The citations were ids into the transcript that is no longer open; a chip that seeks
-        // the wrong recording is worse than an empty panel.
-        var (chat, _, _) = Chat();
-        await AskAsync(chat, "what about the axolotl?");
-        Assert.Single(chat.Entries);
+        const string first = "Who approved the budget?";
+        const string stopped = "Can you explain the budget?";
+        const string followUp = "What else did she say?";
+        const string namedQuestion = "What did Maria say about pricing?";
+        const string quotedQuestion = "Who announced lower pricing?";
+        const string namedQuotedQuestion = "What did Maria say about lower pricing?";
+        const string offTopic = "When is the cutover?";
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new SectionAnswerProvider(async (request, _, ct) =>
+        {
+            if (request.Question == stopped)
+            {
+                stopping.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
 
-        chat.SetRecording(Transcribed("/tmp/b.wav"));
+            if (request.Question == offTopic)
+            {
+                return "The cutover is next month [?]";
+            }
+
+            if (request.Question is quotedQuestion or namedQuotedQuestion)
+            {
+                return "Maria said «I announced lower pricing» [S3-S4]";
+            }
+
+            var source = request.Question == followUp
+                ? request.Evidence.First(window => window.FirstSegment == 3)
+                : request.Evidence[0];
+            var answer = source.FirstSegment == 1 ? "Maria approved the budget." : "Maria announced lower pricing.";
+            return $"{answer} [{source.CitationId}]\n"
+                + $"- Incorrect citation [{source.CitationId}, S99]\n"
+                + $"- Unchecked detail [{source.CitationId}, ?]\n"
+                + $"- 「架空の発言」 [{source.CitationId}]\n"
+                + $"- 『未验证的引语』 [{source.CitationId}]";
+        });
+        var chat = new AskChatViewModel(provider, null, null, null);
+        var document = new TranscriptDocument
+        {
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "Maria approved the budget.", Speaker = "Maria" },
+                new() { Start = TimeSpan.FromMinutes(10), End = TimeSpan.FromMinutes(11), Text = "June storms caused flooding on Oak Street.", Speaker = "Bob" },
+                new() { Start = TimeSpan.FromMinutes(15), End = TimeSpan.FromSeconds(930), Text = "I announced lower pricing.", Speaker = "Maria" },
+                new() { Start = TimeSpan.FromSeconds(930), End = TimeSpan.FromMinutes(16), Text = "Bob went home.", Speaker = "Bob" },
+                new() { Start = TimeSpan.FromMinutes(21), End = TimeSpan.FromMinutes(22), Text = "The cutover is next month.", Speaker = "Bob" },
+            ],
+            AudioDuration = TimeSpan.FromMinutes(22),
+        };
+        chat.SetRecording(Recording("/tmp/a.wav"));
+
+        await AskAsync(chat, first);
+        Assert.Single(chat.Entries);
+        Assert.Equal("S1", Assert.Single(Assert.Single(provider.Requests).Evidence).CitationId);
+
+        // Neither an unanswered new subject nor stopping a request replaces the prior answer.
+        await AskAsync(chat, "What did she say about Jupiter?");
+        Assert.True(chat.Entries[^1].Abstained);
+        Assert.Single(provider.Requests);
+        chat.QuestionText = stopped;
+        var pending = chat.AskCommand.ExecuteAsync(null);
+        await stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        chat.StopCommand.Execute(null);
+        await pending;
+        Assert.Equal("Stopped.", chat.Entries[^1].Failure);
+
+        await AskAsync(chat, followUp);
+        var continued = provider.Requests[^1];
+        Assert.Equal(first, continued.PreviousTurn?.Question);
+        Assert.Equal("Maria approved the budget.", continued.PreviousTurn?.Answer);
+        Assert.Equal("Maria", continued.PreviousTurn?.Speaker);
+        Assert.Equal(["S1", "S3"], continued.Evidence.Select(window => window.CitationId));
+        var (instruction, prompt) = AnswerPromptBuilder.BuildMessages(continued);
+        Assert.Contains("only to resolve references", instruction, StringComparison.Ordinal);
+        Assert.Contains("Earlier answer: Maria approved the budget.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("S99", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Incorrect citation", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("Unchecked detail", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("架空の発言", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("未验证的引语", prompt, StringComparison.Ordinal);
+
+        await AskAsync(chat, "And what did she add?");
+        Assert.Equal(followUp, provider.Requests[^1].PreviousTurn?.Question);
+        Assert.Equal(["S1", "S3"], provider.Requests[^1].Evidence.Select(window => window.CitationId));
+
+        // A pronoun can refer to Maria while a newly named topic supplies its own evidence.
+        await AskAsync(chat, "What did she say about pricing?");
+        Assert.NotNull(provider.Requests[^1].PreviousTurn);
+        Assert.Equal("S3-S4", Assert.Single(provider.Requests[^1].Evidence).CitationId);
+        Assert.Empty(provider.Requests[^1].PreviousTurn!.Answer);
+
+        await AskAsync(chat, "And what did they say about pricing?");
+        Assert.Null(provider.Requests[^1].PreviousTurn);
+        Assert.Equal("S3-S4", Assert.Single(provider.Requests[^1].Evidence).CitationId);
+
+        // Even two queue rows backed by the same document are separate conversations.
+        chat.SetRecording(Recording("/tmp/b.wav"));
         Assert.Empty(chat.Entries);
+        var requestsBefore = provider.Requests.Count;
+        await AskAsync(chat, followUp);
+        Assert.True(chat.Entries[^1].Abstained);
+        Assert.Equal(requestsBefore, provider.Requests.Count);
+
+        await CheckReportedSpeakerFollowUpsAsync();
+        await CheckSpeakerContinuationRangeCoverageAsync();
+        await CheckFreshSpeakerCoverageAsync();
+        await CheckDirectAndPossessiveSubjectsAsync();
+        await CheckSubjectTransitionsAcrossTopicsAsync();
+        await CheckOverLimitFollowUpAsync();
+
+        // Two real speakers have the same display name. A citation spanning both cannot
+        // establish one speaker or justify following either voice through the recording.
+        await AskAsync(chat, "What did they say about pricing?");
+        await AskAsync(chat, followUp);
+        Assert.Null(provider.Requests[^1].PreviousTurn!.Speaker);
+        Assert.Equal("S3-S4", Assert.Single(provider.Requests[^1].Evidence).CitationId);
+
+        // The quote identifies Maria even though both display names are Maria and the citation
+        // spans both original voices. Keep that citation and include new speech by the same voice.
+        await AskAsync(chat, quotedQuestion);
+        await AskAsync(chat, followUp);
+        Assert.Equal("Maria", provider.Requests[^1].PreviousTurn!.Speaker);
+        Assert.Equal(["S1", "S3-S4"], provider.Requests[^1].Evidence.Select(window => window.CitationId));
+        Assert.Contains("I announced lower pricing", provider.Requests[^1].PreviousTurn!.Answer, StringComparison.Ordinal);
+
+        // The explicitly requested original label can also be corroborated by a checked
+        // quotation in a mixed citation or by a singly attributed paraphrase.
+        await AskAsync(chat, namedQuotedQuestion);
+        await AskAsync(chat, followUp);
+        Assert.Equal("Maria", provider.Requests[^1].PreviousTurn!.Speaker);
+        Assert.Equal(["S1", "S3-S4"], provider.Requests[^1].Evidence.Select(window => window.CitationId));
+
+        await AskAsync(chat, "What did Maria say about the budget?");
+        await AskAsync(chat, followUp);
+        Assert.Equal("Maria", provider.Requests[^1].PreviousTurn!.Speaker);
+        Assert.Equal("Maria approved the budget.", provider.Requests[^1].PreviousTurn!.Answer);
+        Assert.Equal(["S1", "S3"], provider.Requests[^1].Evidence.Select(window => window.CitationId));
+
+        chat.SetRecording(Recording("/tmp/named.wav", renameBob: false));
+        await AskAsync(chat, namedQuestion);
+        await AskAsync(chat, followUp);
+        Assert.Equal("Maria", provider.Requests[^1].PreviousTurn!.Speaker);
+        Assert.Equal(["S1", "S3-S4"], provider.Requests[^1].Evidence.Select(window => window.CitationId));
+
+        // A completed answer on a new subject supersedes the old conversation even if its
+        // claim was unverified. "Why?" must not return to the earlier pricing answer.
+        await AskAsync(chat, offTopic);
+        Assert.False(chat.Entries[^1].Abstained);
+        Assert.Null(chat.Entries[^1].Failure);
+        requestsBefore = provider.Requests.Count;
+        await AskAsync(chat, "Why?");
+        Assert.True(chat.Entries[^1].Abstained);
+        Assert.Equal(requestsBefore, provider.Requests.Count);
+
+        JobViewModel Recording(string path, bool renameBob = true)
+        {
+            var job = new JobViewModel(path);
+            job.Complete(new JobResult
+            {
+                Job = new TranscriptionJob { InputPath = path },
+                State = JobState.Completed,
+                Document = document,
+            });
+            if (renameBob)
+            {
+                job.Speakers.Single(voice => voice.Label == "Bob").Name = "Maria";
+            }
+
+            return job;
+        }
+    }
+
+    private static async Task CheckReportedSpeakerFollowUpsAsync()
+    {
+        const string followUp = "What else did she say?";
+        const string named = "What did Maria say about the budget?";
+        const string selectionLimit = "What did they say about the oversized proposal?";
+        const string contradiction = "Why did she present the plans?";
+        const string summary = "Give me a summary";
+        var document = new TranscriptDocument
+        {
+            AudioDuration = TimeSpan.FromMinutes(31),
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Speaker = "Bob", Text = "Maria told me she approved the budget." },
+                new() { Start = TimeSpan.FromMinutes(10), End = TimeSpan.FromMinutes(11), Speaker = "Maria", Text = "I documented the cutover." },
+                new() { Start = TimeSpan.FromMinutes(20), End = TimeSpan.FromMinutes(21), Speaker = "Bob", Text = "I presented the plans." },
+                new() { Start = TimeSpan.FromMinutes(30), End = TimeSpan.FromMinutes(31), Text = "An oversized proposal " + new string('x', 25_000) },
+            ],
+        };
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+        {
+            contradiction => "Bob presented the plans. [S3]",
+            summary => "The speakers discussed different topics. [S1, S2]\n"
+                + "- Budget: Bob reported «Maria told me she approved the budget» [S1]\n"
+                + "- Cutover: Maria documented the switch. [S2]",
+            _ => "The budget approval was reported [S1].",
+        }));
+        var chat = new AskChatViewModel(provider, null, null, null);
+        chat.SetRecording(Recording("/tmp/reporter.wav"));
+
+        await AskAsync(chat, named);
+        Assert.Equal("S1", Assert.Single(provider.Requests[^1].Evidence).CitationId);
+
+        await AskAsync(chat, selectionLimit);
+        Assert.Contains("character budget", chat.Entries[^1].Failure, StringComparison.Ordinal);
+        Assert.Equal(0, provider.Disposed);
+        await AskAsync(chat, "Why?");
+        Assert.Equal(named, provider.Requests[^1].PreviousTurn?.Question);
+        await CheckFollowUp("Maria", "S1", "S2");
+        Assert.Equal(1, provider.Created);
+        Assert.Equal("Why?", provider.Requests[^1].PreviousTurn?.Question);
+
+        await AskAsync(chat, "What did Bob say about Maria?");
+        await CheckFollowUp("Bob", "S1", "S3");
+
+        await AskAsync(chat, "What did Carol say about the budget?");
+        await CheckFollowUp(null, "S1");
+
+        var collision = Recording("/tmp/reporter-aliases.wav");
+        Rename(collision, "Bob", "Maria");
+        chat.SetRecording(collision);
+        await AskAsync(chat, named);
+        await CheckFollowUp(null, "S1");
+
+        // Speaker choices shown by the reader take precedence over the old labels, including
+        // when the only cited speaker reports the other person's words.
+        var swappedNames = document with
+        {
+            Segments = document.Segments.Select(segment => segment with
+            {
+                Speaker = segment.Speaker switch { "Bob" => "Maria", "Maria" => "Bob", _ => null },
+            }).ToArray(),
+        };
+        var reassigned = Recording("/tmp/reassigned.wav", swappedNames);
+        Rename(reassigned, "Maria", "Alice");
+        Rename(reassigned, "Bob", "Maria");
+        chat.SetRecording(reassigned);
+        await AskAsync(chat, named);
+        await CheckFollowUp("Maria", "S1", "S2");
+
+        var absentName = Recording("/tmp/absent-name.wav", swappedNames);
+        Rename(absentName, "Maria", "Alice");
+        chat.SetRecording(absentName);
+        await AskAsync(chat, named);
+        await CheckFollowUp(null, "S1");
+
+        chat.SetRecording(Recording("/tmp/discussing-both.wav"));
+        await AskAsync(chat, summary);
+        Assert.Contains(chat.Entries[^1].Bullets, bullet => bullet.QuoteVerified);
+        await CheckFollowUp(null, "S1", "S2");
+
+        await AskAsync(chat, named);
+        await AskAsync(chat, "Who approved it?");
+        Assert.Null(provider.Requests[^1].PreviousTurn!.Speaker);
+        await CheckFollowUp("Bob", "S1", "S3");
+
+        await AskAsync(chat, named);
+        await AskAsync(chat, contradiction);
+        Assert.Contains(provider.Requests[^1].Evidence, window => window.CitationId == "S3");
+        await CheckFollowUp("Bob", "S1", "S3");
+
+        async Task CheckFollowUp(string? speaker, params string[] sources)
+        {
+            await AskAsync(chat, followUp);
+            var request = provider.Requests[^1];
+            Assert.Equal(followUp, request.Question);
+            Assert.Equal(speaker, request.PreviousTurn!.Speaker);
+            Assert.Equal(sources, request.Evidence.Select(window => window.CitationId));
+        }
+
+        static void Rename(JobViewModel job, string label, string name) =>
+            job.Speakers.Single(voice => voice.Label == label).Name = name;
+
+        JobViewModel Recording(string path, TranscriptDocument? source = null)
+        {
+            var job = new JobViewModel(path);
+            job.Complete(new JobResult
+            {
+                Job = new TranscriptionJob { InputPath = path },
+                State = JobState.Completed,
+                Document = source ?? document,
+            });
+            return job;
+        }
+    }
+
+    private static async Task CheckSpeakerContinuationRangeCoverageAsync()
+    {
+        await Check("S1, S2", "S1-S2", "Maria");
+        await Check("S2, S1", "S1-S2", "Maria");
+        await Check("S1-S2, S2-S3", "S1-S3", "Maria");
+        await Check("S1-S2", "S1, S2", "Maria");
+        await Check("S1-S3", "S2", "Maria");
+        await Check("S1, S3", "S1-S3", "Bob");
+        await Check("S1, S3", "S1-S3", "Bob", silentMiddle: true);
+        await Check("S1", "S4", "Bob");
+        await Check("S1", "S1-S3", "Maria", silentMiddle: true, firstSpeaker: "Maria", thirdSpeaker: "Maria");
+        await Check("S1, S3", "S1-S3", "Maria", silentMiddle: true, firstSpeaker: "Maria", thirdSpeaker: "Maria");
+        await Check("S1", "S1-S3", "Maria", silentMiddle: true, thirdSpeaker: "Maria");
+
+        static async Task Check(string first, string second, string expectedSpeaker, bool silentMiddle = false,
+            string firstSpeaker = "Bob", string thirdSpeaker = "Bob")
+        {
+            const string followUp = "What else did she say?";
+            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+            {
+                "Why?" => $"The report explained the reasons. [{second}]",
+                followUp => $"There was another remark. [{request.Evidence[^1].CitationId}]",
+                _ => $"Maria approved the budget. [{first}]",
+            }));
+            var chat = new AskChatViewModel(provider, null, null, null);
+            var job = new JobViewModel("/tmp/report-ranges.wav");
+            job.Complete(new JobResult
+            {
+                Job = new TranscriptionJob { InputPath = job.Path },
+                State = JobState.Completed,
+                Document = new TranscriptDocument
+                {
+                    AudioDuration = TimeSpan.FromMinutes(21),
+                    Segments =
+                    [
+                        Segment(0, firstSpeaker, firstSpeaker == "Bob" ? "Maria told me she approved the budget." : "I approved the budget."),
+                        Segment(10, "Bob", silentMiddle ? "" : "She said staffing needs would be covered."),
+                        Segment(20, thirdSpeaker, thirdSpeaker == "Bob" ? "She also reserved funds for procurement." : "I reserved funds for procurement."),
+                        Segment(30, "Bob", "We needed provisions for next quarter."),
+                        Segment(600, "Maria", "I documented the cutover."),
+                        Segment(1200, "Bob", "I presented the plans."),
+                    ],
+                },
+            });
+            chat.SetRecording(job);
+            await AskAsync(chat, "What did Maria say about the budget?");
+            await AskAsync(chat, "Why?");
+            await AskAsync(chat, followUp);
+            Assert.Null(chat.Entries[^1].Failure);
+            var request = provider.Requests[^1];
+            Assert.Equal(followUp, request.Question);
+            Assert.Equal("Why?", request.PreviousTurn!.Question);
+            Assert.True(request.PreviousTurn.Speaker == expectedSpeaker,
+                $"Expected {expectedSpeaker} for [{first}] followed by [{second}], received {request.PreviousTurn.Speaker}.");
+            Assert.Contains(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S5" : "S6"));
+            Assert.DoesNotContain(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S6" : "S5"));
+        }
+
+        static TranscriptSegment Segment(int from, string speaker, string text) => new()
+        {
+            Start = TimeSpan.FromSeconds(from),
+            End = TimeSpan.FromSeconds(from + 8),
+            Speaker = speaker,
+            Text = text,
+        };
+    }
+
+    private static async Task CheckFreshSpeakerCoverageAsync()
+    {
+        var scenarios = new (string Cites, string? Quote, string? Speaker)[]
+        {
+            ("S3-S4", null, null), ("S3, S4", null, null), ("S1, S4", null, null), ("S5", null, null),
+            ("S1, S2", null, "Maria"), ("S1-S4", "I approved the budget", "Maria"),
+            ("S1, S2, S4", "I approved the budget", null), ("S1, S2-S3", "I approved the budget", "Maria"),
+            ("S1, S4", "Maria told me she approved the budget", null),
+            ("S1, S5", "Maria told me she approved the budget", null),
+            ("S1, S3", "Maria told me she approved the budget", "Bob"),
+        };
+        const string continuation = "And why were the plans delayed?";
+        const string followUp = "What else did she say?";
+        var document = SpeakerFixture(
+            (0, "Bob", "Maria told me she approved the budget."),
+            (10, "Maria", "I approved the budget."),
+            (20, "Bob", "We reviewed the plans delay."),
+            (30, "Carol", "The carrier postponed the plans."),
+            (40, null, "A new schedule was posted."),
+            (600, "Maria", "I documented the cutover."),
+            (1200, "Bob", "I published the timeline."));
+        foreach (var scenario in scenarios)
+        {
+            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+            {
+                continuation => $"The discussion addressed the issue{(scenario.Quote is { } quote ? $" «{quote}»" : "")}. [{scenario.Cites}]",
+                followUp => $"They made another remark. [{request.Evidence[^1].CitationId}]",
+                _ => "Bob reported Maria's approval. [S1]",
+            }));
+            var chat = OpenFixture(document, provider);
+            await AskAsync(chat, "What did Maria say about the budget?");
+            await AskAsync(chat, continuation);
+            Assert.Null(chat.Entries[^1].Failure);
+            await AskAsync(chat, followUp);
+            var next = provider.Requests[^1];
+            Assert.Equal(continuation, next.PreviousTurn!.Question);
+            Assert.Equal(scenario.Speaker, next.PreviousTurn.Speaker);
+            Assert.Equal(scenario.Speaker == "Maria", next.Evidence.Any(window => window.CitationId == "S6"));
+            Assert.Equal(scenario.Speaker == "Bob", next.Evidence.Any(window => window.CitationId == "S7"));
+        }
+    }
+
+    private static async Task CheckDirectAndPossessiveSubjectsAsync()
+    {
+        var document = SpeakerFixture(
+            (0, "Maria", "We approved the budget."),
+            (600, "Bob", "I'm her manager and asked her to change the plans."),
+            (1200, "Maria", "I documented the cutover."));
+        var scenarios = new (string Question, bool CarryContext, string ExpectedSource, string ExcludedSource)[]
+        {
+            ("What else did she say?", true, "S3", "S2"),
+            ("What did she also say?", true, "S3", "S2"),
+            ("Why did she not mention it?", true, "S1", "S2"),
+            ("What did she forget to mention?", true, "S1", "S2"),
+            ("What did she have to say?", true, "S1", "S2"),
+            ("What did she have to add?", true, "S3", "S2"),
+            ("What did she want to explain?", true, "S1", "S2"),
+            ("What did she actually say about the cutover?", true, "S3", "S2"),
+            ("What did her manager say?", true, "S2", "S3"),
+            ("What else did her manager say she should change?", true, "S2", "S3"),
+            ("What else did Bob say she should change?", false, "S2", "S3"),
+        };
+        foreach (var scenario in scenarios)
+        {
+            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+                $"They answered the question. [{request.Evidence[^1].CitationId}]"));
+            var chat = OpenFixture(document, provider);
+            await AskAsync(chat, "What did Maria say about the budget?");
+            await AskAsync(chat, scenario.Question);
+            var request = provider.Requests[^1];
+            Assert.Equal(scenario.Question, request.Question);
+            Assert.Equal(scenario.CarryContext ? "Maria" : null, request.PreviousTurn?.Speaker);
+            Assert.Contains(request.Evidence, window => window.CitationId == scenario.ExpectedSource);
+            Assert.DoesNotContain(request.Evidence, window => window.CitationId == scenario.ExcludedSource);
+        }
+    }
+
+    private static TranscriptDocument SpeakerFixture(params (int Start, string? Speaker, string Speech)[] segments) =>
+        new()
+        {
+            AudioDuration = TimeSpan.FromSeconds(segments[^1].Start + 10),
+            Segments = segments.Select(segment => new TranscriptSegment
+            {
+                Start = TimeSpan.FromSeconds(segment.Start),
+                End = TimeSpan.FromSeconds(segment.Start + 8),
+                Speaker = segment.Speaker,
+                Text = segment.Speech,
+            }).ToArray(),
+        };
+
+    private static AskChatViewModel OpenFixture(TranscriptDocument document, IAnswerEngineProvider provider)
+    {
+        var job = new JobViewModel("/tmp/speaker-follow-ups.wav");
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = document,
+        });
+        var chat = new AskChatViewModel(provider, null, null, null);
+        chat.SetRecording(job);
+        return chat;
+    }
+
+    private static async Task CheckSubjectTransitionsAcrossTopicsAsync()
+    {
+        const string first = "What did Maria say about the budget?";
+        const string manager = "What did her manager say?";
+        const string topical = "What did she actually say about the cutover?";
+        const string namedTopical = "What did Maria try to explain about the cutover?";
+        const string unrelated = "What happened with the tooling rollout?";
+        const string followUp = "What else did she say?";
+        var document = SpeakerFixture(
+            (0, "Maria", "We approved the budget."),
+            (10, "Bob", "I'm her manager. I asked Maria to change the timeline."),
+            (600, "Bob", "Maria told me the cutover is Tuesday."),
+            (1200, "Maria", "I met with the project leads."),
+            (1800, "Bob", "The tooling rollout was paused."),
+            (1810, "Carol", "The tooling rollout resumed Friday."));
+
+        await Check(manager, "S1-S2", "Bob", "S5", "S4");
+        await Check(manager, "S1-S2", null, "S1-S2", "S5", managerSources: "S2, S1");
+        await Check(topical, "S3", "Maria", "S4", "S5");
+        await Check(namedTopical, "S3", "Maria", "S4", "S5");
+        await Check(unrelated, "S5-S6", null, "S5-S6", "S4");
+
+        async Task Check(string nextQuestion, string middleSource, string? nextSpeaker, string included, string excluded,
+            string managerSources = "S2")
+        {
+            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+            {
+                manager => $"Bob said «I asked Maria to change the timeline» [{managerSources}].",
+                topical or namedTopical => "Bob reported that Maria scheduled the cutover for Tuesday [S3].",
+                unrelated => "The speakers described a pause and a restart [S5-S6].",
+                followUp => $"They added another detail. [{request.Evidence[^1].CitationId}]",
+                _ => "They discussed approval of the budget and a timeline change. [S1-S2]",
+            }));
+            var chat = OpenFixture(document, provider);
+            await AskAsync(chat, first);
+            await AskAsync(chat, nextQuestion);
+            var middle = provider.Requests[^1];
+            Assert.Equal(middleSource, Assert.Single(middle.Evidence).CitationId);
+            Assert.Equal(nextQuestion is unrelated or namedTopical ? null : "Maria", middle.PreviousTurn?.Speaker);
+            if (nextQuestion == manager)
+            {
+                Assert.True(chat.Entries[^1].Lead?.QuoteVerified);
+            }
+
+            await AskAsync(chat, followUp);
+            var next = provider.Requests[^1];
+            Assert.Equal(followUp, next.Question);
+            Assert.Equal(nextQuestion, next.PreviousTurn!.Question);
+            Assert.Equal(nextSpeaker, next.PreviousTurn.Speaker);
+            Assert.Contains(next.Evidence, window => window.CitationId == included);
+            Assert.DoesNotContain(next.Evidence, window => window.CitationId == excluded);
+        }
+    }
+
+    private static async Task CheckOverLimitFollowUpAsync()
+    {
+        const string summary = "The team postponed the launch.";
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            request.Question == "Why?" ? "Staffing was limited [S1]." : summary + " [S1-S9]"));
+        var chat = new AskChatViewModel(provider, null, null, null);
+        var job = new JobViewModel("/tmp/wide-citation.wav");
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = new TranscriptDocument
+            {
+                AudioDuration = TimeSpan.FromMinutes(91),
+                Segments = Enumerable.Range(1, 9).Select(i => new TranscriptSegment
+                {
+                    Start = TimeSpan.FromMinutes(10 * i),
+                    End = TimeSpan.FromMinutes(10 * i) + TimeSpan.FromSeconds(20),
+                    Text = i == 1 ? "Staffing was limited." : "They discussed the launch timeline.",
+                }).ToArray(),
+            },
+        });
+        chat.SetRecording(job);
+        await AskAsync(chat, "Give me a summary");
+        Assert.Equal(9, provider.Requests[^1].Evidence.Count);
+        await AskAsync(chat, "Why?");
+        Assert.Null(chat.Entries[^1].Failure);
+        Assert.Equal(Enumerable.Range(1, 8), provider.Requests[^1].Evidence.Select(window => window.FirstSegment));
+        Assert.Empty(provider.Requests[^1].PreviousTurn!.Answer);
+        Assert.DoesNotContain(summary, AnswerPromptBuilder.BuildMessages(provider.Requests[^1]).UserContent,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1166,7 +1803,9 @@ public class AskChatTests
         var shown = TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
         Assert.Equal("S1-S3", Assert.Single(shown).CitationId);
         var answer = AnswerParser.Parse(
-            "An opening claim [S1, S2]\n- Detail: A supporting claim [S1, S2]", allowLead: true);
+            "They ruled out one option: shipping Friday. [S1, S2, S99, ?]\n"
+            + "- Detail: A supporting claim [S1, S2, S99] with an unsupported part [?]\n"
+            + "- A wholly unsupported claim [?]", allowLead: true);
         var validation = CitationValidator.Validate(answer, document, shownEvidence: shown);
         var failed = validation.Bullets[0].Citations[1];
         Assert.True(failed.Check.Resolves);
@@ -1185,12 +1824,17 @@ public class AskChatTests
         await entry.CopyCommand.ExecuteAsync(null);
 
         Assert.NotNull(copied);
-        foreach (var claim in new[] { "An opening claim", "A supporting claim" })
+        foreach (var claim in new[] { "They ruled out one option: shipping Friday.", "A supporting claim" })
         {
             var line = Assert.Single(copied.Split('\n'), line => line.Contains(claim, StringComparison.Ordinal));
             Assert.Contains("[" + caveat + "]", line, StringComparison.Ordinal);
+            Assert.Contains("[a citation could not be resolved]", line, StringComparison.Ordinal);
+            Assert.Contains("[the model marked part of this claim as unsupported]", line, StringComparison.Ordinal);
             Assert.Contains("00:00–00:10", line, StringComparison.Ordinal);
         }
+        var uncitedLine = Assert.Single(copied.Split('\n'), line => line.Contains("A wholly unsupported claim", StringComparison.Ordinal));
+        Assert.Contains(ChatEntryViewModel.UncitedNotice, uncitedLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("the model marked part of this claim as unsupported", uncitedLine, StringComparison.Ordinal);
         Assert.DoesNotContain(pastDuration ? "contains no transcript text" : "extends past the end", copied, StringComparison.Ordinal);
     }
 
@@ -1394,8 +2038,7 @@ public class AskChatTests
 
         // Only the first guillemet span is checked. A later one is deliberately re-marked as
         // ordinary quoted prose and must retain an explicit unchecked warning beside the verified
-        // primary quote. A label and the extra whitespace after it are removed first; neither may
-        // shift the checked span far enough to hide the later quotation.
+        // primary quote. A label and the extra whitespace after it must leave both checks intact.
         var mixed = AnswerParser.Parse(
             "- Topic:   One «the budget was approved» and another “impostor” beside it [S1]\n");
         var mixedBullet = new AnswerBulletViewModel(
@@ -1448,17 +2091,26 @@ public class AskChatTests
             return Task.CompletedTask;
         });
         var answer = AnswerParser.Parse(
-            "- One «real quote» and another «impostor» beside it [S1]\n");
+            "- One «real quote» and another «body impostor» beside it [S1]\n"
+            + "- “label impostor”:   One «real quote» [S1]\n"
+            + "- 『別の発言』:   One «real quote» [S1]\n");
 
         entry.Complete(answer, CitationValidator.Validate(answer, transcript), [], transcript, _ => { });
         await entry.CopyCommand.ExecuteAsync(null);
 
-        var bullet = Assert.Single(entry.Bullets);
-        Assert.True(bullet.QuoteVerified);
-        Assert.Equal("other quoted words here were not checked", bullet.QuoteCaveat);
+        Assert.Equal("“label impostor”", entry.Bullets[1].Label);
+        Assert.Equal("『別の発言』", entry.Bullets[2].Label);
+        Assert.All(entry.Bullets, bullet =>
+        {
+            Assert.True(bullet.QuoteVerified);
+            Assert.Equal("other quoted words here were not checked", bullet.QuoteCaveat);
+        });
         Assert.NotNull(copied);
-        Assert.Contains("“impostor”", copied, StringComparison.Ordinal);
-        Assert.Contains("[other quoted words here were not checked]", copied, StringComparison.Ordinal);
+        foreach (var quote in new[] { "“body impostor”", "“label impostor”", "『別の発言』" })
+        {
+            var line = Assert.Single(copied.Split('\n'), line => line.Contains(quote, StringComparison.Ordinal));
+            Assert.Contains("[other quoted words here were not checked]", line, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -1491,13 +2143,8 @@ public class AskChatTests
     }
 
     [Fact]
-    public async Task AWhoSaidQuestionYieldsARangeAndAQuoteNeverAName()
+    public async Task AWhoSaidQuestionQuotesSpeechFromTheCitedRange()
     {
-        // Decision 6's in-suite bullet, unexercised until 2026-08-30. The transcript carries the
-        // diariser's label and a reader-typed name, and neither reaches the evidence — the
-        // 2026-08-24 no-speaker-labels decision — so neither can reach the answer: what arrives
-        // is a range that seeks and a quote, and the render's speaker chips are where the reader
-        // learns who spoke, as the diariser's claim rather than the model's.
         var path = "/tmp/diarised.wav";
         var job = new JobViewModel(path);
         job.Complete(new JobResult
@@ -1516,18 +2163,81 @@ public class AskChatTests
             },
         });
 
-        var (chat, _, _) = Chat(job);
+        var (chat, provider, _) = Chat(job);
         await AskAsync(chat, "who said the budget was approved?");
 
         var entry = Assert.Single(chat.Entries);
         Assert.True(entry.HasBullets);
         Assert.Contains(entry.Bullets.SelectMany(b => b.Citations), c => c.IsResolved);
-        Assert.Contains(entry.Bullets, b => b.Quote is not null);
+        var quoted = Assert.Single(entry.Bullets, bullet => bullet.Quote is not null);
+        Assert.Equal("the budget was approved this morning", quoted.Quote);
+        Assert.True(quoted.QuoteVerified);
+        Assert.Null(quoted.QuoteCaveat);
+        Assert.StartsWith("Maria: ", Assert.Single(provider.LastCreated!.LastRequest!.Evidence).Text, StringComparison.Ordinal);
 
         var rendered = string.Join('\n',
             entry.Bullets.Select(b => b.Text + " " + b.Quote).Append(entry.Lead?.Text ?? string.Empty));
         Assert.DoesNotContain("Maria", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain("SPEAKER", rendered, StringComparison.Ordinal);
+
+        job.Speakers.Single(voice => voice.Label == "SPEAKER_01").Name = "Maria";
+        var scripted = new SectionAnswerProvider((_, _, _) =>
+            Task.FromResult("- A fabricated quote «morning then everyone» [S1-S2]"))
+        {
+            ModePreference = AskModePreference.Retrieval,
+        };
+        var renamed = new AskChatViewModel(scripted, null, null, _ => { });
+        renamed.SetRecording(job);
+        await AskAsync(renamed, "What happened after the budget?");
+
+        var request = Assert.Single(scripted.Requests);
+        Assert.All(request.Transcript.Segments, segment => Assert.Equal("Maria", segment.Speaker));
+        var fabricated = Assert.Single(Assert.Single(renamed.Entries).Bullets);
+        Assert.True(fabricated.QuoteChecked);
+        Assert.False(fabricated.QuoteVerified);
+
+        var spoken = job.Document!;
+        const string cleanedText = "the budget was cancelled this morning";
+        var tidied = spoken with
+        {
+            TidyModelId = "test-tidier",
+            Segments =
+            [
+                spoken.Segments[0] with
+                {
+                    Text = cleanedText,
+                    Words = cleanedText.Split(' ').Select(word => new TranscriptWord
+                    {
+                        Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = word,
+                        ReplacedFrom = word == "cancelled" ? "approved" : null,
+                    }).ToArray(),
+                },
+                spoken.Segments[1],
+            ],
+        };
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = path },
+            State = JobState.Completed,
+            Document = spoken,
+            TidiedDocument = tidied,
+        });
+        job.Speakers.Single(voice => voice.Label == "Maria").Name = "Reader's name";
+        var tidyProvider = new SectionAnswerProvider((_, _, _) =>
+            Task.FromResult("- They said «cancelled» [S1]"))
+        {
+            ModePreference = AskModePreference.Retrieval,
+        };
+        var tidyChat = new AskChatViewModel(tidyProvider, null, null, _ => { });
+        tidyChat.SetRecording(job);
+        await AskAsync(tidyChat, "What happened to the budget?");
+        var tidyRequest = Assert.Single(tidyProvider.Requests);
+        Assert.StartsWith("Reader's name: " + cleanedText, Assert.Single(tidyRequest.Evidence).Text, StringComparison.Ordinal);
+        Assert.Equal("approved", tidyRequest.Transcript.Segments[0].Words[3].ReplacedFrom);
+        var replaced = Assert.Single(Assert.Single(tidyChat.Entries).Bullets);
+        Assert.True(replaced.QuoteChecked);
+        Assert.False(replaced.QuoteVerified);
+        Assert.Equal("quote unverified because transcript cleanup changed the wording", replaced.QuoteCaveat);
     }
 
     [Fact]
@@ -1548,7 +2258,7 @@ public class AskChatTests
 
     private static (AskChatViewModel Chat, SectionAnswerProvider Provider) SectionChat(
         Func<AskRequest, int, CancellationToken, Task<string>>? answer = null,
-        Action<TimeSpan>? seek = null)
+        Action<TimeSpan>? seek = null, int segmentCount = 120, string? lastSegmentSuffix = null)
     {
         var provider = new SectionAnswerProvider(answer);
         var chat = new AskChatViewModel(provider, null, null, seek ?? (_ => { }));
@@ -1561,12 +2271,13 @@ public class AskChatTests
             Document = new TranscriptDocument
             {
                 SourceName = path,
-                AudioDuration = TimeSpan.FromSeconds(1_200),
-                Segments = Enumerable.Range(0, 120).Select(i => new TranscriptSegment
+                AudioDuration = TimeSpan.FromSeconds(segmentCount * 10),
+                Segments = Enumerable.Range(0, segmentCount).Select(i => new TranscriptSegment
                 {
                     Start = TimeSpan.FromSeconds(i * 10),
                     End = TimeSpan.FromSeconds((i + 1) * 10),
-                    Text = $"segment {i} about the quarterly budget review " + new string('x', 420),
+                    Text = $"segment {i} about the quarterly budget review " + new string('x', 420)
+                        + (i == segmentCount - 1 && lastSegmentSuffix is not null ? " " + lastSegmentSuffix : ""),
                 }).ToArray(),
             },
         });
@@ -1587,27 +2298,30 @@ public class AskChatTests
         Func<AskRequest, int, CancellationToken, Task<string>>? answer) : IAnswerEngineProvider
     {
         public List<AskRequest> Requests { get; } = [];
-        public int Created { get; private set; }
+        public List<(AnswerEngineSelection Selection, int Context)> EngineCreations { get; } = [];
+        public int Created => EngineCreations.Count;
         public int Disposed { get; private set; }
-        public bool ThinkingMode => false;
+        public string ModelFileName { get; set; } = "section-test-model.gguf";
+        public bool ThinkingMode { get; set; }
         public AskModePreference ModePreference { get; set; } = AskModePreference.Automatic;
-        public MoeExpertPlacement ExpertPlacement => MoeExpertPlacement.Automatic;
+        public MoeExpertPlacement ExpertPlacement { get; set; }
         public int EvidenceWindows => 8;
-        public AnswerEngineAvailability Check() => new() { ModelFileName = "section-test-model.gguf" };
-        public IAnswerEngine Create(int promptChars = 0)
+        public AnswerEngineAvailability Check() => new() { ModelFileName = ModelFileName };
+        public AnswerEngineSelection SelectEngine() => new(ModelFileName, ThinkingMode, ExpertPlacement);
+        public IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens)
         {
-            Created++;
-            return new SectionAnswerEngine(this, answer);
+            EngineCreations.Add((selection, contextTokens));
+            return new SectionAnswerEngine(this, selection, answer);
         }
 
-        private sealed class SectionAnswerEngine(SectionAnswerProvider provider,
+        private sealed class SectionAnswerEngine(SectionAnswerProvider provider, AnswerEngineSelection selection,
             Func<AskRequest, int, CancellationToken, Task<string>>? answer) : IAnswerEngine
         {
             private bool loaded;
             private bool disposed;
             public AnswerEngineCapabilities Capabilities { get; } = new()
             {
-                EngineName = "section-test", ModelId = "section-test-model", Backend = ComputeBackend.Cpu,
+                EngineName = "section-test", ModelId = Path.GetFileNameWithoutExtension(selection.ModelPath), Backend = ComputeBackend.Cpu,
             };
 
             public ValueTask LoadAsync(CancellationToken ct = default)
@@ -1678,15 +2392,16 @@ public class AnswerContextBudgetTests
     }
 
     [Fact]
-    public void TheBudgetAlwaysClearsTheEnginesOwnOverflowGuard()
+    public void DenseTextRaisesTheEstimateAndMeasuredRetriesRoundWithinTheLimit()
     {
-        // The engine refuses a prompt whose chars/4 estimate exceeds its context; a context
-        // sized by this budget must always clear that guard, or the whole-transcript path
-        // would refuse the very prompt it was sized for.
-        for (var chars = 0; chars < 400_000; chars += 9_973)
-        {
-            Assert.True(chars / 4 <= AnswerContextBudget.ContextTokensFor(chars));
-        }
+        var japanese = string.Concat(Enumerable.Repeat("次の会議は金曜日に開きます。", 2_700));
+        Assert.Equal(AnswerContextBudget.Minimum, AnswerContextBudget.ContextTokensFor(japanese.Length));
+        Assert.True(AnswerContextBudget.ContextTokensFor(AnswerPromptSize.MeasureText(japanese))
+            > AnswerContextBudget.Minimum);
+        Assert.Equal(AnswerContextBudget.Minimum, AnswerContextBudget.ContextTokensForCount(16_384));
+        Assert.Equal(20_480, AnswerContextBudget.ContextTokensForCount(16_385));
+        Assert.Equal(AnswerContextBudget.Maximum, AnswerContextBudget.ContextTokensFor(int.MaxValue));
+        Assert.Equal(AnswerContextBudget.Maximum, AnswerContextBudget.ContextTokensForCount(long.MaxValue));
     }
 }
 
@@ -1745,37 +2460,67 @@ public class AskChatWindowTests
     }
 
     [AvaloniaFact]
-    public void LeadQuoteCaveatsAreVisibleThroughTheWindow()
+    public async Task LeadQuoteCaveatsAreVisibleThroughTheWindow()
     {
         var (window, viewModel, _) = Open();
+        const string changedQuote = "quote unverified because transcript cleanup changed the wording";
+        const string cleanedText = "the budget was approved";
         var transcript = new TranscriptDocument
         {
             AudioDuration = TimeSpan.FromSeconds(10),
             Segments = [new TranscriptSegment
             {
-                Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "the budget was approved",
+                Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = cleanedText,
+                Words = cleanedText.Split(' ').Select(word => new TranscriptWord
+                {
+                    Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = word,
+                    ReplacedFrom = word == "approved" ? "opposed" : null,
+                }).ToArray(),
             }],
         };
 
-        foreach (var lead in new[]
+        foreach (var (lead, expectedText, expectedCaveat) in new[]
         {
-            "They said «the budget was rejected» [S1]",
-            "They said \"the budget was approved\" [S1]",
+            ("They said «the budget was rejected» [S1]", "They said “the budget was rejected”",
+                "the quoted words are not at the time cited"),
+            ("They ruled out one option: \"ship Friday\" [S1]", "They ruled out one option: \"ship Friday\"",
+                "the quoted words here were not checked"),
+            ("担当者は「計画は中止です」と述べた [S1]。", "担当者は「計画は中止です」と述べた。",
+                "the quoted words here were not checked"),
+            ("They said «the budget was approved» [S1]", "They said “the budget was approved”", changedQuote),
         })
         {
-            var answer = AnswerParser.Parse(lead + "\n- Budget: an update was discussed [S1]\n", allowLead: true);
-            var entry = new ChatEntryViewModel("give me a summary", _ => Task.CompletedTask);
+            var answer = AnswerParser.Parse(lead + "\n- Budget: they said «approved» [S1]\n", allowLead: true);
+            string? copied = null;
+            var entry = new ChatEntryViewModel("give me a summary", text =>
+            {
+                copied = text;
+                return Task.CompletedTask;
+            });
             entry.Complete(answer, CitationValidator.Validate(answer, transcript), [], transcript, _ => { });
             viewModel.Ask.Chat.Entries.Add(entry);
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
 
-            Assert.NotNull(entry.Lead!.QuoteCaveat);
+            Assert.Equal(expectedCaveat, entry.Lead!.QuoteCaveat);
+            Assert.False(entry.Lead.QuoteVerified);
+            Assert.True(Assert.Single(entry.Lead.Citations).IsResolved);
             var rendered = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
                 block => ReferenceEquals(block.DataContext, entry.Lead)
                     && block.Text == entry.Lead.QuoteCaveat);
             Assert.True(rendered.IsVisible);
             Assert.All(rendered.GetVisualAncestors().OfType<Control>(), control => Assert.True(control.IsVisible));
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                block => ReferenceEquals(block.DataContext, entry.Lead) && block.Text == expectedText && block.IsVisible);
+            var bullet = Assert.Single(entry.Bullets);
+            Assert.Equal(changedQuote, bullet.QuoteCaveat);
+            Assert.Contains("Transcript cleanup changed the wording", Assert.Single(bullet.Citations).Detail, StringComparison.Ordinal);
+            await entry.CopyCommand.ExecuteAsync(null);
+            Assert.NotNull(copied);
+            var leadLine = Assert.Single(copied.Split('\n'), line => line.Contains(expectedText, StringComparison.Ordinal));
+            Assert.Contains("[" + expectedCaveat + "]", leadLine, StringComparison.Ordinal);
+            var bulletLine = Assert.Single(copied.Split('\n'), line => line.Contains("Budget: they said", StringComparison.Ordinal));
+            Assert.Contains("[" + changedQuote + "]", bulletLine, StringComparison.Ordinal);
         }
 
         window.Close();
@@ -1925,15 +2670,35 @@ public class AskChatWindowTests
     }
 
     [AvaloniaFact]
-    public void ASuggestionChipAsksItsQuestion()
+    public async Task ASuggestionChipAsksItsQuestion()
     {
         var (window, viewModel, _) = Open();
         window.UpdateLayout();
 
-        viewModel.Ask.Chat.AskSuggestionCommand.Execute(viewModel.Ask.Suggestions[0]);
+        var job = new JobViewModel("/tmp/decision.wav");
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = new TranscriptDocument
+            {
+                Segments =
+                [
+                    new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "We decided to ship on Friday." },
+                ],
+            },
+        });
+        viewModel.Ask.Chat.SetRecording(job);
+
+        var suggestion = viewModel.Ask.Suggestions[1];
+        Assert.Equal("What did they decide?", suggestion);
+        await viewModel.Ask.Chat.AskSuggestionCommand.ExecuteAsync(suggestion);
         Dispatcher.UIThread.RunJobs();
 
         var entry = Assert.Single(viewModel.Ask.Chat.Entries);
-        Assert.Equal(viewModel.Ask.Suggestions[0], entry.Question);
+        Assert.Equal(suggestion, entry.Question);
+        Assert.Null(entry.Failure);
+        Assert.False(entry.Abstained);
+        Assert.True(entry.CanCopy);
     }
 }

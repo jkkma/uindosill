@@ -1,3 +1,4 @@
+using Parakeet.Core.Answers;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
 
@@ -26,11 +27,19 @@ public class SearchTokenizerTests
     {
         Assert.Empty(SearchTokenizer.Tokenize(string.Empty));
         Assert.Empty(SearchTokenizer.Tokenize("— … !?"));
+        Assert.False(SearchTokenizer.ContainsNormalized("speech", "— … !?"));
+        Assert.Throws<ArgumentNullException>("span", () => SearchTokenizer.ContainsNormalized(null!, "— … !?"));
+        Assert.Throws<ArgumentNullException>("quote", () => SearchTokenizer.ContainsNormalized("speech", null!));
     }
 
     [Fact]
-    public void NormalizeJoinsWithSingleSpaces() =>
+    public void NormalizeJoinsWithSingleSpaces()
+    {
         Assert.Equal("wir haben s gesehen", SearchTokenizer.Normalize("«Wir haben's  gesehen!»"));
+        Assert.True(CitationValidator.ContainsNormalized("次の会議は金曜日に開きます。", "金曜日"));
+        Assert.False(CitationValidator.ContainsNormalized("次の会議は金曜日に開きます。", "曜日金"));
+        Assert.False(CitationValidator.ContainsNormalized("start", "art"));
+    }
 
     [Fact]
     public void DecomposedAccentsTokenizeTheSameAsComposedOnes()

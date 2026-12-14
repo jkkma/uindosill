@@ -64,6 +64,9 @@ public sealed record FakeAnswerOptions
 /// </remarks>
 public sealed class FakeAnswerEngine : IAnswerEngine
 {
+    private const int QuotePreviewChars = 64;
+    private static readonly char[] QuoteDelimiters = ['[', ']', '«', '»', '\r', '\n'];
+
     private readonly FakeAnswerOptions _options;
     private bool _loaded;
 
@@ -120,7 +123,8 @@ public sealed class FakeAnswerEngine : IAnswerEngine
 
         foreach (var window in request.Evidence)
         {
-            if (window.FirstSegment < 1 || window.LastSegment > request.Transcript.Segments.Count)
+            if (window.FirstSegment < 1 || window.FirstSegment > window.LastSegment
+                || window.LastSegment > request.Transcript.Segments.Count)
             {
                 throw new ArgumentException(
                     $"Evidence window {window.CitationId} does not exist in a transcript of " +
@@ -206,10 +210,8 @@ public sealed class FakeAnswerEngine : IAnswerEngine
             var window = evidence[i];
 
             yield return $"- {labels[i]}: the recording covers this ";
-            if (quoted)
+            if (quoted && QuoteFromSource(request.Transcript, window) is { } quote)
             {
-                var words = SearchTokenizer.Tokenize(window.Text);
-                var quote = string.Join(' ', words.Take(4));
                 yield return _options.StraightQuotes ? $"\"{quote}\" " : $"«{quote}» ";
             }
 
@@ -220,6 +222,36 @@ public sealed class FakeAnswerEngine : IAnswerEngine
         {
             yield return "- Something the model could not anchor [?]\n";
         }
+    }
+
+    private static string? QuoteFromSource(TranscriptDocument transcript, TranscriptWindow window)
+    {
+        // Slice actual speech in one segment without speaker labels or tidy replacements.
+        // Reassembling retrieval tokens could change punctuation or repeat overlapping characters.
+        var fragments = Enumerable.Range(window.FirstSegment, window.LastSegment - window.FirstSegment + 1)
+            .SelectMany(segment => CitationValidator.SpokenRuns(transcript, segment, segment))
+            .SelectMany(speech => speech.Text.Split(
+                QuoteDelimiters, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        foreach (var fragment in fragments)
+        {
+            // A short excerpt must end on a token boundary. This preserves the original
+            // spelling and punctuation, including adjacent Han and kana characters.
+            for (var length = Math.Min(fragment.Length, QuotePreviewChars); length > 0; length--)
+            {
+                if (char.IsHighSurrogate(fragment[length - 1]))
+                {
+                    continue;
+                }
+
+                var quote = fragment[..length].TrimEnd();
+                if (SearchTokenizer.ContainsNormalized(fragment, quote))
+                {
+                    return quote;
+                }
+            }
+        }
+
+        return null;
     }
 
     public async ValueTask DisposeAsync()

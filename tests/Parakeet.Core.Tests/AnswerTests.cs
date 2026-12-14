@@ -1,5 +1,6 @@
 using Parakeet.Core.Answers;
 using Parakeet.Core.Audio;
+using Parakeet.Core.Diarisation;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
 
@@ -194,9 +195,11 @@ public class AnswerParserTests
         // A lead is content: an answer that is only a framing sentence is thin, but rendering
         // it as "the model produced no answer" would throw away what it did say — and a
         // sentinel beside it is the same contradiction a sentinel beside bullets is.
-        var leadOnly = AnswerParser.Parse("This recording covers the budget [S1]\n", allowLead: true);
+        var leadOnly = AnswerParser.Parse("They ruled out one option: shipping Friday. [S1]\n", allowLead: true);
         Assert.False(leadOnly.IsEmpty);
         Assert.NotNull(leadOnly.Lead);
+        Assert.Equal("They ruled out one option: shipping Friday.", leadOnly.Lead.Text);
+        Assert.Null(leadOnly.Lead.Label);
 
         var contradictory = AnswerParser.Parse(
             "This recording covers the budget [S1]\nNOT_IN_TRANSCRIPT\n", allowLead: true);
@@ -306,6 +309,24 @@ public class AnswerParserTests
         Assert.True(labeled.Bullets[0].HasUncheckedQuotedText);
         var labeledPrimary = AnswerParser.Parse("- Claim:   They said «the budget was “approved”» [S1]\n");
         Assert.False(labeledPrimary.Bullets[0].HasUncheckedQuotedText);
+
+        var otherDelimiters = AnswerParser.Parse(
+            "担当者は「計画は中止です」と述べた [S1]。\n"
+            + "- 『別の発言』: «the budget was approved» [S1]\n"
+            + "- ＂誤引用＂ [S1]\n"
+            + "- 〝誤引用〟 [S1]\n"
+            + "- ｢誤引用｣ [S1]\n"
+            + "- „Ungeprüfte Worte“ [S1]", allowLead: true);
+        Assert.Equal("担当者は「計画は中止です」と述べた。", otherDelimiters.Lead!.Text);
+        Assert.True(otherDelimiters.Lead.HasUncheckedQuotedText);
+        Assert.Null(otherDelimiters.Lead.Quote);
+        Assert.Equal("S1", Assert.Single(otherDelimiters.Lead.Citations).Raw);
+        Assert.Equal("『別の発言』", otherDelimiters.Bullets[0].Label);
+        Assert.Equal("the budget was approved", otherDelimiters.Bullets[0].Quote);
+        Assert.All(otherDelimiters.Bullets, claim => Assert.True(claim.HasUncheckedQuotedText));
+
+        var punctuation = AnswerParser.Parse("- It isn't final (the reader’s note)。 [S1]");
+        Assert.False(Assert.Single(punctuation.Bullets).HasUncheckedQuotedText);
     }
 
     [Fact]
@@ -336,6 +357,10 @@ public class AnswerParserTests
         var nested = AnswerParser.Parse("- They said «the budget was “approved”» [S7]\n");
         Assert.Equal("the budget was “approved”", nested.Bullets[0].Quote);
         Assert.False(nested.Bullets[0].HasUncheckedQuotedText);
+
+        var japanese = AnswerParser.Parse("- 担当者は«「計画は中止です」と ＂説明＂した»と報告した [S7]。");
+        Assert.Equal("「計画は中止です」と ＂説明＂した", japanese.Bullets[0].Quote);
+        Assert.False(japanese.Bullets[0].HasUncheckedQuotedText);
     }
 
     [Fact]
@@ -361,6 +386,14 @@ public class AnswerParserTests
         Assert.Equal(
             "Costs and the concept of refunds.",
             AnswerParser.Parse("- Costs and the concept of refunds, [S1], [S2], [S3].\n").Bullets[0].Text);
+
+        var japanese = AnswerParser.Parse(
+            "会議は金曜日です [S1]。\n- まず [S1]、次に [S2]？\n- 誰かが「決まりです [S1]」と言った。\n"
+            + "- 予算、 [S1]。\n- 結論 [S3]！", allowLead: true);
+        Assert.Equal("会議は金曜日です。", japanese.Lead!.Text);
+        Assert.Equal("S1", Assert.Single(japanese.Lead.Citations).Raw);
+        Assert.Equal(["まず、次に？", "誰かが「決まりです」と言った。", "予算。", "結論！"],
+            japanese.Bullets.Select(bullet => bullet.Text).ToArray());
     }
 
     [Fact]
@@ -383,6 +416,9 @@ public class AnswerParserTests
         Assert.Equal(
             "It trailed off with a comma,",
             AnswerParser.Parse("- It trailed off with a comma,\n").Bullets[0].Text);
+
+        Assert.Equal("Une décision !", AnswerParser.Parse("- Une décision [S1] !").Bullets[0].Text);
+        Assert.Equal("モデルの空白 。", AnswerParser.Parse("- モデルの空白 。 [S1]").Bullets[0].Text);
     }
 
     [Fact]
@@ -819,6 +855,75 @@ public class CitationValidatorTests
         // Token boundaries: "art" is not inside "start".
         Assert.False(CitationValidator.ContainsNormalized("we start now", "art"));
         Assert.True(CitationValidator.ContainsNormalized("state of the art now", "art"));
+
+        var diarised = Transcript("The launch was", "postponed", "until Friday.", "We will not", "ship on Friday, Alice.");
+        diarised = diarised with
+        {
+            Segments =
+            [
+                diarised.Segments[0] with { Speaker = "Alice" },
+                diarised.Segments[1] with { Speaker = "Alice" },
+                diarised.Segments[2],
+                diarised.Segments[3],
+                diarised.Segments[4] with { Speaker = "Bob" },
+            ],
+        };
+        var windows = new[] { TranscriptWindowBuilder.FromRun(diarised, 1, 5) };
+        Assert.StartsWith("Alice: ", windows[0].Text, StringComparison.Ordinal);
+
+        var claims = AnswerParser.Parse(
+            "- A label alone «Alice» [S1-S3]\n" +
+            "- Genuine speech «launch was postponed until Friday» [S1-S3]\n" +
+            "- A name genuinely spoken «Alice» [S5]\n" +
+            "- A quote fabricated across speakers «not ship on Friday» [S1-S5]\n");
+        var validation = CitationValidator.Validate(claims, diarised, shownEvidence: windows);
+        Assert.Equal([false, true, true, false], validation.Bullets.Select(bullet => bullet.QuoteFound).ToArray());
+
+        var mixed = Transcript("We will not. Ship Friday.", "Ship Friday.");
+        var first = mixed.Segments[0] with
+        {
+            Words = "We will not Ship Friday".Split(' ').Select((word, i) => new TranscriptWord
+            {
+                Start = TimeSpan.FromSeconds(i), End = TimeSpan.FromSeconds(i + 1), Text = word,
+            }).ToArray(),
+        };
+        mixed = mixed with
+        {
+            Segments = SpeakerAssignment.Apply([first, mixed.Segments[1]],
+            [
+                new SpeakerTurn { Speaker = "Alice", Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(3) },
+                new SpeakerTurn { Speaker = "Bob", Start = TimeSpan.FromSeconds(3), End = TimeSpan.FromSeconds(5) },
+                new SpeakerTurn { Speaker = "Alice", Start = TimeSpan.FromSeconds(10), End = TimeSpan.FromSeconds(20) },
+            ]),
+        };
+        Assert.Equal(2, mixed.Segments.Count);
+        Assert.False(mixed.Segments[0].WordsReproduceText());
+        Assert.Equal(["Alice", "Alice", "Alice", "Bob", "Bob"],
+            mixed.Segments[0].Words.Select(word => word.Speaker ?? string.Empty).ToArray());
+
+        Assert.False(CitationValidator.Resolve(Citation.Parse("S1"), mixed, "not ship Friday").Check.QuoteMatches);
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), mixed, "we will not").Check.QuoteMatches);
+        var bob = AnswerParser.Parse("- They said «ship Friday» [S1, S2]").Bullets[0];
+        var onlyFirstShown = CitationValidator.Validate(new AnswerDocument { Bullets = [bob] }, mixed,
+            shownEvidence: [TranscriptWindowBuilder.FromRun(mixed, 1, 1)]);
+        Assert.Equal("Bob", CitationValidator.FindQuoteSpeaker(Assert.Single(onlyFirstShown.Bullets), mixed));
+        Assert.Null(CitationValidator.FindQuoteSpeaker(CitationValidator.Resolve(bob, mixed), mixed));
+
+        var mixedLine = mixed.Segments[0];
+        var unalignable = mixed with { Segments = [mixedLine with { Text = "We won't. Ship Friday." }] };
+        Assert.False(CitationValidator.Resolve(Citation.Parse("S1"), unalignable, "ship Friday").Check.QuoteMatches);
+        var tidied = mixed with
+        {
+            Segments =
+            [
+                mixedLine with
+                {
+                    Words = [.. mixedLine.Words.Take(4), mixedLine.Words[^1] with { ReplacedFrom = "Monday" }],
+                },
+            ],
+        };
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "ship Friday").Check.QuoteUsesTidyReplacement);
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "ship").Check.QuoteMatches);
     }
 
     [Fact]
@@ -899,6 +1004,41 @@ public class CitationValidatorTests
 
         var nowhere = AnswerParser.Parse("- Both moments matter «never spoken words» [S1, S2]\n");
         Assert.False(CitationValidator.Validate(nowhere, transcript).AllCitationsPass);
+
+        var tidied = Transcript("They approved the plan", "They approved");
+        var revised = tidied.Segments[0] with
+        {
+            Words = tidied.Segments[0].Text.Split(' ').Select(word => new TranscriptWord
+            {
+                Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = word,
+                ReplacedFrom = word == "approved" ? "opposed" : null,
+            }).ToArray(),
+        };
+        tidied = tidied with { Segments = [revised, tidied.Segments[1]] };
+
+        var changed = CitationValidator.Resolve(Citation.Parse("S1"), tidied, "approved");
+        Assert.False(changed.Check.Passes);
+        Assert.False(changed.Check.QuoteMatches);
+        Assert.True(changed.Check.QuoteUsesTidyReplacement);
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "the plan").Check.QuoteMatches);
+        Assert.False(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "They the plan").Check.QuoteMatches);
+        Assert.False(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "invented").Check.QuoteUsesTidyReplacement);
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1-S2"), tidied, "approved").Check.QuoteMatches);
+
+        var mixed = AnswerParser.Parse("- Decision: «approved» [S1, S2]");
+        var mixedValidation = CitationValidator.Validate(mixed, tidied);
+        Assert.True(mixedValidation.AllCitationsPass);
+        var claim = Assert.Single(mixedValidation.Bullets);
+        Assert.True(claim.QuoteFound);
+        Assert.False(claim.QuoteDependsOnTidyReplacement);
+        Assert.True(claim.Citations[0].Check.QuoteUsesTidyReplacement);
+        Assert.True(claim.Citations[1].Check.QuoteMatches);
+
+        var onlyShown = CitationValidator.Validate(
+            mixed, tidied, shownEvidence: [TranscriptWindowBuilder.FromRun(tidied, 1, 1)]);
+        Assert.True(Assert.Single(onlyShown.Bullets).QuoteDependsOnTidyReplacement);
+        var invalidAlignment = tidied with { Segments = [revised with { Words = [revised.Words[1]] }] };
+        Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), invalidAlignment, "approved").Check.QuoteUsesTidyReplacement);
     }
 
     [Fact]

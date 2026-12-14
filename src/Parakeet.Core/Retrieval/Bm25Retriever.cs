@@ -41,7 +41,7 @@ public sealed class Bm25Retriever : IRetriever
 
         for (var i = 0; i < windows.Count; i++)
         {
-            var tokens = SearchTokenizer.Tokenize(windows[i].Text);
+            var tokens = SearchTokenizer.IndexTerms(windows[i].Text);
             _lengths[i] = tokens.Count;
 
             var frequencies = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -91,13 +91,18 @@ public sealed class Bm25Retriever : IRetriever
             return false;
         }
 
-        var terms = SearchTokenizer.Tokenize(query).Distinct(StringComparer.Ordinal).ToList();
+        var terms = SearchTokenizer.QueryTerms(query).Distinct(StringComparer.Ordinal).ToList();
         return terms.Count > 0 && terms.All(term => DocumentFrequency(term) * 2 >= _windows.Count);
     }
 
     public IReadOnlyList<RetrievalHit> Retrieve(string query, int limit)
     {
         ArgumentNullException.ThrowIfNull(query);
+        return RetrieveTerms(SearchTokenizer.QueryTerms(query), limit);
+    }
+
+    internal IReadOnlyList<RetrievalHit> RetrieveTerms(IEnumerable<string> terms, int limit)
+    {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
 
         if (_windows.Count == 0)
@@ -106,7 +111,7 @@ public sealed class Bm25Retriever : IRetriever
         }
 
         var scores = new double[_windows.Count];
-        foreach (var term in SearchTokenizer.Tokenize(query).Distinct(StringComparer.Ordinal))
+        foreach (var term in terms.Distinct(StringComparer.Ordinal))
         {
             if (!_postings.TryGetValue(term, out var postings))
             {

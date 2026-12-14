@@ -1,5 +1,6 @@
 using Parakeet.Core.Answers;
 using Parakeet.Core.Models;
+using Parakeet.Core.Transcription;
 using Parakeet.Engine.LlamaServer;
 
 namespace Parakeet.App.Services;
@@ -21,35 +22,40 @@ public sealed record AnswerEngineAvailability
     public string? ModelFileName { get; init; }
 }
 
+/// <summary>Engine settings and resolved files held for all passes of one question.</summary>
+public sealed record AnswerEngineSelection(
+    string ModelPath, bool ThinkBeforeAnswer, MoeExpertPlacement ExpertPlacement,
+    ComputeBackend? Backend = null, string? DraftModelPath = null);
+
 /// <summary>
-/// Turns the size of an ask's prompt into the context the engine's child is started with. One
-/// place, because two callers use it for two halves of one decision: the provider sizes the
-/// engine it creates, and the panel compares against the engine it holds to know when a rebuild
-/// is due. Retrieval's ~2k-token evidence always lands on <see cref="Minimum"/> — the default the
-/// engine has always run at — and only the whole-transcript path grows past it, paying its KV
-/// cost per recording rather than at the largest transcript anyone might ever open.
+/// Sizes the local answering engine's context before a model is loaded. The server checks the
+/// actual templated prompt and response allowance against that allocation before generation.
 /// </summary>
 public static class AnswerContextBudget
 {
     /// <summary>The retrieval tier's context, and the floor for everything else.</summary>
     public const int Minimum = 16_384;
+    public const int Maximum = 131_072;
+    public const int MaximumRetrievalAndSummaryContext = 32_768;
 
     /// <summary>
-    /// The context, in tokens, for a prompt of roughly this many characters. Four characters
-    /// per token is the same estimate the engine's own overflow guard uses, so a context sized
-    /// here always passes that guard; the quarter margin covers languages that tokenize denser
-    /// than English (an estimate, unmeasured across the 25 — docs/UNPROVEN.md); the flat
-    /// allowance covers the instruction, the template's own tokens and the full
-    /// answer-plus-thinking generation budget; and the result lands on a 4,096 boundary because
-    /// a KV cache is allocated in big pieces either way.
+    /// Estimates the starting allocation from English-character equivalents. The flat allowance
+    /// leaves room for answer and thinking tokens. Allocations are rounded to pages.
     /// </summary>
     public static int ContextTokensFor(int promptChars)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(promptChars);
         var estimated = promptChars / 4;
         var needed = estimated + (estimated / 4) + 4_096;
-        var rounded = (needed + 4_095) / 4_096 * 4_096;
-        return Math.Max(Minimum, rounded);
+        return ContextTokensForCount(needed);
+    }
+
+    /// <summary>Rounds a measured request size to an allocation within the app's supported range.</summary>
+    public static int ContextTokensForCount(long tokens)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(tokens);
+        var bounded = (int)Math.Clamp(tokens, Minimum, Maximum);
+        return (bounded + 4_095) / 4_096 * 4_096;
     }
 }
 
@@ -65,27 +71,12 @@ public interface IAnswerEngineProvider
     AnswerEngineAvailability Check();
 
     /// <summary>
-    /// Whether the next <see cref="Create"/> builds a think-before-answering engine. The panel
-    /// reads it before every ask and drops an engine built the other way, so flipping the
-    /// setting takes effect at the next question rather than at the next restart.
-    /// </summary>
-    bool ThinkingMode { get; }
-
-    /// <summary>
     /// Where the next ask draws from, or that the question should decide — the register's
-    /// decision 3, read by the panel before every question exactly as <see cref="ThinkingMode"/>
-    /// is. Unlike thinking, the mode is a per-request fact rather than a child-process argument:
+    /// decision 3, read by the panel before every question. The mode is a per-request choice:
     /// changing it forces a fresh engine only when the context the new ask needs differs from
     /// the one the held engine was built with.
     /// </summary>
     AskModePreference ModePreference { get; }
-
-    /// <summary>
-    /// Where a mixture's experts go, read by the panel before every ask exactly as
-    /// <see cref="ThinkingMode"/> is, and for the same reason: it is a child-process
-    /// environment, so a changed setting can only take effect through a fresh child.
-    /// </summary>
-    MoeExpertPlacement ExpertPlacement { get; }
 
     /// <summary>
     /// How many retrieved windows the next ask should show the model, read by the panel before
@@ -95,12 +86,11 @@ public interface IAnswerEngineProvider
     /// </summary>
     int EvidenceWindows { get; }
 
-    /// <summary>
-    /// A new engine, not yet loaded, sized for a prompt of roughly <paramref name="promptChars"/>
-    /// characters per <see cref="AnswerContextBudget.ContextTokensFor"/>. Throws when
-    /// <see cref="Check"/> says unavailable.
-    /// </summary>
-    IAnswerEngine Create(int promptChars = 0);
+    /// <summary>Resolves the current model and settings once before a question's first load.</summary>
+    AnswerEngineSelection SelectEngine();
+
+    /// <summary>Creates an engine for the captured selection and the specified context allocation.</summary>
+    IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens);
 }
 
 /// <summary>
@@ -296,7 +286,7 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
         return new AnswerEngineAvailability { ModelFileName = Path.GetFileName(model) };
     }
 
-    public IAnswerEngine Create(int promptChars = 0)
+    public AnswerEngineSelection SelectEngine()
     {
         // Reachable when the file was deleted between Check() and the ask; the message lands in
         // the chat verbatim, so it is user copy, not a developer's assertion.
@@ -304,25 +294,22 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
             ?? throw new InvalidOperationException(
                 "The answering model is missing. Download it again in Models, or choose another model in Settings.");
 
-        return new LlamaServerAnswerEngine(new LlamaServerOptions
-        {
-            ModelPath = model,
-            ThinkBeforeAnswer = ThinkingMode,
-            ContextSize = AnswerContextBudget.ContextTokensFor(promptChars),
-            ExpertPlacement = ExpertPlacement,
+        var backend = LlamaServerLocator.TryFind()?.Backend
+            ?? throw new InvalidOperationException("This build does not include the engine needed to answer questions.");
 
-            // A drafting head is used when one is sitting beside the model, and there is no
-            // setting for it: it is faster at an answer that passes the same checks, so there is
-            // nothing for a person to weigh. Measured 2026-08-27 on the second machine — 1.32x on
-            // decode at 71.7% acceptance, every citation resolving and the adversarial questions
-            // abstained from either way (docs/UNPROVEN.md). Not the same answer, though: the head
-            // arm verified 16 quotes against 17 and cited 47 spans against 52, and greedy decoding
-            // is not byte-identical under drafting or slot batching (docs/GOTCHAS.md, 41), which
-            // is why nothing here claims identity, only that the checks held. Absent, this is null
-            // and the child decodes one token at a time as before.
-            DraftModelPath = DraftModelLocator.FindBeside(model),
-        });
+        return new AnswerEngineSelection(model, ThinkingMode, ExpertPlacement, backend, DraftModelLocator.FindBeside(model));
     }
+
+    public IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens) =>
+        new LlamaServerAnswerEngine(new LlamaServerOptions
+        {
+            ModelPath = selection.ModelPath,
+            Backend = selection.Backend,
+            ThinkBeforeAnswer = selection.ThinkBeforeAnswer,
+            ContextSize = contextTokens,
+            ExpertPlacement = selection.ExpertPlacement,
+            DraftModelPath = selection.DraftModelPath,
+        });
 
     /// <summary>
     /// The .gguf to serve: the one chosen in Settings when it is still there, then the
@@ -417,8 +404,10 @@ public sealed class FakeAnswerEngineProvider : IAnswerEngineProvider
     /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
     public MoeExpertPlacement ExpertPlacement { get; set; } = MoeExpertPlacement.Automatic;
 
-    /// <summary>What the panel said the last engine's prompt would roughly measure.</summary>
-    public int LastPromptChars { get; private set; }
+    /// <summary>The context the panel requested when it created the last engine.</summary>
+    public int LastContextTokens { get; private set; }
+
+    public AnswerEngineSelection? LastSelection { get; private set; }
 
     /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>: the panel drops a
     /// held engine when the picked model changes, and that behaviour needs driving without a
@@ -431,15 +420,21 @@ public sealed class FakeAnswerEngineProvider : IAnswerEngineProvider
         ModelFileName = _whyNot is null ? ModelFileName : null,
     };
 
-    public IAnswerEngine Create(int promptChars = 0)
+    public AnswerEngineSelection SelectEngine()
     {
         if (_whyNot is not null)
         {
             throw new InvalidOperationException(_whyNot);
         }
 
+        return new AnswerEngineSelection(ModelFileName, ThinkingMode, ExpertPlacement);
+    }
+
+    public IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens)
+    {
         Created++;
-        LastPromptChars = promptChars;
+        LastContextTokens = contextTokens;
+        LastSelection = selection;
         LastCreated = new FakeAnswerEngine(_options);
         return LastCreated;
     }

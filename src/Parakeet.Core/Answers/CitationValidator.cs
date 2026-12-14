@@ -1,3 +1,4 @@
+using System.Text;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
 
@@ -25,12 +26,16 @@ public sealed record CitationCheck
     public bool? ShownToModel { get; init; }
 
     /// <summary>
-    /// The bullet's verbatim quote appears in the cited span after both go through
+    /// The bullet's verbatim quote appears in the cited span without depending on a tidy
+    /// replacement, after both go through
     /// <see cref="SearchTokenizer.Normalize"/>. Null when the bullet carries no quote — and when
     /// the citation never resolved, because a quote with no span to check against was never
     /// checked: false is reserved for checked-and-failed.
     /// </summary>
     public bool? QuoteMatches { get; init; }
+
+    /// <summary>The quote matches the cited text only when tidy replacements are included.</summary>
+    public bool QuoteUsesTidyReplacement { get; init; }
 
     /// <summary>Everything checkable checked out. A failed quote fails this; an absent one does not.</summary>
     public bool Passes => Resolves && NonEmpty && WithinDuration && ShownToModel != false && QuoteMatches != false;
@@ -72,6 +77,10 @@ public sealed record ResolvedBullet
         Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == true) ? true
         : Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == false) ? false
         : null;
+
+    /// <summary>There is an apparent match in cleaned text but no genuine match in the cited evidence.</summary>
+    public bool QuoteDependsOnTidyReplacement => QuoteFound == false
+        && Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteUsesTidyReplacement);
 }
 
 /// <summary>A whole answer against a transcript.</summary>
@@ -167,12 +176,7 @@ public static class CitationValidator
         var spanEnd = transcript.Segments[end - 1].End;
         var withinDuration = IsWithinDuration(spanStart, spanEnd, transcript.AudioDuration);
 
-        bool? quoteMatches = null;
-        if (quote is not null)
-        {
-            var span = TranscriptWindowBuilder.FromRun(transcript, start, end);
-            quoteMatches = ContainsNormalized(span.Text, quote);
-        }
+        var (quoteMatches, quoteUsesTidyReplacement) = CheckQuote(transcript, start, end, quote);
 
         return new ResolvedCitation
         {
@@ -183,11 +187,161 @@ public static class CitationValidator
                 NonEmpty = nonEmpty,
                 WithinDuration = withinDuration,
                 QuoteMatches = quoteMatches,
+                QuoteUsesTidyReplacement = quoteUsesTidyReplacement,
             },
             Start = spanStart,
             End = spanEnd,
         };
     }
+
+    private static (bool? Matches, bool UsesTidyReplacement) CheckQuote(
+        TranscriptDocument transcript, int start, int end, string? quote)
+    {
+        if (quote is null)
+        {
+            return (null, false);
+        }
+
+        var hasReplacements = transcript.Segments.Skip(start - 1).Take(end - start + 1)
+            .Any(segment => segment.Words.Any(word => word.IsReplacement));
+        if (SpokenRuns(transcript, start, end, includeTidyReplacements: !hasReplacements)
+            .Any(speech => ContainsNormalized(speech.Text, quote)))
+        {
+            return (true, false);
+        }
+
+        return (false, hasReplacements
+            && SpokenRuns(transcript, start, end, includeTidyReplacements: true)
+                .Any(speech => ContainsNormalized(speech.Text, quote)));
+    }
+
+    /// <summary>Returns a speaker only when every verified occurrence in the cited evidence has the same attribution.</summary>
+    public static string? FindQuoteSpeaker(ResolvedBullet bullet, TranscriptDocument transcript)
+    {
+        ArgumentNullException.ThrowIfNull(bullet);
+        ArgumentNullException.ThrowIfNull(transcript);
+        if (bullet.Bullet.Quote is not { } quote)
+        {
+            return null;
+        }
+
+        string? speaker = null;
+        foreach (var citation in bullet.Citations)
+        {
+            if (citation.Check is not { Passes: true, QuoteMatches: true }
+                || citation.Citation.StartSegment is not { } first
+                || citation.Citation.EndSegment is not { } last
+                || first < 1 || last < first || last > transcript.Segments.Count)
+            {
+                continue;
+            }
+
+            foreach (var speech in SpokenRuns(transcript, first, last))
+            {
+                if (!ContainsNormalized(speech.Text, quote))
+                {
+                    continue;
+                }
+
+                if (speech.Speaker is null || (speaker is not null && speech.Speaker != speaker))
+                {
+                    return null;
+                }
+
+                speaker = speech.Speaker;
+            }
+        }
+
+        return speaker;
+    }
+
+    internal readonly record struct SpokenRun(string Text, string? Speaker);
+
+    internal static IEnumerable<SpokenRun> SpokenRuns(
+        TranscriptDocument transcript, int start, int end, bool includeTidyReplacements = false)
+    {
+        var spoken = new StringBuilder();
+        string? speaker = null;
+        var allAttributed = true;
+        for (var i = start - 1; i < end; i++)
+        {
+            var segment = transcript.Segments[i];
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+
+            foreach (var (text, partSpeaker) in SegmentSpeechParts(segment, includeTidyReplacements))
+            {
+                if (spoken.Length > 0 && (text is null
+                    || (speaker is not null && partSpeaker is not null && partSpeaker != speaker)))
+                {
+                    yield return EndRun();
+                }
+
+                // Unlabelled continuations can support verbatim text but do not establish a
+                // speaker identity. A break discards text that cannot safely be quoted.
+                speaker = partSpeaker ?? speaker;
+                if (!string.IsNullOrEmpty(text))
+                {
+                    allAttributed &= partSpeaker is not null;
+                    if (spoken.Length > 0)
+                    {
+                        spoken.Append(' ');
+                    }
+
+                    spoken.Append(text);
+                }
+            }
+        }
+
+        if (spoken.Length > 0)
+        {
+            yield return EndRun();
+        }
+
+        SpokenRun EndRun()
+        {
+            var run = new SpokenRun(spoken.ToString(), allAttributed ? speaker : null);
+            spoken.Clear();
+            allAttributed = true;
+            return run;
+        }
+    }
+
+    private static IEnumerable<(string? Text, string? Speaker)> SegmentSpeechParts(
+        TranscriptSegment segment, bool includeTidyReplacements)
+    {
+        var segmentSpeaker = KnownSpeaker(segment.Speaker);
+        var wordSpeaker = segment.Words.Select(word => KnownSpeaker(word.Speaker)).FirstOrDefault(name => name is not null);
+        var hasWordSpeakerBoundaries = wordSpeaker is not null && (wordSpeaker != segmentSpeaker
+            || segment.Words.Any(word => KnownSpeaker(word.Speaker) is { } name && name != wordSpeaker));
+        var needsTidyBoundaries = !includeTidyReplacements && segment.Words.Any(word => word.IsReplacement);
+        if (!hasWordSpeakerBoundaries && !needsTidyBoundaries)
+        {
+            yield return (segment.Text.Trim(), segmentSpeaker);
+            yield break;
+        }
+
+        // The diariser can leave a mixed line whole if punctuation prevents an exact rebuild.
+        // Quote matching already ignores punctuation, so equal normalized text can safely use
+        // the word boundaries. A genuine mismatch leaves no reliable position for the split.
+        var wordsText = string.Join(' ', segment.Words.Select(word => word.Text.Trim()));
+        if (!string.Equals(wordsText, segment.Text.Trim(), StringComparison.Ordinal)
+            && !string.Equals(SearchTokenizer.Normalize(wordsText), SearchTokenizer.Normalize(segment.Text), StringComparison.Ordinal))
+        {
+            yield return (null, null);
+            yield break;
+        }
+
+        foreach (var word in segment.Words)
+        {
+            var speaker = KnownSpeaker(word.Speaker) ?? (hasWordSpeakerBoundaries ? null : segmentSpeaker);
+            yield return (needsTidyBoundaries && word.IsReplacement ? null : word.Text.Trim(), speaker);
+        }
+    }
+
+    private static string? KnownSpeaker(string? speaker) => string.IsNullOrWhiteSpace(speaker) ? null : speaker;
 
     private static bool IsWithinDuration(TimeSpan start, TimeSpan end, TimeSpan? duration)
     {
@@ -266,6 +420,7 @@ public static class CitationValidator
                             // A verbatim match elsewhere in the recording does not verify a
                             // claim made from evidence that never included those words.
                             QuoteMatches = wasShown == false ? null : citation.Check.QuoteMatches,
+                            QuoteUsesTidyReplacement = wasShown != false && citation.Check.QuoteUsesTidyReplacement,
                         },
                     };
                 }).ToArray(),
@@ -300,23 +455,9 @@ public static class CitationValidator
     }
 
     /// <summary>
-    /// The quote-substring check, in the one normalisation retrieval and validation share:
-    /// token-boundary containment, so <c>art</c> can never claim to be inside <c>start</c>.
+    /// The quote-substring check uses the same normalisation and token boundaries as retrieval.
     /// </summary>
-    public static bool ContainsNormalized(string span, string quote)
-    {
-        ArgumentNullException.ThrowIfNull(span);
-        ArgumentNullException.ThrowIfNull(quote);
-
-        var normalisedQuote = SearchTokenizer.Normalize(quote);
-        if (normalisedQuote.Length == 0)
-        {
-            return false;
-        }
-
-        var normalisedSpan = SearchTokenizer.Normalize(span);
-        return (" " + normalisedSpan + " ").Contains(" " + normalisedQuote + " ", StringComparison.Ordinal);
-    }
+    public static bool ContainsNormalized(string span, string quote) => SearchTokenizer.ContainsNormalized(span, quote);
 
     private static bool IsMonotone(List<ResolvedBullet> bullets)
     {

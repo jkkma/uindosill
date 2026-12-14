@@ -38,6 +38,8 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
     public bool HasExited => _process.HasExited;
 
+    public int? AvailableContextTokens { get; private set; }
+
     /// <summary>
     /// The last lines the child wrote, for the crash notice. ggml logs its model, KV and compute
     /// buffer sizes here too, which is the allocation half of every VRAM question.
@@ -79,7 +81,8 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
     }
 
     public static async Task<LlamaServerProcess> StartAsync(
-        LlamaServerInstall install, LlamaServerOptions options, CancellationToken ct = default)
+        LlamaServerInstall install, LlamaServerOptions options, CancellationToken ct = default,
+        bool readContextSize = false)
     {
         ArgumentNullException.ThrowIfNull(install);
         ArgumentNullException.ThrowIfNull(options);
@@ -98,8 +101,6 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         // child has read it. --api-key-file is in the vendored b10603 build's own --help
         // (read on 2026-08-24); the temp directory is already per-user on Windows.
         var apiKeyFile = Path.Combine(Path.GetTempPath(), $"uindosill-llm-{Guid.NewGuid():N}.key");
-        await File.WriteAllTextAsync(apiKeyFile, apiKey, ct).ConfigureAwait(false);
-
         var start = new ProcessStartInfo
         {
             FileName = install.ExecutablePath,
@@ -140,6 +141,8 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
         try
         {
+            await File.WriteAllTextAsync(apiKeyFile, apiKey, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             var process = Process.Start(start)
                 ?? throw new InvalidOperationException($"Could not start {install.ExecutablePath}.");
 
@@ -158,14 +161,16 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
             var server = new LlamaServerProcess(process, client, client.BaseAddress, inJob);
-            process.OutputDataReceived += (_, e) => server.Append(e.Data);
-            process.ErrorDataReceived += (_, e) => server.Append(e.Data);
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
             try
             {
-                await server.WaitHealthyAsync(options.LoadTimeout, ct).ConfigureAwait(false);
+                process.OutputDataReceived += (_, e) => server.Append(e.Data);
+                process.ErrorDataReceived += (_, e) => server.Append(e.Data);
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+
+                server.AvailableContextTokens = await CheckStartupAsync(
+                    client, server.WaitHealthyAsync, readContextSize, options.LoadTimeout, () => server.OutputTail, ct)
+                    .ConfigureAwait(false);
             }
             catch
             {
@@ -224,6 +229,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
             // No browser UI on a loopback port nobody is meant to find.
             "--no-webui",
+            "--no-context-shift",
 
             // The model's own chat template, applied server-side. The raw-prompt path was
             // measured on 2026-08-24 (docs/UNPROVEN.md, the product-path gauntlet) leaving
@@ -467,9 +473,47 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
     private const long GibiByte = 1L << 30;
 
-    private async Task WaitHealthyAsync(TimeSpan timeout, CancellationToken ct)
+    internal static Task<int?> CheckStartupAsync(
+        HttpClient client, Func<CancellationToken, Task> waitHealthy, bool readContextSize,
+        TimeSpan timeout, Func<string> outputTail, CancellationToken ct)
     {
-        var deadline = DateTime.UtcNow + timeout;
+        // One startup deadline covers the health polling and the context handshake, including
+        // a reply that stalls after the child accepted the connection.
+        var healthy = false;
+        return RunWithDeadlineAsync<int?>(async deadline =>
+        {
+            await waitHealthy(deadline).ConfigureAwait(false);
+            healthy = true;
+            return readContextSize
+                ? await LlamaServerPromptBudget.ReadContextSizeAsync(client, deadline).ConfigureAwait(false)
+                : null;
+        }, timeout, () =>
+        {
+            var state = healthy ? "report its available context at /props" : "become healthy";
+            return $"llama-server did not {state} within {timeout.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)} s. "
+                + $"Its last lines:\n{outputTail()}";
+        }, ct);
+    }
+
+    internal static async Task<T> RunWithDeadlineAsync<T>(
+        Func<CancellationToken, Task<T>> operation, TimeSpan timeout, Func<string> timeoutMessage, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            var result = await operation(deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException exception) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException(timeoutMessage(), exception);
+        }
+    }
+
+    private async Task WaitHealthyAsync(CancellationToken ct)
+    {
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -483,22 +527,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
             try
             {
-                // The probe itself is bounded by what remains of the deadline: the client's own
-                // timeout is infinite for the sake of answer streams, and a child that accepts
-                // the connection and then stalls (the driver-hang-at-load class) would otherwise
-                // hang this await past any timeout the caller set.
-                var remaining = deadline - DateTime.UtcNow;
-                using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                if (remaining > TimeSpan.Zero)
-                {
-                    probe.CancelAfter(remaining);
-                }
-                else
-                {
-                    await probe.CancelAsync().ConfigureAwait(false);
-                }
-
-                using var response = await Client.GetAsync(new Uri("health", UriKind.Relative), probe.Token).ConfigureAwait(false);
+                using var response = await Client.GetAsync("health", ct).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
                     return;
@@ -508,19 +537,6 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             {
                 // Not listening yet; a 9 GB model is tens of seconds from a cold disk.
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                // A probe still hanging at the deadline is the timeout, with the stall named.
-                throw new TimeoutException(
-                    $"llama-server did not become healthy within {timeout.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)} s: a /health probe was accepted and then stalled. Its last lines:\n{OutputTail}");
-            }
-
-            if (DateTime.UtcNow > deadline)
-            {
-                throw new TimeoutException(
-                    $"llama-server did not become healthy within {timeout.TotalSeconds.ToString("F0", CultureInfo.InvariantCulture)} s. Its last lines:\n{OutputTail}");
-            }
-
             await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
         }
     }

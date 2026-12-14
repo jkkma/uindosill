@@ -18,6 +18,14 @@ public enum RoutingBasis
     GlobalButTooLong = 3,
 }
 
+/// <summary>How the direct subject of a follow-up refers to the prior speaker.</summary>
+public enum FollowUpSpeakerReference
+{
+    None,
+    SameSpeaker,
+    RelatedPerson,
+}
+
 /// <summary>One routing call's outcome: the mode, why, and the sentence a reader is owed when
 /// the mode is not what the question asked for.</summary>
 public sealed record RoutingDecision
@@ -88,6 +96,182 @@ public static class QuestionRouter
         "what topics", "which topics", "what happened in this",
     ];
 
+    private static readonly IReadOnlyList<string> EastAsianSummaryTerms =
+        new[] { "要約", "まとめて", "概要", "摘要", "概述", "总结", "總結", "요약" }
+        .Select(SearchTokenizer.Normalize).ToArray();
+
+    private static readonly string[] FollowUpPhrases =
+    [
+        "what else", "anything else", "who else", "tell me more", "say more", "what happened next", "how so",
+        "what about that", "what did they mean", "say why", "why is that", "does that mean",
+    ];
+
+    /// <summary>Recognizes questions whose subject is likely in the previous exchange.</summary>
+    public static bool NeedsConversationContext(string question)
+    {
+        var tokens = SearchTokenizer.Tokenize(question);
+        if (tokens.Count == 0 || tokens.Contains("recording") || tokens.Contains("transcript")
+            || tokens.Contains("whole") || tokens.Contains("entire"))
+        {
+            return false;
+        }
+
+        if (tokens.Any(token => token is "he" or "she" or "him" or "her" or "his")
+            || (SpeechSubject(tokens) is { Subject: var related } && IsPossessiveSubject(related)))
+        {
+            return true;
+        }
+
+        if (NamesFollowUpTopic(tokens))
+        {
+            return false;
+        }
+
+        if (tokens[0] is "and" or "elaborate"
+            || (tokens.Count == 1 && tokens[0] is "why" or "when" or "where" or "how"))
+        {
+            return true;
+        }
+
+        var normalized = " " + string.Join(' ', tokens) + " ";
+        return FollowUpPhrases.Any(phrase => normalized.Contains(" " + phrase + " ", StringComparison.Ordinal))
+            || (tokens.Count <= 5 && tokens[^1] is "it" or "that");
+    }
+
+    /// <summary>Checks for a named topic in an "about", "regarding", or "concerning" phrase.</summary>
+    public static bool NamesFollowUpTopic(string question) => NamesFollowUpTopic(SearchTokenizer.Tokenize(question));
+
+    /// <summary>Recognizes a follow-up that asks for a person's identity.</summary>
+    public static bool AsksWho(string question)
+    {
+        var tokens = SearchTokenizer.Tokenize(question);
+        var start = tokens.Count > 0 && tokens[0] == "and" ? 1 : 0;
+        return tokens.Count > start && (tokens[start] is "who" or "whom"
+            || (tokens.Count > start + 1 && tokens[start] == "which" && tokens[start + 1] is "person" or "speaker"));
+    }
+
+    /// <summary>Finds the direct subject of an English question such as "What did Maria say?".</summary>
+    public static string? RequestedSpeaker(string question)
+    {
+        if (SpeechSubject(SearchTokenizer.Tokenize(question)) is not { Subject: var subject }
+            || subject is "i" or "you" or "he" or "she" or "it" or "we" or "they" or "the speaker" or "the speakers"
+            || IsPossessiveSubject(subject))
+        {
+            return null;
+        }
+
+        return subject;
+    }
+
+    /// <summary>Distinguishes a direct pronoun from a new subject such as "her manager".</summary>
+    public static FollowUpSpeakerReference SpeakerReference(string question)
+    {
+        var subject = SpeechSubject(SearchTokenizer.Tokenize(question))?.Subject;
+        if (subject is "he" or "she")
+        {
+            return FollowUpSpeakerReference.SameSpeaker;
+        }
+
+        return subject is not null && IsPossessiveSubject(subject)
+            ? FollowUpSpeakerReference.RelatedPerson : FollowUpSpeakerReference.None;
+    }
+
+    private static (string Subject, bool AsksForMore)? SpeechSubject(IReadOnlyList<string> tokens)
+    {
+        var index = tokens.Count > 0 && tokens[0] == "and" ? 1 : 0;
+        var asksForRemarks = index < tokens.Count && tokens[index] is "what" or "did" or "do" or "does";
+        var more = false;
+        if (index < tokens.Count && tokens[index] is "what" or "who" or "when" or "where" or "why" or "how")
+        {
+            index++;
+            if (index < tokens.Count && tokens[index] is "else" or "more" or "exactly")
+            {
+                more = tokens[index] is "else" or "more";
+                index++;
+            }
+        }
+
+        if (index >= tokens.Count || tokens[index] is not ("did" or "do" or "does"))
+        {
+            return null;
+        }
+
+        var subjectStart = index + 1;
+        for (var verb = subjectStart + 1; verb < tokens.Count; verb++)
+        {
+            if (tokens[verb] is not ("say" or "mention" or "tell" or "think" or "add" or "explain"))
+            {
+                continue;
+            }
+
+            // Names and possessive phrases can be several words. Stop before an
+            // intervening construction such as "try to say" and trim its modifiers.
+            var subjectEnd = verb;
+            for (var i = subjectStart + 1; i + 1 < verb; i++)
+            {
+                if (tokens[i + 1] == "to" && tokens[i] is "attempt" or "choose" or "decide" or "expect"
+                    or "forget" or "have" or "hope" or "intend" or "like" or "manage" or "mean" or "need"
+                    or "plan" or "prefer" or "refuse" or "remember" or "seem" or "try" or "use" or "want" or "wish")
+                {
+                    subjectEnd = i;
+                    break;
+                }
+            }
+
+            while (subjectEnd > subjectStart + 1
+                && tokens[subjectEnd - 1] is "not" or "also" or "actually" or "really" or "exactly" or "even"
+                    or "ever" or "previously" or "specifically" or "just")
+            {
+                more |= tokens[--subjectEnd] == "also";
+            }
+
+            var subject = IsSubjectPronoun(tokens[subjectStart]) ? tokens[subjectStart]
+                : string.Join(' ', tokens.Skip(subjectStart).Take(subjectEnd - subjectStart));
+            more |= tokens[verb] == "add"
+                || verb + 1 < tokens.Count && tokens[verb + 1] is "more" or "else" or "also"
+                || verb + 2 < tokens.Count && tokens[verb + 1] == "anything" && tokens[verb + 2] == "else";
+            return (subject, asksForRemarks && more);
+        }
+
+        return null;
+    }
+
+    private static bool IsSubjectPronoun(string token) => token is "i" or "you" or "he" or "she" or "it" or "we" or "they";
+
+    private static bool IsPossessiveSubject(string subject)
+    {
+        var end = subject.IndexOf(' ');
+        return end > 0 && subject[..end] is "her" or "his" or "their" or "my" or "your" or "our" or "its";
+    }
+
+    /// <summary>Whether a follow-up asks for further remarks by a single referenced speaker.</summary>
+    public static bool AsksForMoreFromSpeaker(string question)
+    {
+        var tokens = SearchTokenizer.Tokenize(question);
+        return !NamesFollowUpTopic(tokens) && SpeechSubject(tokens) is { Subject: "he" or "she", AsksForMore: true };
+    }
+
+    /// <summary>Recognizes the recording-wide decision question offered by the Ask tab.</summary>
+    public static bool AsksAboutDecisions(string question) => IsDecisionQuestion(SearchTokenizer.Normalize(question));
+
+    private static bool IsDecisionQuestion(string normalized) =>
+        normalized is "what did they decide" or "what was decided" or "what were the decisions";
+
+    private static bool NamesFollowUpTopic(IReadOnlyList<string> tokens)
+    {
+        for (var i = 0; i < tokens.Count - 1; i++)
+        {
+            if (tokens[i] is "about" or "regarding" or "concerning"
+                && tokens.Skip(i + 1).Any(token => token is not ("a" or "an" or "the" or "that" or "this"
+                    or "it" or "them" or "those" or "these" or "other" or "one" or "ones")))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Routes one question.
     /// </summary>
@@ -146,6 +330,12 @@ public static class QuestionRouter
         }
 
         var padded = " " + normalised + " ";
+        if (IsDecisionQuestion(normalised)
+            || EastAsianSummaryTerms.Any(term => padded.Contains(" " + term + " ", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
         foreach (var phrase in GlobalPhrases)
         {
             if (padded.Contains(" " + phrase + " ", StringComparison.Ordinal))

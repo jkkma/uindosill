@@ -46,15 +46,21 @@ public sealed partial class AskChatViewModel : ObservableObject
     private readonly Action<TimeSpan> _seekAndPlay;
 
     private IAnswerEngine? _engine;
-    private bool _engineThinking;
+    private AnswerEngineSelection? _engineSelection;
     private int _engineContextTokens;
-    private MoeExpertPlacement _enginePlacement;
-    private string? _engineModelFile;
     private JobViewModel? _recording;
     private TranscriptDocument? _document;
     private IReadOnlyList<TranscriptWindow>? _windows;
     private IReadOnlyList<TranscriptWindow>? _coverWindows;
     private Bm25Retriever? _retriever;
+    private ConversationTurn? _previousTurn;
+
+    private readonly record struct SourceRange(int First, int Last);
+
+    private sealed record ConversationClaim(string Text, IReadOnlyList<SourceRange> Sources, bool IsLead);
+
+    private sealed record ConversationTurn(string Question, IReadOnlyList<ConversationClaim> Claims,
+        (string Label, string Name)? Speaker);
 
     /// <summary>The rename map the evidence caches above were built under; see AskCore.</summary>
     private IReadOnlyDictionary<string, string>? _windowNames;
@@ -146,12 +152,13 @@ public sealed partial class AskChatViewModel : ObservableObject
     /// Each section and each set of generated notes stays within the ordinary answer context.
     /// Every source window is read; the budget divides the work rather than dropping passages.
     /// </summary>
-    private const int SummaryBudgetChars = 24_000;
+    private const int SummaryBudgetChars = TranscriptSummaryBuilder.DefaultBudgetChars;
 
     public void SetRecording(JobViewModel? recording)
     {
+        var recordingChanged = !ReferenceEquals(recording, _recording);
         _recording = recording;
-        RefreshDocument();
+        RefreshDocument(recordingChanged);
     }
 
     /// <summary>
@@ -159,7 +166,9 @@ public sealed partial class AskChatViewModel : ObservableObject
     /// transcript as spoken otherwise. Called when the selection changes and when a transcript
     /// or a translation arrives on the open recording.
     /// </summary>
-    public void RefreshDocument()
+    public void RefreshDocument() => RefreshDocument(recordingChanged: false);
+
+    private void RefreshDocument(bool recordingChanged)
     {
         // The English when the recording has one, the tidied version when it has that, the
         // transcript as spoken otherwise — the maintainer's decisions of 2026-08-24 and 2026-09-01.
@@ -167,7 +176,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         // place a quoted word may not be what was said is a low-confidence replacement, and the
         // tidied document marks those.
         var document = _recording?.TranslatedDocument ?? _recording?.TidiedDocument ?? _recording?.Document;
-        if (!ReferenceEquals(document, _document))
+        if (recordingChanged || !ReferenceEquals(document, _document))
         {
             // An in-flight ask was built over the document being replaced: its evidence, grammar
             // ids and validation are meaningless against the new one, and letting it finish would
@@ -179,6 +188,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             _coverWindows = null;
             _retriever = null;
             _windowNames = null;
+            _previousTurn = null;
             Entries.Clear();
             OnPropertyChanged(nameof(HasEntries));
         }
@@ -231,6 +241,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _askFinished = finished;
         IsAsking = true;
+        var startedAnswer = false;
 
         try
         {
@@ -253,19 +264,30 @@ public sealed partial class AskChatViewModel : ObservableObject
                 _windows = null;
                 _retriever = null;
                 _coverWindows = null;
+                _previousTurn = null;
             }
 
             _windowNames = names;
+            // Two speaker labels may share the same display name. Keep actual turn boundaries
+            // for quote checks while the prompt uses the names the reader chose.
+            var citationTranscript = document;
             document = document.WithSpeakerNames(names);
 
             _windows ??= TranscriptWindowBuilder.Build(document);
             _retriever ??= new Bm25Retriever(_windows);
             _coverWindows ??= TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
 
-            var whole = provider.ModePreference == AskModePreference.WholeTranscript;
+            var requestedSpeaker = QuestionRouter.RequestedSpeaker(question);
+            var asksWho = QuestionRouter.AsksWho(question);
+            var speakerReference = QuestionRouter.SpeakerReference(question);
+            var previousTurn = _previousTurn is not null && requestedSpeaker is null && QuestionRouter.NeedsConversationContext(question)
+                ? _previousTurn
+                : null;
+            var modePreference = provider.ModePreference;
+            var whole = modePreference == AskModePreference.WholeTranscript;
             var mapReduce = false;
             RoutingDecision? routed = null;
-            if (provider.ModePreference == AskModePreference.Automatic)
+            if (modePreference == AskModePreference.Automatic && previousTurn is null)
             {
                 // A recording that does not fit this context is read in sections. This bounds
                 // each request's memory; it does not promise the whole summary is quick.
@@ -285,9 +307,41 @@ public sealed partial class AskChatViewModel : ObservableObject
 
             // Whole and sectioned summaries use the recording tiled once. Topic retrieval keeps
             // these fine citation windows while adding the surrounding discussion within budget.
+            // Naming a new topic calls for new source passages. A speaker reference such as
+            // "she" can still use the earlier exchange to identify who the user is asking about.
+            var keepPreviousTopic = previousTurn is not null && !QuestionRouter.NamesFollowUpTopic(question);
+            // A direct pronoun selects the earlier person even if they are being quoted
+            // indirectly on a new topic. For "her manager" the earlier speaker clarifies the
+            // relation, and this answer must establish the new subject from its own citations.
+            var directSubject = !asksWho && speakerReference == FollowUpSpeakerReference.SameSpeaker
+                ? previousTurn?.Speaker : null;
+            var inferFromPrevious = !asksWho && keepPreviousTopic && speakerReference != FollowUpSpeakerReference.RelatedPerson
+                ? previousTurn : null;
+            IReadOnlyList<TranscriptWindow> candidateWindows = _coverWindows;
+            IReadOnlyList<IReadOnlyList<TranscriptWindow>>? referenceGroups = null;
+            IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null;
+            if (!whole && keepPreviousTopic && previousTurn is { } continuation)
+            {
+                if (!asksWho && continuation.Speaker is { } voice && QuestionRouter.AsksForMoreFromSpeaker(question))
+                {
+                    var sources = continuation.Claims.SelectMany(claim => claim.Sources).Distinct().ToArray();
+                    var (references, additional) =
+                        SpeakerWindows(citationTranscript, document, _coverWindows, sources, voice.Label);
+                    referenceGroups = ReferenceGroups(continuation, references);
+                    additionalSpeakerWindows = additional;
+                    candidateWindows = [.. references, .. additionalSpeakerWindows];
+                }
+                else
+                {
+                    referenceGroups = ReferenceGroups(continuation, _coverWindows);
+                }
+            }
+
             var evidence = whole || mapReduce
                 ? _coverWindows
-                : TopicWindowSelector.Select(_coverWindows, question, SummaryBudgetChars, _provider.EvidenceWindows);
+                : TopicWindowSelector.Select(candidateWindows, question, SummaryBudgetChars, _provider.EvidenceWindows,
+                    referenceGroups, measureText: AnswerPromptSize.MeasureText,
+                    additionalSpeakerWindows: additionalSpeakerWindows);
 
             if (evidence.Count == 0)
             {
@@ -310,17 +364,6 @@ public sealed partial class AskChatViewModel : ObservableObject
                 return;
             }
 
-            await EnsureEngineAsync(entry,
-                mapReduce ? SummaryBudgetChars + 4_096 + question.Length
-                    : PromptChars(question, evidence),
-                cancellation.Token)
-                .ConfigureAwait(true);
-
-            // The load await is the window a recording switch can slip through; its cancel may
-            // land after the load completed without observing the token, so it is re-checked
-            // here before the ask runs over the document it was built against.
-            cancellation.Token.ThrowIfCancellationRequested();
-
             // The English pane's ask drops the source hint — the maintainer's decision,
             // 2026-08-24, closing the review's collision: the hint survives onto the translated
             // document as provenance, but forwarding it here instructed source-language answers
@@ -331,6 +374,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             var request = new AskRequest
             {
                 Question = question,
+                PreviousTurn = previousTurn is null ? null : ContextForEvidence(previousTurn, evidence, includeSpeaker: !asksWho),
                 RecordingName = _recording?.SourceUrl is not null ? _recording.DisplayName : null,
                 Transcript = document,
                 Mode = mode,
@@ -338,40 +382,18 @@ public sealed partial class AskChatViewModel : ObservableObject
                 Language = language,
             };
 
-            if (mapReduce)
-            {
-                request = await PrepareSummaryAsync(request, entry, cancellation.Token).ConfigureAwait(true);
-                cancellation.Token.ThrowIfCancellationRequested();
-            }
-
-            // In whole-transcript mode the wait ahead is the prefill, and the progress frames
-            // that draw it as a percentage take a beat to start arriving.
-            entry.Status = whole ? "Reading the whole transcript…"
-                : mapReduce ? "Writing the summary…"
-                : "Answering…";
-
-            // Progress captures this (UI) context at construction, so the engine may report from
-            // wherever it runs and the entry is still only ever touched here.
-            var progress = new Progress<AskProgress>(entry.OnProgress);
-            var text = new StringBuilder();
-
-            await foreach (var chunk in _engine!.AskAsync(request, progress, cancellation.Token).ConfigureAwait(true))
-            {
-                text.Append(chunk);
-                entry.OnStreamed(text.ToString());
-            }
-
-            // Stop can arrive while the last frame is displayed, after the engine's last check.
-            cancellation.Token.ThrowIfCancellationRequested();
+            startedAnswer = true;
+            var (finalRequest, text) = await AnswerAsync(request, citationTranscript, entry, modePreference, cancellation.Token)
+                .ConfigureAwait(true);
 
             // Both modes ask the model to open with a sentence answering the question, so both
             // parse one — a lead is a claim either way, and carries citations either way.
-            var answer = AnswerParser.Parse(text.ToString(), allowLead: true) with
+            var answer = AnswerParser.Parse(text, allowLead: true) with
             {
-                ModelId = _engine.Capabilities.ModelId,
+                ModelId = _engine!.Capabilities.ModelId,
                 Quantisation = _engine.Capabilities.Quantisation,
                 Backend = _engine.Capabilities.Backend,
-                Mode = mode,
+                Mode = finalRequest.Mode,
                 Language = language,
             };
 
@@ -387,12 +409,18 @@ public sealed partial class AskChatViewModel : ObservableObject
                 // transcript mode that is the entire recording — already on screen in the
                 // transcript pane, and with no rank to order it by — so the list stays empty
                 // and the model line says what was seen instead.
+                var validation = CitationValidator.Validate(answer, citationTranscript, shownEvidence: finalRequest.Evidence);
                 entry.Complete(
                     answer,
-                    CitationValidator.Validate(answer, document, shownEvidence: request.Evidence),
-                    whole || mapReduce ? [] : evidence,
+                    validation,
+                    finalRequest.Mode == AnswerMode.Retrieval ? finalRequest.Evidence : [],
                     document,
                     _seekAndPlay);
+
+                if (!answer.Abstained && !cancellation.IsCancellationRequested)
+                {
+                    RememberTurn(question, validation, citationTranscript, document, requestedSpeaker, directSubject, inferFromPrevious);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -405,7 +433,7 @@ public sealed partial class AskChatViewModel : ObservableObject
 
             // A dead child cannot answer the next question either; drop it so the next ask
             // starts fresh rather than failing the same way twice.
-            if (_engine is not null)
+            if (startedAnswer && _engine is not null)
             {
                 await _engine.DisposeAsync().ConfigureAwait(true);
                 _engine = null;
@@ -418,6 +446,348 @@ public sealed partial class AskChatViewModel : ObservableObject
             IsAsking = false;
             finished.TrySetResult();
         }
+    }
+
+    private void RememberTurn(string question, AnswerValidation validation, TranscriptDocument original,
+        TranscriptDocument displayed, string? requestedSpeaker, (string Label, string Name)? directSubject,
+        ConversationTurn? continuation)
+    {
+        // Keep complete claims together with their checked source ranges. Recent details and
+        // the opening answer can both matter, so consider the lead first and newer bullets next.
+        var candidates = validation.Bullets.Select((claim, order) => (Claim: claim, Order: order)).Reverse();
+        if (validation.Lead is { } lead)
+        {
+            candidates = candidates.Prepend((lead, -1));
+        }
+
+        var claims = new List<(ConversationClaim Claim, int Order, ResolvedBullet Resolved)>();
+        var remainingText = 1_024;
+        var remainingRanges = 24;
+        foreach (var (claim, order) in candidates)
+        {
+            if (claim.Bullet.HasUncheckedQuotedText || (claim.Bullet.Quote is not null && claim.QuoteFound != true)
+                || claim.Citations.Count == 0 || claim.Citations.Any(citation =>
+                    citation.Citation.IsUncitedMarker || !citation.Check.Resolves || !citation.Check.NonEmpty
+                    || !citation.Check.WithinDuration || citation.Check.ShownToModel != true))
+            {
+                continue;
+            }
+
+            var text = claim.Bullet.Label is { } label ? $"{label}: {claim.Bullet.Text}" : claim.Bullet.Text;
+            var sources = claim.Citations.Select(citation =>
+                new SourceRange(citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value))
+                .Distinct().ToArray();
+            if (string.IsNullOrWhiteSpace(text) || text.Length + 1 > remainingText || sources.Length > remainingRanges)
+            {
+                continue;
+            }
+
+            claims.Add((new ConversationClaim(Excerpt(text, text.Length), sources, order < 0), order, claim));
+            remainingText -= text.Length + 1;
+            remainingRanges -= sources.Length;
+            if (claims.Count == 8)
+            {
+                break;
+            }
+        }
+
+        if (claims.Count > 0)
+        {
+            var speaker = directSubject ?? ResolveConversationSpeaker(original, displayed, requestedSpeaker,
+                claims.Select(item => (item.Claim, item.Resolved)), continuation);
+            _previousTurn = new ConversationTurn(Excerpt(question, 512),
+                claims.OrderBy(item => item.Order).Select(item => item.Claim).ToArray(), speaker);
+        }
+        else if (continuation is null)
+        {
+            // An answered question establishes a new subject even when its answer has no
+            // checked claim to carry forward. Later follow-ups should not revive the old one.
+            _previousTurn = null;
+        }
+    }
+
+    private static IReadOnlyList<IReadOnlyList<TranscriptWindow>> ReferenceGroups(
+        ConversationTurn turn, IReadOnlyList<TranscriptWindow> cover)
+    {
+        var bySegment = cover.OrderBy(window => window.FirstSegment).ToArray();
+        var groups = new List<IReadOnlyList<TranscriptWindow>>();
+        foreach (var claim in turn.Claims.Reverse().OrderByDescending(claim => claim.IsLead))
+        {
+            var support = new HashSet<TranscriptWindow>();
+            if (claim.Sources.All(range => CoversRange(range, bySegment, WindowRange, support)))
+            {
+                groups.Add(support.ToArray());
+            }
+        }
+
+        return groups;
+    }
+
+    private static AskConversationTurn ContextForEvidence(
+        ConversationTurn turn, IReadOnlyList<TranscriptWindow> evidence, bool includeSpeaker)
+    {
+        var bySegment = evidence.OrderBy(window => window.FirstSegment).ToArray();
+        var answer = string.Join(' ', turn.Claims.Where(claim => claim.Sources.All(range => CoversRange(range, bySegment, WindowRange)))
+            .Select(claim => claim.Text));
+        return new AskConversationTurn(turn.Question, answer, includeSpeaker ? turn.Speaker?.Name : null);
+    }
+
+    private static SourceRange WindowRange(TranscriptWindow window) => new(window.FirstSegment, window.LastSegment);
+
+    /// <summary>Checks continuous segment coverage from intervals sorted by first segment.</summary>
+    private static bool CoversRange<T>(SourceRange range, IReadOnlyList<T> bySegment,
+        Func<T, SourceRange> bounds, HashSet<T>? support = null)
+    {
+        var next = range.First;
+        foreach (var item in bySegment)
+        {
+            var span = bounds(item);
+            if (span.Last < next)
+            {
+                continue;
+            }
+
+            if (span.First > next)
+            {
+                return false;
+            }
+
+            support?.Add(item);
+            if (span.Last >= range.Last)
+            {
+                return true;
+            }
+
+            next = span.Last + 1;
+        }
+
+        return false;
+    }
+
+    private static (string Label, string Name)? ResolveConversationSpeaker(
+        TranscriptDocument original, TranscriptDocument displayed, string? requestedSpeaker,
+        IEnumerable<(ConversationClaim Claim, ResolvedBullet Resolved)> claims, ConversationTurn? continuation)
+    {
+        var attributions = claims.Select(item =>
+        {
+            var quoteSpeaker = CitationValidator.FindQuoteSpeaker(item.Resolved, original);
+            return (item.Claim.Sources, item.Resolved, QuoteSpeaker: quoteSpeaker,
+                Speaker: ClaimSpeaker(item.Claim, item.Resolved, quoteSpeaker));
+        }).ToArray();
+        var observed = attributions.Select(item => item.Speaker).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        var agreed = observed is [string singleSpeaker] ? singleSpeaker : null;
+
+        if (requestedSpeaker is not null)
+        {
+            // The question selects the current display name even when another voice reports
+            // their words. Use the original label only to disambiguate a current-name collision.
+            var matching = original.Segments.SelectMany(SegmentSpeakers)
+                .OfType<string>().Distinct(StringComparer.Ordinal)
+                .Where(label => SearchTokenizer.Normalize(DisplayName(label)) == requestedSpeaker)
+                .ToArray();
+            if (matching.Length == 1)
+            {
+                return Identity(matching[0]);
+            }
+
+            var originals = matching.Where(label => SearchTokenizer.Normalize(label) == requestedSpeaker)
+                .Take(2).ToArray();
+            return originals is [var exact] && exact == agreed ? Identity(exact) : null;
+        }
+
+        if (continuation?.Speaker is { } subject)
+        {
+            // Reusing the prior evidence leaves the subject in place. Every new cited
+            // interval must support that same voice, even when the whole claim was mixed.
+            var earlier = continuation.Claims.SelectMany(claim => claim.Sources).OrderBy(range => range.First).ToArray();
+            if (attributions.All(item => item.Sources.All(source =>
+                SupportsSubject(source, earlier, subject.Label, item.QuoteSpeaker == subject.Label ? item.Resolved : null))))
+            {
+                return subject;
+            }
+
+            // A quote already supported by older evidence cannot restore a subject that
+            // separately cited new speech failed to support.
+            if (agreed == subject.Label)
+            {
+                return null;
+            }
+        }
+
+        return agreed is null ? null : Identity(agreed);
+
+        (string Label, string Name) Identity(string label) => (label, Excerpt(DisplayName(label), 120));
+
+        bool SupportsSubject(SourceRange source, IReadOnlyList<SourceRange> earlier, string label, ResolvedBullet? quoted)
+        {
+            if (CoversRange(source, earlier, static range => range) || SingleSpeaker(SourceSpeakers(source)) == label)
+            {
+                return true;
+            }
+
+            for (var id = source.First; id <= source.Last;)
+            {
+                if (WasCited(id))
+                {
+                    id++;
+                    continue;
+                }
+
+                var first = id;
+                do
+                {
+                    id++;
+                }
+                while (id <= source.Last && !WasCited(id));
+
+                // A verified quote may identify the subject within a mixed window. Check its
+                // fresh portion so separate new speech cannot borrow that attribution.
+                if (SingleSpeaker(SourceSpeakers(new SourceRange(first, id - 1))) != label
+                    && !QuoteInNewSpeech(first, id - 1, label, quoted))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+
+            bool WasCited(int id) => CoversRange(new SourceRange(id, id), earlier, static range => range);
+        }
+
+        bool QuoteInNewSpeech(int first, int last, string label, ResolvedBullet? quoted)
+        {
+            if (quoted is null || quoted.Bullet.Quote is not { } quote)
+            {
+                return false;
+            }
+
+            var citation = CitationValidator.Resolve(new Citation
+            {
+                Raw = FormattableString.Invariant($"S{first}-S{last}"),
+                StartSegment = first,
+                EndSegment = last,
+            }, original, quote);
+            return citation.Check.QuoteMatches == true
+                && CitationValidator.FindQuoteSpeaker(quoted with { Citations = [citation] }, original) == label;
+        }
+
+        string? ClaimSpeaker(ConversationClaim claim, ResolvedBullet resolved, string? quoteSpeaker)
+        {
+            if (resolved.Bullet.Quote is not null)
+            {
+                // A quote can resolve the attribution within its own citation. Separately
+                // cited remarks must establish that same voice on their own.
+                return quoteSpeaker is not null && resolved.Citations.Where(citation => citation.Check.QuoteMatches != true)
+                    .All(citation => SingleSpeaker(SourceSpeakers(new SourceRange(citation.Citation.StartSegment!.Value,
+                        citation.Citation.EndSegment!.Value))) == quoteSpeaker) ? quoteSpeaker : null;
+            }
+
+            return SingleSpeaker(claim.Sources.SelectMany(SourceSpeakers));
+        }
+
+        IEnumerable<string?> SourceSpeakers(SourceRange source) => original.Segments
+            .Skip(source.First - 1).Take(source.Last - source.First + 1)
+            .Where(segment => !segment.IsEmpty).SelectMany(SegmentSpeakers);
+
+        static string? SingleSpeaker(IEnumerable<string?> speakers)
+        {
+            // A silent segment contributes no speaker. An uncovered run still requires
+            // some known speech, and unlabelled speech leaves its attribution ambiguous.
+            var labels = speakers.Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            return labels is [string speaker] ? speaker : null;
+        }
+
+        string DisplayName(string label)
+        {
+            for (var i = 0; i < original.Segments.Count; i++)
+            {
+                var segment = original.Segments[i];
+                if (segment.Speaker == label)
+                {
+                    return displayed.Segments[i].Speaker ?? label;
+                }
+
+                for (var word = 0; word < segment.Words.Count; word++)
+                {
+                    if (segment.Words[word].Speaker == label)
+                    {
+                        return displayed.Segments[i].Words[word].Speaker ?? label;
+                    }
+                }
+            }
+
+            return label;
+        }
+    }
+
+    private static IEnumerable<string?> SegmentSpeakers(TranscriptSegment segment)
+    {
+        var labels = segment.Words.Select(word => word.Speaker).Prepend(segment.Speaker)
+            .Where(label => !string.IsNullOrWhiteSpace(label)).Distinct(StringComparer.Ordinal).ToArray();
+        return labels.Length == 0 ? [null] : labels;
+    }
+
+    private static (IReadOnlyList<TranscriptWindow> References, IReadOnlyList<TranscriptWindow> Additional) SpeakerWindows(
+        TranscriptDocument original, TranscriptDocument displayed, IReadOnlyList<TranscriptWindow> cover,
+        IReadOnlyList<SourceRange> sources, string speaker)
+    {
+        var references = new List<TranscriptWindow>();
+        var additional = new List<TranscriptWindow>();
+        foreach (var window in cover)
+        {
+            for (var id = window.FirstSegment; id <= window.LastSegment;)
+            {
+                if (WasCited(id))
+                {
+                    // Keep every segment that supports a claim, including incidental speakers.
+                    // New source runs are disjoint from these cited portions of the cover.
+                    var start = id++;
+                    while (id <= window.LastSegment && WasCited(id))
+                    {
+                        id++;
+                    }
+
+                    references.Add(TranscriptWindowBuilder.FromRun(displayed, start, id - 1));
+                    continue;
+                }
+
+                if (!IsSpeaker(id))
+                {
+                    id++;
+                    continue;
+                }
+
+                var first = id++;
+                while (id <= window.LastSegment && !WasCited(id) && IsSpeaker(id))
+                {
+                    id++;
+                }
+
+                additional.Add(TranscriptWindowBuilder.FromRun(displayed, first, id - 1));
+            }
+        }
+
+        var latestReference = references.Count == 0 ? TimeSpan.Zero : references.Max(window => window.End);
+        var nearest = additional.OrderBy(window => window.Start > latestReference
+                ? window.Start - latestReference
+                : window.End < latestReference ? latestReference - window.End : TimeSpan.Zero)
+            .ThenByDescending(window => window.Start).ToArray();
+        return (references, nearest);
+
+        bool IsSpeaker(int id) => original.Segments[id - 1] is { IsEmpty: false } segment
+            && SegmentSpeakers(segment).All(label => label == speaker);
+        bool WasCited(int id) => sources.Any(range => range.First <= id && range.Last >= id);
+    }
+
+    private static string Excerpt(string text, int maxLength)
+    {
+        var length = Math.Min(text.Length, maxLength);
+        if (length < text.Length && char.IsHighSurrogate(text[length - 1]))
+        {
+            length--;
+        }
+
+        return text[..length].Replace('\r', ' ').Replace('\n', ' ').Replace('[', '(').Replace(']', ')').Trim();
     }
 
     /// <summary>
@@ -450,39 +820,164 @@ public sealed partial class AskChatViewModel : ObservableObject
         return true;
     }
 
-    /// <summary>
-    /// A character count standing in for the prompt: the evidence text, each line's id bracket,
-    /// the question, and an allowance for the instruction. Used twice — to size the engine, and
-    /// before that to ask whether reading the whole recording is affordable — so it lives in one
-    /// place rather than being estimated two ways.
-    /// </summary>
-    private static int PromptChars(string question, IReadOnlyList<TranscriptWindow> evidence)
+    private static int PromptChars(
+        string question, IReadOnlyList<TranscriptWindow> evidence, AskConversationTurn? previous = null,
+        string? recordingName = null, bool sectioned = false)
     {
-        var chars = 1_024 + question.Length;
-        foreach (var window in evidence)
+        long chars = 4_096L + AnswerPromptSize.MeasureText(question);
+        if (previous is not null)
         {
-            chars += window.Text.Length + 16;
+            chars += (long)AnswerPromptSize.MeasureText(previous.Question)
+                + AnswerPromptSize.MeasureText(previous.Answer);
+            if (previous.Speaker is { } speaker)
+            {
+                chars += AnswerPromptSize.MeasureText(speaker);
+            }
         }
 
-        return chars;
+        if (recordingName is not null)
+        {
+            chars += AnswerPromptSize.MeasureText(recordingName);
+        }
+
+        if (sectioned)
+        {
+            chars += SummaryBudgetChars;
+        }
+        else
+        {
+            foreach (var window in evidence)
+            {
+                chars += (long)AnswerPromptSize.MeasureText(window.Text) + window.CitationId.Length + 4;
+            }
+        }
+
+        return (int)Math.Min(chars, int.MaxValue);
+    }
+
+    private async Task<(AskRequest Request, string Text)> AnswerAsync(
+        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
+        AskModePreference preference, CancellationToken ct)
+    {
+        // A retry can create a new child after other passes have already generated text.
+        // Every pass uses this selection. Settings changes apply to the next question.
+        var selection = _provider!.SelectEngine();
+        while (true)
+        {
+            var sectioned = request.Mode == AnswerMode.MapReduce;
+            var automaticWhole = request.Mode == AnswerMode.WholeTranscript && preference == AskModePreference.Automatic;
+            var estimate = PromptChars(
+                request.Question, request.Evidence, request.PreviousTurn, request.RecordingName, sectioned);
+            var estimatedContext = AnswerContextBudget.ContextTokensFor(estimate);
+            var contextLimit = request.Mode == AnswerMode.WholeTranscript
+                ? AnswerContextBudget.Maximum
+                : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
+            var context = automaticWhole ? AnswerContextBudget.Minimum : Math.Min(estimatedContext, contextLimit);
+            await EnsureEngineAsync(entry, selection, context, ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
+
+            if (sectioned)
+            {
+                request = await PrepareSummaryAsync(request, citationTranscript, entry, selection, ct).ConfigureAwait(true);
+            }
+
+            entry.Status = request.Mode switch
+            {
+                AnswerMode.WholeTranscript => "Reading the whole transcript…",
+                AnswerMode.MapReduce => "Writing the summary…",
+                _ => "Answering…",
+            };
+            try
+            {
+                var text = await ReadAnswerTextAsync(request, entry, selection, ct, stream: true, allowGrowth: !automaticWhole)
+                    .ConfigureAwait(true);
+                return (request, text);
+            }
+            catch (AnswerContextExceededException) when (automaticWhole && entry.StreamingText is null)
+            {
+                // A compact estimate can still miss the way a particular model tokenizes.
+                // Restart the plan over the same evidence. The engine preflight ran before generation.
+                ct.ThrowIfCancellationRequested();
+                entry.RoutingNotice = "The transcript exceeds the model's context, so I’m reading it in sections.";
+                request = request with { Mode = AnswerMode.MapReduce };
+            }
+        }
+    }
+
+    private async Task<string> ReadAnswerTextAsync(
+        AskRequest request, ChatEntryViewModel entry, AnswerEngineSelection selection, CancellationToken ct,
+        bool stream, bool allowGrowth = true)
+    {
+        // The progress callback captures the UI context. Intermediate text remains private.
+        var progress = stream ? new Progress<AskProgress>(entry.OnProgress) : null;
+        var text = new StringBuilder();
+        var contextLimit = request.Mode == AnswerMode.WholeTranscript
+            ? AnswerContextBudget.Maximum
+            : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
+        var status = entry.Status;
+        while (true)
+        {
+            try
+            {
+                await foreach (var chunk in _engine!.AskAsync(request, progress, ct).ConfigureAwait(true))
+                {
+                    text.Append(chunk);
+                    if (stream)
+                    {
+                        entry.OnStreamed(text.ToString());
+                    }
+                }
+
+                // Stop may arrive during the last update, after the engine's last check.
+                ct.ThrowIfCancellationRequested();
+                return text.ToString();
+            }
+            catch (AnswerContextExceededException overflow) when (allowGrowth && text.Length == 0
+                && overflow.RequiredTokens <= contextLimit
+                && AnswerContextBudget.ContextTokensForCount(overflow.RequiredTokens) > _engineContextTokens
+                && overflow.AvailableTokens >= _engineContextTokens)
+            {
+                // Retry once with the measured allocation. A slot smaller than what we asked
+                // for suggests a model or native server limit, so allocating more could be wasted.
+                allowGrowth = false;
+                ct.ThrowIfCancellationRequested();
+                await EnsureEngineAsync(entry, selection, AnswerContextBudget.ContextTokensForCount(overflow.RequiredTokens), ct)
+                    .ConfigureAwait(true);
+                ct.ThrowIfCancellationRequested();
+                entry.Status = status;
+            }
+        }
     }
 
     private async Task<AskRequest> PrepareSummaryAsync(
-        AskRequest request, ChatEntryViewModel entry, CancellationToken ct)
+        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
+        AnswerEngineSelection selection, CancellationToken ct)
     {
-        var sections = TranscriptSummaryBuilder.Partition(request.Evidence, SummaryBudgetChars);
+        var sections = TranscriptSummaryBuilder.Partition(request.Evidence, SummaryBudgetChars).ToList();
         var notes = new List<TranscriptSummaryNote>();
-        for (var i = 0; i < sections.Count; i++)
+        for (var i = 0; i < sections.Count;)
         {
             ct.ThrowIfCancellationRequested();
             entry.Status = $"Reading section {i + 1} of {sections.Count}…";
             var section = request with
             {
-                Question = "Summarize the main topics and what the speakers said in this section.",
+                PreviousTurn = null,
                 Evidence = sections[i],
                 SummaryStage = SummaryStage.Section,
             };
-            notes.Add(await ReadSummaryNoteAsync(section, ct).ConfigureAwait(true));
+            try
+            {
+                notes.Add(await ReadSummaryNoteAsync(section, citationTranscript, entry, selection, ct).ConfigureAwait(true));
+                i++;
+            }
+            catch (AnswerContextExceededException) when (sections.Count < TranscriptSummaryBuilder.MaximumBatches
+                && sections[i].Count > 1)
+            {
+                var split = sections[i].Count / 2;
+                var remaining = sections[i].Skip(split).ToArray();
+                sections[i] = sections[i].Take(split).ToArray();
+                sections.Insert(i + 1, remaining);
+            }
         }
 
         var groups = TranscriptSummaryBuilder.GroupNotes(notes, SummaryBudgetChars);
@@ -496,11 +991,11 @@ public sealed partial class AskChatViewModel : ObservableObject
                 entry.Status = $"Combining notes {i + 1} of {groups.Count}…";
                 reduced.Add(await ReadSummaryNoteAsync(request with
                 {
-                    Question = "Combine these section notes into concise main-topic notes, retaining their original citations.",
+                    PreviousTurn = null,
                     Evidence = groups[i].Evidence,
                     SummaryNotes = groups[i].Text,
                     SummaryStage = SummaryStage.Reduction,
-                }, ct).ConfigureAwait(true));
+                }, citationTranscript, entry, selection, ct).ConfigureAwait(true));
             }
 
             TranscriptSummaryBuilder.EnsureReductionProgress(notes, reduced, ++round);
@@ -517,40 +1012,23 @@ public sealed partial class AskChatViewModel : ObservableObject
         };
     }
 
-    private async Task<TranscriptSummaryNote> ReadSummaryNoteAsync(AskRequest request, CancellationToken ct)
+    private async Task<TranscriptSummaryNote> ReadSummaryNoteAsync(
+        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
+        AnswerEngineSelection selection, CancellationToken ct)
     {
         // Intermediate prose stays out of the chat: it is not the user's answer, and a failed
         // or cancelled section must never leave a partial overview looking complete.
-        var text = new StringBuilder();
-        await foreach (var chunk in _engine!.AskAsync(request, ct: ct).ConfigureAwait(true))
-        {
-            text.Append(chunk);
-        }
-
-        ct.ThrowIfCancellationRequested();
-        return TranscriptSummaryBuilder.CreateNote(text.ToString(), request.Transcript, request.Evidence);
+        var text = await ReadAnswerTextAsync(request, entry, selection, ct, stream: false).ConfigureAwait(true);
+        return TranscriptSummaryBuilder.CreateNote(
+            text, request.Transcript, request.Evidence, citationTranscript: citationTranscript);
     }
 
-    private async Task EnsureEngineAsync(ChatEntryViewModel entry, int promptChars, CancellationToken ct)
+    private async Task EnsureEngineAsync(
+        ChatEntryViewModel entry, AnswerEngineSelection selection, int contextTokens, CancellationToken ct)
     {
-        // An engine built under the other thinking mode is dropped, not reused: the mode is a
-        // child-process argument, so the settings toggle can only take effect through a fresh
-        // child — at the next question, which is when a person expects a setting to matter.
-        // The context is the same kind of fact: one too small cannot hold this ask's prompt,
-        // and a whole-transcript context kept past its ask is a KV cache the machine feels for
-        // nothing — retrieval's need is the budget's floor, so leaving the mode shrinks it back.
-        // The expert placement is a third fact of that same kind, and the most literally so: it
-        // is nothing but the child's environment, fixed at the moment the process starts. The
-        // model file is the fourth, and was missing from this list until 2026-08-30: Settings
-        // promises the picked model "is used from your next question", and an engine kept
-        // whatever the picker said made that line false until some unrelated teardown.
-        var contextTokens = AnswerContextBudget.ContextTokensFor(promptChars);
-        var modelFile = _provider!.Check().ModelFileName;
+        // The model, thinking mode, expert placement and context are fixed at child startup.
         if (_engine is not null
-            && (_engineThinking != _provider.ThinkingMode
-                || _engineContextTokens != contextTokens
-                || _enginePlacement != _provider.ExpertPlacement
-                || !string.Equals(_engineModelFile, modelFile, StringComparison.OrdinalIgnoreCase)))
+            && (_engineSelection != selection || _engineContextTokens != contextTokens))
         {
             await _engine.DisposeAsync().ConfigureAwait(true);
             _engine = null;
@@ -585,17 +1063,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
 
         entry.Status = "Loading the answering model…";
-        _engineThinking = _provider.ThinkingMode;
-        _engineContextTokens = contextTokens;
-        _enginePlacement = _provider.ExpertPlacement;
-
-        // Read again, not reused from the drop check above: the dispose and unload awaits are
-        // real yields, and a Settings pick changed inside one would load the new file while the
-        // bookkeeping recorded the old name — the next question then killing a healthy child to
-        // reload the very same model. Nothing yields between this read and Create's own
-        // resolution, so the two agree.
-        _engineModelFile = _provider.Check().ModelFileName;
-        var engine = _provider.Create(promptChars);
+        var engine = _provider!.Create(selection, contextTokens);
         try
         {
             await engine.LoadAsync(ct).ConfigureAwait(true);
@@ -614,6 +1082,8 @@ public sealed partial class AskChatViewModel : ObservableObject
             throw;
         }
 
+        _engineSelection = selection;
+        _engineContextTokens = contextTokens;
         _engine = engine;
     }
 
@@ -924,7 +1394,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
                 : LeadUncitedNotice + " ");
 
             text.Append(lead.Bullet.Text);
-            AppendCopyCaveats(text, lead);
+            AppendCopyCaveats(text, lead, hasTimestamp: leadTimes.Count > 0);
 
             text.AppendLine();
             text.AppendLine();
@@ -955,7 +1425,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             // appending it again would print it twice. What the copied form still owes a reader
             // is the caveat when the check did not pass, since an email carries no tooltip.
             text.Append(bullet.Bullet.Text);
-            AppendCopyCaveats(text, bullet);
+            AppendCopyCaveats(text, bullet, hasTimestamp: resolved.Count > 0);
 
             text.AppendLine();
         }
@@ -985,10 +1455,20 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         return text.ToString();
     }
 
-    private static void AppendCopyCaveats(StringBuilder text, ResolvedBullet bullet)
+    private static void AppendCopyCaveats(StringBuilder text, ResolvedBullet bullet, bool hasTimestamp)
     {
         // Leads and bullets carry the same checks. Preserve every caveat when copied so a
         // sentence cannot read more confident away from the application than inside it.
+        if (hasTimestamp && bullet.Citations.Any(c => c.Citation.IsUncitedMarker))
+        {
+            text.Append(" [the model marked part of this claim as unsupported]");
+        }
+
+        if (bullet.Citations.Any(c => !c.Citation.IsUncitedMarker && !c.Check.Resolves))
+        {
+            text.Append(" [a citation could not be resolved]");
+        }
+
         if (bullet.Citations.Any(c => c.Check.ShownToModel == false))
         {
             text.Append(" [the model cited a part it was not shown]");
@@ -1085,11 +1565,13 @@ public sealed class AnswerBulletViewModel
     {
         string? primary = bullet.Bullet.Quote is null || bullet.QuoteFound == true
             ? null
-            : bullet.QuoteFound == false
-                ? "the quoted words are not at the time cited"
-                : bullet.Citations.Any(c => c.Check.ShownToModel == false)
-                    ? "quote not checked: cited part was not shown to the model"
-                    : "quote not checked: no place in the recording to check it against";
+            : bullet.QuoteDependsOnTidyReplacement
+                ? "quote unverified because transcript cleanup changed the wording"
+                : bullet.QuoteFound == false
+                    ? "the quoted words are not at the time cited"
+                    : bullet.Citations.Any(c => c.Check.ShownToModel == false)
+                        ? "quote not checked: cited part was not shown to the model"
+                        : "quote not checked: no place in the recording to check it against";
         var uncheckedText = !bullet.Bullet.HasUncheckedQuotedText
             ? null
             : bullet.Bullet.Quote is null
@@ -1132,9 +1614,11 @@ public sealed partial class CitationChipViewModel
                 ? "Points at silence."
                 : !citation.Check.WithinDuration
                     ? "Points past the end of the recording."
-                    : citation.Check.QuoteMatches == false
-                        ? "The quoted words are not at this place."
-                        : "Click to listen from here.";
+                    : citation.Check.QuoteUsesTidyReplacement
+                        ? "Transcript cleanup changed the wording of this quote."
+                        : citation.Check.QuoteMatches == false
+                            ? "The quoted words are not at this place."
+                            : "Click to listen from here.";
     }
 
     /// <summary>The rendered time — resolved by the application from the cited segments, exactly
