@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using Parakeet.Core.Text;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.App.ViewModels;
@@ -238,13 +239,8 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
         return found;
     }
 
-    /// <summary>Whether <paramref name="term"/> appears in this line, however it is cased.</summary>
-    /// <remarks>
-    /// A substring rather than a word: somebody searching a transcript for a name they half heard
-    /// is better served by too many hits than by none, and the transcript is the machine's spelling
-    /// of what was said rather than the speaker's.
-    /// </remarks>
-    public bool Mentions(string term) => Text.Contains(term, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether transcript search finds <paramref name="term"/> in this line.</summary>
+    public bool Mentions(string? term) => TranscriptSearch.Contains(Text, term);
 
     /// <summary>
     /// Which of the eight chip styles this speaker gets, or -1 when there is no speaker.

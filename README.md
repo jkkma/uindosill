@@ -41,6 +41,20 @@ Generated answers can omit topics or misstate details. Citations make an answer 
 they do not establish that it is correct. Model quality and its measured limits are recorded in
 [UNPROVEN.md](docs/UNPROVEN.md).
 
+### Find text in a transcript
+
+In a source build, open a transcript in **Ask**. Press **Ctrl+F** to focus the search box and select
+its current query. **F3** and **Shift+F3** go to the next and previous match. **Enter** and
+**Shift+Enter** do the same in the search box and keep focus there. Use the clear button or press
+**Escape** while the search box has focus to clear the query.
+
+Each matching line counts once. Moving through matches scrolls to and highlights the current line
+while the recording plays on or stays paused. Activate a match to jump to its timestamp.
+
+Desktop and command-line search match literal text regardless of case. Extra whitespace at the
+ends of the query is trimmed, runs of whitespace match a single space, and straight and curly
+apostrophes match alike. Accents stay significant, with equivalent Unicode forms treated alike.
+
 ## Try Uindosill
 
 **Cohere Transcribe 2 is in the source build.** The v1.0.3 downloads still use Parakeet.
@@ -118,7 +132,7 @@ The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeof
 
 | Evidence | What it establishes |
 |---|---|
-| **Current source: 2017 tests** | Release build with zero warnings or errors; 2008 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
+| **Current source: 2100 tests** | Release build with zero warnings or errors; 2091 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
 | [**Linux CI for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290354876) | Core isolation, build/tests, Python launch/provider checks, and Windows cross-publishing at the released source commit. |
 | [**Windows bundle checks for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290973886) | Actual CPU and CUDA-overlay package imports, pyannote Pipeline import, CPU tensor arithmetic, and libmpv DLL/API/create/init checks. These do not exercise GPU inference or video playback. |
 | [**Release verification for v1.0.0**](https://github.com/jkkma/uindosill/releases/download/v1.0.0/release-verification.json) | Application asset sizes and hashes, updater feeds, and the exact source commit. Uploaded assets were checked against their local evidence before publication. |
@@ -144,6 +158,7 @@ dotnet test Uindosill.slnx -c Release
 # Use your own PCM WAVE file. Parsing, segmentation and subtitle output are real;
 # --fake supplies canned recognition results without loading a model.
 dotnet run --project src/Parakeet.Cli -c Release -- transcribe --fake -f srt,json recording.wav
+dotnet run --project src/Parakeet.Cli -c Release -- find recording.json --query "quick brown fox"
 ```
 
 To run the real recogniser on Windows, stage the [native libraries](docs/NATIVE-BINARIES.md)
@@ -187,6 +202,10 @@ uindosill models download cohere-transcribe-2.0-q8_0
 uindosill transcribe -f srt,txt *.mp4
 uindosill bench recording.wav
 
+# Search an existing Uindosill JSON export offline.
+uindosill find meeting.json --query 'budget review'
+uindosill find meeting.json --query 'budget review' --json
+
 # Nemotron speaker labels from a separate GGUF download.
 uindosill models download nemotron-3-diarization-q8_0
 uindosill diarise --model nemotron-3-diarization-q8_0 --backend vulkan meeting.wav
@@ -200,6 +219,12 @@ uindosill transcribe --speakers --speaker-model pyannote-speaker-diarization-com
 uindosill transcribe --language de --translate --translate-backend webgpu call.mp4
 uindosill translate --backend cpu segments.txt
 ```
+
+`find` prints each matching segment once in transcript order, with its start timestamp, speaker
+label when available, and original text. `--json` returns a `matches` array with each segment's
+zero-based source index and start and end times in seconds. An absent speaker is `null` in JSON.
+A search with no matches succeeds and returns an empty array in JSON mode. A missing file,
+malformed transcript or missing or blank query produces a nonzero exit code.
 
 The installers include Python. CLI users who need pyannote speaker labels or translation should also
 download [`uindosill-python-win-x64.zip`](https://github.com/jkkma/uindosill/releases/latest/download/uindosill-python-win-x64.zip)

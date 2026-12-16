@@ -1539,16 +1539,53 @@
                    the transcript has to stay the last child. -->
               <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,11,0,0"
                     IsEnabled="{Binding HasTranscript}">
-                <TextBox Grid.Column="0" Name="SearchBox" Text="{Binding SearchTerm}"
-                         AutomationProperties.Name="Search transcript"
-                         PlaceholderText="Search transcript…" ToolTip.Tip="Press Enter for the next match" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7"
-                            Margin="9,0,0,0" VerticalAlignment="Center">
+                <!-- The field and its clear button share the star column, so the count and the
+                     navigation keep the width they need at the window's smallest size instead of
+                     squeezing the box or running off the right edge. The clear button is a square
+                     glyph rather than a word for the same reason; it is hidden and disabled while
+                     the box is empty, so it costs the row nothing then. HasSearchTerm is
+                     deliberately the raw non-empty test: whitespace-only text marks no lines and
+                     still needs a way to be cleared. -->
+                <Grid Grid.Column="0" ColumnDefinitions="*,Auto">
+                  <TextBox Grid.Column="0" Name="SearchBox" Text="{Binding SearchTerm}"
+                           AutomationProperties.Name="Search transcript"
+                           AutomationProperties.HelpText="Ctrl+F focuses. Enter/F3 next; Shift+Enter/Shift+F3 previous; Escape clears."
+                           AutomationProperties.AcceleratorKey="Ctrl+F"
+                           PlaceholderText="Search transcript…"
+                           ToolTip.Tip="Ctrl+F focuses · Enter/F3 next · Shift+Enter/Shift+F3 previous · Escape clears" />
+                  <Button Grid.Column="1" Name="ClearSearch"
+                          Width="32" Height="32" MinWidth="0" Padding="0" Margin="4,0,0,0"
+                          VerticalAlignment="Center"
+                          Command="{Binding ClearSearchCommand}"
+                          IsVisible="{Binding HasSearchTerm}"
+                          IsEnabled="{Binding HasSearchTerm}"
+                          AutomationProperties.Name="Clear search"
+                          AutomationProperties.HelpText="Clear the query and matching highlights (Escape)"
+                          AutomationProperties.AcceleratorKey="Escape"
+                          ToolTip.Tip="Clear search (Escape)">
+                    <Path Data="M0 0l8 8M8 0l-8 8" Stretch="None"
+                          Stroke="{DynamicResource InkSecondaryBrush}"
+                          StrokeThickness="1.4" StrokeLineCap="Round" />
+                  </Button>
+                </Grid>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            Margin="8,0,0,0" VerticalAlignment="Center">
                   <TextBlock Name="SearchSummary" Text="{Binding SearchSummary}" Classes="meta"
-                             MinWidth="62" TextAlignment="Right" VerticalAlignment="Center" />
-                  <Button Name="PreviousMatch" Content="Previous" ToolTip.Tip="Previous match"
+                             MinWidth="62" TextAlignment="Right" VerticalAlignment="Center"
+                             AutomationProperties.Name="{Binding SearchSummary}"
+                             AutomationProperties.LiveSetting="Polite"
+                             AutomationProperties.HelpText="Shows the current match number and the total matches" />
+                  <Button Name="PreviousMatch" Content="Previous" Padding="10,0"
+                          ToolTip.Tip="Previous match (Shift+F3 or Shift+Enter)"
+                          AutomationProperties.Name="Previous match"
+                          AutomationProperties.HelpText="Previous match (Shift+F3 or Shift+Enter)"
+                          AutomationProperties.AcceleratorKey="Shift+F3"
                           Command="{Binding PreviousMatchCommand}" />
-                  <Button Name="NextMatch" Content="Next" ToolTip.Tip="Next match (Enter)"
+                  <Button Name="NextMatch" Content="Next" Padding="10,0"
+                          ToolTip.Tip="Next match (F3 or Enter)"
+                          AutomationProperties.Name="Next match"
+                          AutomationProperties.HelpText="Next match (F3 or Enter)"
+                          AutomationProperties.AcceleratorKey="F3"
                           Command="{Binding NextMatchCommand}" />
                 </StackPanel>
               </Grid>

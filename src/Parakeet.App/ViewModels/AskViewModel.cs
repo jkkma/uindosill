@@ -54,6 +54,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// <summary>The lines carrying the search term, in the order they are spoken.</summary>
     private readonly List<TranscriptLineViewModel> _matches = [];
 
+    /// <summary>The displayed collection when the search was last refreshed.</summary>
+    private ObservableCollection<TranscriptLineViewModel>? _searchedLines;
+
     /// <summary>Which of <see cref="_matches"/> the search is standing on, or -1 for none.</summary>
     private int _matchIndex = -1;
 
@@ -73,6 +76,8 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// steps through them.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSearchTerm))]
+    [NotifyCanExecuteChangedFor(nameof(ClearSearchCommand))]
     private string? _searchTerm;
 
     /// <summary>
@@ -198,7 +203,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private int _transcriptPane;
 
-    partial void OnTranscriptPaneChanged(int value)
+    partial void OnTranscriptPaneChanged(int value) => RefreshTranscriptPane();
+
+    private void RefreshTranscriptPane()
     {
         // The whole tab reads the transcript through Lines, so everything derived from it moves.
         OnPropertyChanged(nameof(Lines));
@@ -278,6 +285,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// <summary>How many lines carry the term.</summary>
     public int MatchCount => _matches.Count;
 
+    /// <summary>Whether there is text in the find box that can be cleared.</summary>
+    public bool HasSearchTerm => !string.IsNullOrEmpty(SearchTerm);
+
     /// <summary>Whether there is anything to step between.</summary>
     public bool CanStepMatches => _matches.Count > 0;
 
@@ -334,6 +344,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
     partial void OnSearchTermChanged(string? value) => Research();
 
+    [RelayCommand(CanExecute = nameof(HasSearchTerm))]
+    private void ClearSearch() => SearchTerm = string.Empty;
+
     /// <summary>
     /// Re-marks the transcript for the current term and lands the search on the first hit.
     /// </summary>
@@ -353,9 +366,10 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
         _matches.Clear();
 
+        _searchedLines = Lines;
         var term = SearchTerm?.Trim();
 
-        if (!string.IsNullOrEmpty(term) && Lines is { } lines)
+        if (!string.IsNullOrEmpty(term) && _searchedLines is { } lines)
         {
             foreach (var line in lines)
             {
@@ -720,12 +734,10 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         {
             TranscriptPane = 2;
         }
-        else
+        else if (!ReferenceEquals(_searchedLines, Lines))
         {
-            OnPropertyChanged(nameof(Lines));
-            OnPropertyChanged(nameof(HasTranscript));
-            OnPropertyChanged(nameof(IsShowingTranslation));
-            OnPropertyChanged(nameof(TranslationPaneNotice));
+            // A pane can become available or fall back to the transcript with the same index.
+            RefreshTranscriptPane();
         }
     }
 
@@ -808,15 +820,15 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
     private void OnLinesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        OnPropertyChanged(nameof(HasTranscript));
-        OnPropertyChanged(nameof(TranscriptNotice));
+        if (ReferenceEquals(sender, Lines))
+        {
+            OnPropertyChanged(nameof(HasTranscript));
+            OnPropertyChanged(nameof(TranscriptNotice));
 
-        // A transcript that has just been replaced — by a re-run, or cleared by a reset — leaves
-        // the old highlight pointing at a line that is no longer in the collection, and a search
-        // standing on hits that have been thrown away.
-        SetActiveLine(null);
-        UpdateActiveLine(_player.Position);
-        Research();
+            SetActiveLine(null);
+            UpdateActiveLine(_player.Position);
+            Research();
+        }
 
         // And the chat re-reads which document it asks over: a transcript arriving on the open
         // recording is what turns its panel on, and a translation arriving switches its world to

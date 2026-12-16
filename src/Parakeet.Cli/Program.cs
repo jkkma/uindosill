@@ -182,6 +182,11 @@ namespace Parakeet.Cli
                 return Task.FromResult(RetrieveCommand.Run(context, parsed));
             }
 
+            if (command == Commands.Find)
+            {
+                return Task.FromResult(FindCommand.Run(context, parsed));
+            }
+
             context.WriteError($"Command '{command.Name}' has no handler.");
             return Task.FromResult(ExitCodes.UsageError);
         }

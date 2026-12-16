@@ -852,6 +852,41 @@ internal static class Commands
             "testable with no language model in the room.",
     };
 
+    public static readonly CommandSpec Find = new()
+    {
+        Name = "find",
+        Summary = "Find literal text in a transcript: one timestamped line per matching segment.",
+        Positionals = "<transcript.json>",
+        Options =
+        [
+            new OptionSpec
+            {
+                Name = "query",
+                Short = 'q',
+                TakesValue = true,
+                ValueName = "text",
+                Help = "Text to find. Literal and case-insensitive; runs of whitespace, curly and straight " +
+                       "apostrophes, and composed and decomposed accents are treated alike.",
+            },
+            new OptionSpec
+            {
+                Name = "json",
+                Help = "Machine-readable output: {\"matches\":[{\"index\":0,\"start\":1.25,\"end\":2.5," +
+                       "\"speaker\":null,\"text\":\"...\"}]}, with zero-based source segment indices and " +
+                       "times in seconds.",
+            },
+            Help,
+        ],
+        Details =
+            "The transcript is the .json this tool wrote. Every segment whose original text contains the query is printed\n" +
+            "in source order as a [hh:mm:ss] timestamp, the speaker when the transcript has one, and the text as written.\n" +
+            "The search is literal, not a regular expression and not ranked retrieval: 'retrieve' remains the ranked path,\n" +
+            "with its windows, scores and citation ids unchanged.\n\n" +
+            "A query that matches nothing is a successful empty result: exit code 0, no lines in text mode, and a\n" +
+            "\"matches\" array that is empty with --json. Missing files, malformed transcripts and blank or missing\n" +
+            "queries are errors and exit nonzero.",
+    };
+
     public static IReadOnlyList<CommandSpec> All { get; } =
-        [Transcribe, Diarise, Translate, Models, Bench, Doctor, Probe, Notice, Formats, Wer, Der, Rttm, Retrieve];
+        [Transcribe, Diarise, Translate, Models, Bench, Doctor, Probe, Notice, Formats, Wer, Der, Rttm, Find, Retrieve];
 }

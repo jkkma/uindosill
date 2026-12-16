@@ -469,12 +469,18 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Enter in the find box steps to the next hit. Shift+Enter steps back, which is what every
-    /// find bar does and what nobody thinks to look for a button for.
+    /// Enter in the find box steps to the next hit, Shift+Enter steps back, Ctrl+F lands in the
+    /// box with the query selected, F3 and Shift+F3 step the hits from anywhere on the page, and
+    /// Escape clears what is typed there while the box has the keyboard.
     /// </summary>
     /// <remarks>
-    /// Marked handled, or the key press carries on to the default button and to whatever else in
-    /// the window would answer for Enter.
+    /// Enter is marked handled, or the key press carries on to the default button and to whatever
+    /// else in the window would answer for Enter. The window-wide half is scoped to the Ask page
+    /// with a transcript in it: Ctrl+F belongs to the find box only there, and elsewhere the key
+    /// press is left alone for whatever else has a use for it. Escape is narrower still — it
+    /// clears the query only while the find box itself has the keyboard, because Escape already
+    /// has a job in the chat entry beside it (stopping the ask under way) and on the page at large
+    /// it is not a second clear button.
     /// </remarks>
     private void WireSearchBox()
     {
@@ -500,7 +506,83 @@ public partial class MainWindow : Window
 
             e.Handled = true;
         };
+
+        WireFindShortcuts(box);
     }
+
+    /// <summary>
+    /// Wires the window-wide find shortcuts — Ctrl+F, F3 and Shift+F3 — and Escape for the find
+    /// box itself.
+    /// </summary>
+    /// <remarks>
+    /// Handled on the window rather than on the box because the transcript is where a reader is
+    /// most likely to be looking when they think of searching it: a cue or the seek bar has the
+    /// keyboard, and the shortcut still has to reach the find box. Keys the focused control
+    /// already handled never get here — the box's own Enter and the chat entry's Escape are taken
+    /// before this bubbles past them — so those keys keep the meanings they already had.
+    /// </remarks>
+    private void WireFindShortcuts(TextBox box)
+    {
+        AddHandler(
+            KeyDownEvent,
+            (object? _, KeyEventArgs e) =>
+            {
+                if (DataContext is not MainWindowViewModel viewModel || !IsAskWithTranscript(viewModel))
+                {
+                    return;
+                }
+
+                var modifiers = e.KeyModifiers;
+
+                if (e.Key == Key.F && modifiers == KeyModifiers.Control)
+                {
+                    box.Focus();
+                    box.SelectAll();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.F3 && (modifiers & ~KeyModifiers.Shift) == KeyModifiers.None)
+                {
+                    var command = modifiers.HasFlag(KeyModifiers.Shift)
+                        ? viewModel.Ask.PreviousMatchCommand
+                        : viewModel.Ask.NextMatchCommand;
+
+                    if (command.CanExecute(null))
+                    {
+                        command.Execute(null);
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.Escape
+                    && modifiers == KeyModifiers.None
+                    && box.IsKeyboardFocusWithin
+                    && viewModel.Ask.HasSearchTerm
+                    && viewModel.Ask.ClearSearchCommand.CanExecute(null))
+                {
+                    viewModel.Ask.ClearSearchCommand.Execute(null);
+                    e.Handled = true;
+                }
+            },
+            RoutingStrategies.Bubble);
+    }
+
+    /// <summary>
+    /// Whether the page in front is Ask and it has a transcript to search.
+    /// </summary>
+    /// <remarks>
+    /// Asked of the TabControl's selected item rather than a repeated page index: the switcher
+    /// and the view model each already pin Ask's position, and another copy here would be one
+    /// more to keep in step. Without a transcript the find controls are disabled, so the
+    /// shortcuts stay out of the way rather than landing focus on a control that cannot take it.
+    /// </remarks>
+    private bool IsAskWithTranscript(MainWindowViewModel viewModel) =>
+        viewModel.Ask.HasTranscript
+        && this.FindControl<TabControl>("Tabs")?.SelectedItem is TabItem selected
+        && selected.Header as string == "Ask";
 
     /// <summary>
     /// Follows the search to the hit it is standing on, and the playhead to the line it is inside,

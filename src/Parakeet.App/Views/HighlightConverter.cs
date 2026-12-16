@@ -3,6 +3,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
 using Parakeet.App.ViewModels;
+using Parakeet.Core.Text;
 
 namespace Parakeet.App.Views;
 
@@ -25,10 +26,11 @@ namespace Parakeet.App.Views;
 /// all.
 /// </para>
 /// <para>
-/// <b>The two marks are independent and can overlap</b>, so the text is cut at every boundary of
-/// either and each piece is asked both questions. Where they land on the same word the ground is
-/// the spoken one — the search hit is still legible, because weight is what a hit is drawn with
-/// here and weight is left alone.
+/// <b>The two marks are independent and can overlap</b>, so the converter sweeps the ordered,
+/// non-overlapping ranges from <see cref="TranscriptSearch.Find"/> in one linear pass and splits
+/// only spans that intersect the spoken word. Where they land on the same word the ground is the
+/// spoken one — the search hit is still legible, because weight is what a hit is drawn with here
+/// and weight is left alone.
 /// </para>
 /// <para>
 /// <b>The spoken word takes a ground and never a weight</b>, and that is a layout decision rather
@@ -66,67 +68,74 @@ public sealed class HighlightConverter : IValueConverter
         var term = highlight.Term;
 
         var spokenStart = highlight.SpokenStart;
-        var spokenEnd = spokenStart + highlight.SpokenLength;
-        var hasSpoken = highlight.SpokenLength > 0 && spokenStart >= 0 && spokenEnd <= text.Length;
+        var hasSpoken = highlight.SpokenLength > 0
+            && spokenStart >= 0
+            && highlight.SpokenLength <= text.Length - spokenStart;
+        var spokenEnd = hasSpoken ? spokenStart + highlight.SpokenLength : 0;
 
-        if (string.IsNullOrEmpty(term) && !hasSpoken)
+        var hasTerm = !string.IsNullOrWhiteSpace(term);
+
+        if (!hasTerm && !hasSpoken)
         {
             // The common line, and most of a transcript is common lines: one run, no scan.
             inlines.Add(new Run(text));
             return inlines;
         }
 
-        var hits = Occurrences(text, term);
-
-        // Where the text is cut. Every mark's edges and the two ends, deduplicated and in order,
-        // which is what makes a run of overlapping marks come out as the pieces they overlap in.
-        var cuts = new SortedSet<int> { 0, text.Length };
-
-        foreach (var (start, end) in hits)
+        if (text.Length == 0)
         {
-            cuts.Add(start);
-            cuts.Add(end);
+            return inlines;
         }
 
-        if (hasSpoken)
+        // TranscriptSearch.Find yields ordered, non-overlapping UTF-16 ranges into the original
+        // text, so one forward pass emits every gap and hit without materialising cuts or
+        // rescanning prior matches.
+        var cursor = 0;
+
+        if (hasTerm)
         {
-            cuts.Add(spokenStart);
-            cuts.Add(spokenEnd);
+            var hitStart = -1;
+            var hitEnd = -1;
+
+            foreach (var (rawStart, rawEnd) in TranscriptSearch.Find(text, term))
+            {
+                var floor = hitStart >= 0 ? hitEnd : cursor;
+                var start = Math.Max(rawStart, floor);
+                var end = Math.Min(rawEnd, text.Length);
+
+                if (end <= start)
+                {
+                    continue;
+                }
+
+                if (hitStart < 0)
+                {
+                    hitStart = start;
+                    hitEnd = end;
+                }
+                else if (start == hitEnd)
+                {
+                    // Adjacent hits carry identical styling; coalesce them before splitting against
+                    // the spoken word so no extra Run splits glyph shaping between touching hits.
+                    hitEnd = end;
+                }
+                else
+                {
+                    EmitHitRange(inlines, text, ref cursor, hitStart, hitEnd, hasSpoken, spokenStart, spokenEnd);
+                    hitStart = start;
+                    hitEnd = end;
+                }
+            }
+
+            if (hitStart >= 0)
+            {
+                EmitHitRange(inlines, text, ref cursor, hitStart, hitEnd, hasSpoken, spokenStart, spokenEnd);
+            }
         }
 
-        var at = 0;
-
-        foreach (var cut in cuts)
+        if (cursor < text.Length)
         {
-            if (cut <= at)
-            {
-                continue;
-            }
-
-            var isHit = Covers(hits, at);
-            var isSpoken = hasSpoken && at >= spokenStart && at < spokenEnd;
-
-            // The text's own casing, not the term's: the transcript is what was said, and a search
-            // for "tokon" must not rewrite "Tokon" on the page to match what was typed.
-            var run = new Run(text[at..cut]);
-
-            if (isSpoken || isHit)
-            {
-                run.Background = isSpoken ? Spoken : Hit;
-            }
-
-            if (isHit)
-            {
-                // Set only where it is wanted. A weight written onto every run — Normal included —
-                // would override what the paragraph inherits from the control above it, so a line
-                // drawn in a heavier face anywhere would silently come back Normal the moment it
-                // was searched.
-                run.FontWeight = FontWeight.Bold;
-            }
-
-            inlines.Add(run);
-
-            at = cut;
+            AppendSpan(inlines, text, cursor, text.Length, isHit: false, hasSpoken, spokenStart, spokenEnd);
         }
 
         return inlines;
@@ -135,44 +144,77 @@ public sealed class HighlightConverter : IValueConverter
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         throw new NotSupportedException("A highlight is drawn, not read back.");
 
-    /// <summary>Every place <paramref name="term"/> appears in <paramref name="text"/>, however cased.</summary>
-    private static List<(int Start, int End)> Occurrences(string text, string? term)
+    private void EmitHitRange(
+        InlineCollection inlines,
+        string text,
+        ref int cursor,
+        int hitStart,
+        int hitEnd,
+        bool hasSpoken,
+        int spokenStart,
+        int spokenEnd)
     {
-        var found = new List<(int Start, int End)>();
-
-        if (string.IsNullOrEmpty(term))
+        if (hitStart > cursor)
         {
-            return found;
+            AppendSpan(inlines, text, cursor, hitStart, isHit: false, hasSpoken, spokenStart, spokenEnd);
         }
 
-        var at = 0;
-
-        while (at < text.Length)
-        {
-            var next = text.IndexOf(term, at, StringComparison.OrdinalIgnoreCase);
-
-            if (next < 0)
-            {
-                break;
-            }
-
-            found.Add((next, next + term.Length));
-            at = next + term.Length;
-        }
-
-        return found;
+        AppendSpan(inlines, text, hitStart, hitEnd, isHit: true, hasSpoken, spokenStart, spokenEnd);
+        cursor = hitEnd;
     }
 
-    private static bool Covers(List<(int Start, int End)> ranges, int at)
+    private void AppendSpan(
+        InlineCollection inlines,
+        string text,
+        int start,
+        int end,
+        bool isHit,
+        bool hasSpoken,
+        int spokenStart,
+        int spokenEnd)
     {
-        foreach (var (start, end) in ranges)
+        if (!hasSpoken || end <= spokenStart || start >= spokenEnd)
         {
-            if (at >= start && at < end)
-            {
-                return true;
-            }
+            inlines.Add(CreateRun(text, start, end, isHit, isSpoken: false));
+            return;
         }
 
-        return false;
+        if (start < spokenStart)
+        {
+            inlines.Add(CreateRun(text, start, spokenStart, isHit, isSpoken: false));
+        }
+
+        var overlapStart = Math.Max(start, spokenStart);
+        var overlapEnd = Math.Min(end, spokenEnd);
+        inlines.Add(CreateRun(text, overlapStart, overlapEnd, isHit, isSpoken: true));
+
+        if (end > spokenEnd)
+        {
+            inlines.Add(CreateRun(text, spokenEnd, end, isHit, isSpoken: false));
+        }
+    }
+
+    private Run CreateRun(string text, int start, int end, bool isHit, bool isSpoken)
+    {
+        // The text's own casing, accents, whitespace and apostrophes, never the term's: the
+        // transcript is what was said, and a search for "tokon" must not rewrite "Tokon" on the
+        // page to match what was typed.
+        var run = new Run(text[start..end]);
+
+        if (isSpoken || isHit)
+        {
+            run.Background = isSpoken ? Spoken : Hit;
+        }
+
+        if (isHit)
+        {
+            // Set only where it is wanted. A weight written onto every run — Normal included —
+            // would override what the paragraph inherits from the control above it, so a line
+            // drawn in a heavier face anywhere would silently come back Normal the moment it
+            // was searched.
+            run.FontWeight = FontWeight.Bold;
+        }
+
+        return run;
     }
 }
