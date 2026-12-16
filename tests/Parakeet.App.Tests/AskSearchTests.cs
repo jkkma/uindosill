@@ -135,7 +135,7 @@ public class AskSearchTests
 
         recording.TranslatedTranscript = string.Empty;
 
-        Assert.Equal(1, ask.TranscriptPane);
+        Assert.Equal(0, ask.TranscriptPane);
         Assert.Same(recording.Lines[0], ask.CurrentMatch);
         Assert.Null(recording.TranslatedLines[1].SearchTerm);
         Assert.False(recording.TranslatedLines[1].IsCurrentMatch);

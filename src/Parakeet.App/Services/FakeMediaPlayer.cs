@@ -22,6 +22,10 @@ public sealed class FakeMediaPlayer : IMediaPlayer
     /// </summary>
     public string? RefuseWith { get; set; }
 
+    public string? RefusePlayWith { get; set; }
+
+    public Func<string, CancellationToken, Task>? BeforeOpenAsync { get; set; }
+
     /// <summary>
     /// The picture the next <see cref="Open"/> finds, or null for sound alone. A test sets this to
     /// stand in for a video file, since no real one is opened.
@@ -76,6 +80,17 @@ public sealed class FakeMediaPlayer : IMediaPlayer
         FrameSize = HasVideo ? VideoToReport!.Value : (0, 0);
     }
 
+    public async Task OpenAsync(string path, CancellationToken cancellationToken)
+    {
+        if (BeforeOpenAsync is { } beforeOpen)
+        {
+            await beforeOpen(path, cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        Open(path);
+    }
+
     public void Close()
     {
         Path = null;
@@ -90,6 +105,11 @@ public sealed class FakeMediaPlayer : IMediaPlayer
         if (Path is null)
         {
             return;
+        }
+
+        if (RefusePlayWith is { } reason)
+        {
+            throw new PlaybackException(reason);
         }
 
         if (Position >= Duration)

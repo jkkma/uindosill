@@ -106,8 +106,8 @@ public class AnswerParserTests
         Assert.Equal(new int?[] { 1, 2, 5 }, bullet.Citations.Select(citation => citation.StartSegment));
         Assert.Equal(new int?[] { 1, 4, 7 }, bullet.Citations.Select(citation => citation.EndSegment));
         var malformed = Assert.Single(AnswerParser.Parse("- Topic: preserved prose [S5-7x]").Bullets);
-        Assert.Empty(malformed.Citations);
-        Assert.Contains("[S5-7x]", malformed.Text, StringComparison.Ordinal);
+        Assert.False(Assert.Single(malformed.Citations).IsWellFormed);
+        Assert.Equal("preserved prose", malformed.Text);
     }
 
     [Fact]

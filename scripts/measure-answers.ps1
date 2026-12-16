@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     Decision 6 of docs/V2-ASK-THE-TRANSCRIPT.md splits v2's tests between the suite (pure functions,
-    CI) and the lab (model in the loop, a script writing to runs/). This is the lab script.
+    CI) and the lab. The full run writes answers.json and summary.md under
+    runs/<timestamp>-answers-<backend>/ unless -OutputDirectory is supplied.
 
     What it does, per question in the set: builds the prompt from the transcript's segments with
     [S<n>] markers (ids are 1-based positions in segments[] — the transcript JSON carries no id
@@ -20,14 +21,11 @@
 
     What it deliberately does not do:
 
-      - **recall@k is not reimplemented here.** Tier 0 retrieval (windowed BM25) belongs in
-        Parakeet.Core, and a BM25 in PowerShell would measure this script's tokenizer rather
-        than the product's — the exact failure docs/UNPROVEN.md exists to prevent. Since
-        2026-08-24 the measurement runs through `uindosill retrieve`, the product's own index
-        behind a verb, over the questions that carry gold ranges (pointed, paraphrase,
-        who-said). Global questions are excluded — they are the router's path and a person's
-        judgement — and needles are excluded here because their hit rate above is the model's
-        citation; when the CLI is not built the summary prints the stub honestly instead.
+      - **recall@k runs through `uindosill retrieve`.** It measures Ask's evidence selector
+        for standalone questions forced to retrieval mode. The labelled pointed, paraphrase
+        and who-said questions carry the gold ranges. The model check above uses a separate
+        whole-transcript prompt with the lab grammar. Use -RecallOnly to print the recall JSON
+        to stdout without a model, server or output directory.
       - **Citation precision is not scored.** Whether a resolving citation actually supports the
         claim is a person's judgement; the summary carries an empty column for it.
       - **A template is not scored.** The question set's status must be 'labelled'; scoring
@@ -73,6 +71,9 @@ param(
 
     # Compute and print the transcript pin block, then exit. Needs no model and no server.
     [switch] $PrintPin,
+
+    # Compute standalone retrieval recall and print JSON. Needs the built CLI.
+    [switch] $RecallOnly,
 
     [string] $ModelPath,
 
@@ -124,6 +125,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
+[System.Threading.Thread]::CurrentThread.CurrentCulture = $inv
 $repo = Split-Path -Parent $PSScriptRoot
 $startedAt = Get-Date
 
@@ -174,8 +176,10 @@ if ($PrintPin) {
     return
 }
 
-if (-not $ModelPath) { throw 'Pass -ModelPath (or -PrintPin, which needs neither model nor server).' }
-$ModelPath = (Resolve-Path -LiteralPath $ModelPath).Path
+if (-not $RecallOnly) {
+    if (-not $ModelPath) { throw 'Pass -ModelPath, -PrintPin or -RecallOnly.' }
+    $ModelPath = (Resolve-Path -LiteralPath $ModelPath).Path
+}
 
 # ── The question set, held to its own pin ────────────────────────────────────────────────────────
 
@@ -196,18 +200,13 @@ if ([string]$pinnedSha -ne $transcriptSha) {
 }
 
 $questions = @($questionsDoc.questions)
-Write-Host ("question set: {0} questions, pin ok ({1} segments, sha256 {2}…)" -f $questions.Count, $segments.Count, $transcriptSha.Substring(0, 12))
+if (-not $RecallOnly) {
+    Write-Host ("question set: {0} questions, pin ok ({1} segments, sha256 {2}…)" -f $questions.Count, $segments.Count, $transcriptSha.Substring(0, 12))
+}
 
-# ── recall@k, through the product's own index ────────────────────────────────────────────────────
-# `uindosill retrieve` is the same window builder, tokenizer and BM25 the Ask panel retrieves
-# evidence with, which is what makes this a figure about the product. Scored over the questions
-# that carry gold ranges; global stays out (the router's path, judged by a person) and needles
-# stay out (their hit rate below is the model's citation, and the plant lives in a copy of the
-# transcript this index never saw).
-#
-# k is the panel's own evidence depth (AskChatViewModel.EvidenceCount = 8), not retrieve's
-# default of 10: a gold window at rank 9-10 is recall the model never sees, and the tier-1
-# decision ("only if recall is the problem") would be taken on the inflated number.
+# ── recall@k for standalone retrieval-mode Ask ────────────────────────────────────────────────
+# Use the shipping selector at Ask's default evidence depth. Global intent and chat follow-ups
+# need their own evaluation. The needle's measured outcome below is whether the model cites it.
 $recallK = 8
 $recall = $null
 $recallKinds = @('pointed', 'paraphrase', 'who-said')
@@ -222,27 +221,32 @@ if ($recallQuestions.Count -gt 0 -and (Test-Path -LiteralPath $cli)) {
     $retrieved = (& $cli @retrieveArgs) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "uindosill retrieve exited $LASTEXITCODE; recall cannot be scored. Its stderr is above." }
     $retrievedDoc = $retrieved | ConvertFrom-Json
+    if ((Get-Prop $retrievedDoc 'selection') -ne 'ask' -or [int]$retrievedDoc.top -ne $recallK) {
+        throw 'uindosill retrieve did not report the Ask evidence selector at the requested depth. Rebuild the CLI in Release.'
+    }
 
     $perQuestion = [System.Collections.Generic.List[object]]::new()
     for ($i = 0; $i -lt $recallQuestions.Count; $i++) {
         $q = $recallQuestions[$i]
         $ranges = @(Get-Prop $q.gold 'segments' @() | ForEach-Object { [pscustomobject]@{ From = [int]$_[0]; To = [int]$_[1] } })
-        $firstHitRank = $null
+        $firstHitPosition = $null
         foreach ($hit in @($retrievedDoc.results[$i].hits)) {
             foreach ($g in $ranges) {
-                if ([int]$hit.firstSegment -le $g.To -and $g.From -le [int]$hit.lastSegment -and $null -eq $firstHitRank) {
-                    $firstHitRank = [int]$hit.rank
+                if ([int]$hit.firstSegment -le $g.To -and $g.From -le [int]$hit.lastSegment -and $null -eq $firstHitPosition) {
+                    $firstHitPosition = [int]$hit.rank
                 }
             }
         }
         $perQuestion.Add([pscustomobject]@{
             id = [string]$q.id; kind = [string]$q.kind
-            hit = ($null -ne $firstHitRank); firstHitRank = $firstHitRank
+            hit = ($null -ne $firstHitPosition); firstHitRank = $firstHitPosition
             top = @($retrievedDoc.results[$i].hits | ForEach-Object { [string]$_.citation })
         })
     }
 
     $recall = [ordered]@{
+        selection = [string]$retrievedDoc.selection
+        scope = 'standalone-retrieval-mode'
         k = $recallK
         windows = [int]$retrievedDoc.windows
         byKind = [ordered]@{}
@@ -256,10 +260,18 @@ if ($recallQuestions.Count -gt 0 -and (Test-Path -LiteralPath $cli)) {
             $recall.byKind[$kind] = [ordered]@{ hits = @($ofKind | Where-Object hit).Count; of = $ofKind.Count }
         }
     }
-    Write-Host ("recall@{0}: {1}/{2} over {3} windows (tier 0, via uindosill retrieve)" -f $recallK, $recall.overallHits, $recall.overallOf, $recall.windows)
+    if (-not $RecallOnly) {
+        Write-Host ("recall@{0}: {1}/{2} over {3} windows (standalone retrieval-mode Ask)" -f $recallK, $recall.overallHits, $recall.overallOf, $recall.windows)
+    }
 }
-elseif ($recallQuestions.Count -gt 0) {
+elseif ($recallQuestions.Count -gt 0 -and -not $RecallOnly) {
     Write-Host "recall@${recallK}: skipped — no uindosill CLI at $cli; build first (dotnet build -c Release)." -ForegroundColor Yellow
+}
+
+if ($RecallOnly) {
+    if ($null -eq $recall) { throw 'Recall needs labelled gold ranges and a Release build of the uindosill CLI.' }
+    $recall | ConvertTo-Json -Depth 8
+    return
 }
 
 if (-not $ServerDirectory) { $ServerDirectory = Join-Path $repo "runs/llama-$Release/$Backend" }
@@ -539,6 +551,7 @@ $summary = [ordered]@{
     model = [ordered]@{ path = (Split-Path -Leaf $ModelPath); bytes = (Get-Item -LiteralPath $ModelPath).Length }
     transcript = [ordered]@{ path = (Split-Path -Leaf $TranscriptPath); segments = $segments.Count; sha256 = $transcriptSha }
     questions = $questions.Count
+    modelEvaluation = 'whole-transcript-grammar'
     server = @($serverArgs | ForEach-Object { if ($_ -eq $apiKey) { '<api-key>' } elseif ($_ -eq $ModelPath) { '<model>' } else { $_ } }) -join ' '
     environment = $childEnv
     results = $results
@@ -551,6 +564,7 @@ $md = [System.Text.StringBuilder]::new()
 $null = $md.AppendLine("### measure-answers — $($summary.date), backend $Backend, release $Release")
 $null = $md.AppendLine('')
 $null = $md.AppendLine("Model ``$($summary.model.path)``; transcript ``$($summary.transcript.path)`` ($($segments.Count) segments, sha256 ``$($transcriptSha.Substring(0,12))…``); $($questions.Count) questions.")
+$null = $md.AppendLine('These model checks use the full transcript and the lab grammar.')
 $null = $md.AppendLine('')
 $null = $md.AppendLine('| Kind | Pass | Of | What a pass means |')
 $null = $md.AppendLine('|---|---|---|---|')
@@ -575,10 +589,10 @@ foreach ($r in $results) {
 $null = $md.AppendLine('')
 if ($null -ne $recall) {
     $kindParts = @($recall.byKind.Keys | ForEach-Object { "{0} {1}/{2}" -f $_, $recall.byKind[$_].hits, $recall.byKind[$_].of })
-    $null = $md.AppendLine(("recall@{0} (tier 0, the product's own index via ``uindosill retrieve``, at the Ask panel's own evidence depth, {1} windows): **{2}/{3}** — {4}. A hit is a top-{0} window overlapping a gold range. Global questions are the router's path and a person's judgement; needles are scored above by the model's citation." -f $recall.k, $recall.windows, $recall.overallHits, $recall.overallOf, ($kindParts -join ', ')))
+    $null = $md.AppendLine(("recall@{0} (standalone retrieval-mode Ask via ``uindosill retrieve``, {1} source windows): **{2}/{3}** — {4}. A hit is a selected window overlapping a gold range." -f $recall.k, $recall.windows, $recall.overallHits, $recall.overallOf, ($kindParts -join ', ')))
 }
 else {
-    $null = $md.AppendLine("recall@${recallK}: **not scored this run** — no labelled gold ranges, or the uindosill CLI is not built; tier 0 is measured through ``uindosill retrieve`` so the figure describes the product's own index, never a reimplementation here.")
+    $null = $md.AppendLine("recall@${recallK}: **not scored this run** — no labelled gold ranges or Release CLI for ``uindosill retrieve``.")
 }
 $null = $md.AppendLine('')
 $null = $md.AppendLine('Citation precision — does a resolving citation actually support its claim — is a **person''s column, and it is blank**: spot-check N answers in answers.json and record the count beside this block, labelled as a human judgement.')

@@ -1,17 +1,15 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Parakeet.Core.Answers;
 using Parakeet.Core.Formatting;
 using Parakeet.Core.Retrieval;
 
 namespace Parakeet.Cli;
 
 /// <summary>
-/// Searches a transcript the way the Ask panel does — the same window builder, the same
-/// tokenizer, the same BM25 — and prints the ranked windows with their citation ids. This is the
-/// verb that lets <c>scripts/measure-answers.ps1</c> measure recall@k against the product's own
-/// index instead of a reimplementation of it, which is the whole reason it exists: a recall
-/// figure from any other tokenizer would measure the wrong thing.
+/// Prints the evidence windows a standalone retrieval-mode Ask would receive. The overlapping
+/// BM25 index remains available for comparison with earlier recall runs.
 /// </summary>
 internal static class RetrieveCommand
 {
@@ -37,7 +35,10 @@ internal static class RetrieveCommand
             return ExitCodes.UsageError;
         }
 
-        var top = 10;
+        var wide = parsed.HasFlag("wide");
+        var baseline = wide || parsed.HasFlag("bm25");
+        var selection = wide ? "bm25-wide" : baseline ? "bm25" : "ask";
+        var top = baseline ? 10 : AskEvidenceSelector.DefaultWindowCount;
         if (parsed.Value("top") is { Length: > 0 } topText)
         {
             if (!int.TryParse(topText, NumberStyles.Integer, CultureInfo.InvariantCulture, out top) || top < 1 || top > 1000)
@@ -61,25 +62,29 @@ internal static class RetrieveCommand
             throw new CliUsageException($"{transcriptPath}: {ex.Message}", ex);
         }
 
-        var options = parsed.HasFlag("wide") ? TranscriptWindowOptions.Wide : TranscriptWindowOptions.Default;
+        var options = wide ? TranscriptWindowOptions.Wide
+            : baseline ? TranscriptWindowOptions.Default : TranscriptWindowOptions.Cover;
         var windows = TranscriptWindowBuilder.Build(document, options);
-        var retriever = new Bm25Retriever(windows);
+        var retriever = baseline ? new Bm25Retriever(windows) : null;
 
         // An empty hit list is a real answer — it is what the abstain path is made of — so a
         // question nothing matches still succeeds; the caller reads the empty array.
-        var results = new List<(string Question, IReadOnlyList<RetrievalHit> Hits)>();
+        var results = new List<(string Question, IReadOnlyList<EvidenceHit> Hits)>();
         foreach (var question in questions)
         {
-            results.Add((question, retriever.Retrieve(question, top)));
+            var hits = retriever is not null
+                ? retriever.Retrieve(question, top).Select(hit => new EvidenceHit(hit.Window, hit.Score)).ToArray()
+                : AskEvidenceSelector.Select(windows, question, top).Select(window => new EvidenceHit(window)).ToArray();
+            results.Add((question, hits));
         }
 
         if (parsed.HasFlag("json"))
         {
-            WriteJson(context, transcriptPath, document.Segments.Count, windows.Count, options, top, results);
+            WriteJson(context, transcriptPath, document.Segments.Count, windows.Count, options, selection, top, results);
         }
         else
         {
-            WriteText(context, document.Segments.Count, windows.Count, options, results);
+            WriteText(context, document.Segments.Count, windows.Count, options, selection, results);
         }
 
         return ExitCodes.Success;
@@ -91,14 +96,16 @@ internal static class RetrieveCommand
         int segmentCount,
         int windowCount,
         TranscriptWindowOptions options,
+        string selection,
         int top,
-        List<(string Question, IReadOnlyList<RetrievalHit> Hits)> results)
+        List<(string Question, IReadOnlyList<EvidenceHit> Hits)> results)
     {
         var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
         {
             writer.WriteStartObject();
             writer.WriteString("transcript", Path.GetFullPath(transcriptPath));
+            writer.WriteString("selection", selection);
             writer.WriteNumber("segments", segmentCount);
             writer.WriteNumber("windows", windowCount);
             writer.WriteNumber("windowSeconds", options.WindowLength.TotalSeconds);
@@ -120,7 +127,14 @@ internal static class RetrieveCommand
                     writer.WriteNumber("lastSegment", hit.Window.LastSegment);
                     writer.WriteNumber("startSec", Math.Round(hit.Window.Start.TotalSeconds, 6));
                     writer.WriteNumber("endSec", Math.Round(hit.Window.End.TotalSeconds, 6));
-                    writer.WriteNumber("score", Math.Round(hit.Score, 6));
+                    if (hit.Score is { } score)
+                    {
+                        writer.WriteNumber("score", Math.Round(score, 6));
+                    }
+                    else
+                    {
+                        writer.WriteNull("score");
+                    }
                     writer.WriteEndObject();
                 }
 
@@ -140,10 +154,11 @@ internal static class RetrieveCommand
         int segmentCount,
         int windowCount,
         TranscriptWindowOptions options,
-        List<(string Question, IReadOnlyList<RetrievalHit> Hits)> results)
+        string selection,
+        List<(string Question, IReadOnlyList<EvidenceHit> Hits)> results)
     {
         context.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"{segmentCount} segments in {windowCount} windows of ~{options.WindowLength.TotalSeconds:0} s at {options.Stride.TotalSeconds:0} s stride"));
+            $"{selection}: {segmentCount} segments in {windowCount} windows of ~{options.WindowLength.TotalSeconds:0} s at {options.Stride.TotalSeconds:0} s stride"));
         foreach (var (question, hits) in results)
         {
             context.WriteLine();
@@ -158,9 +173,12 @@ internal static class RetrieveCommand
             {
                 var hit = hits[rank];
                 var preview = hit.Window.Preview(80);
+                var score = hit.Score is { } value ? string.Create(CultureInfo.InvariantCulture, $"  {value,8:F3}") : "";
                 context.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"  {rank + 1,2}. {hit.Window.CitationId,-12} [{Timecode.ToClock(hit.Window.Start)}–{Timecode.ToClock(hit.Window.End)}]  {hit.Score,8:F3}  {preview}"));
+                    $"  {rank + 1,2}. {hit.Window.CitationId,-12} [{Timecode.ToClock(hit.Window.Start)}–{Timecode.ToClock(hit.Window.End)}]{score}  {preview}"));
             }
         }
     }
+
+    private sealed record EvidenceHit(TranscriptWindow Window, double? Score = null);
 }

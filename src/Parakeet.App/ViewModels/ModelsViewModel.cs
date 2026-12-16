@@ -37,6 +37,10 @@ public sealed partial class ModelViewModel : ObservableObject
     private bool _isLoaded;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanRemove))]
+    private bool _isProtectedByAsk;
+
+    [ObservableProperty]
     private string _status = string.Empty;
 
     [ObservableProperty]
@@ -68,7 +72,7 @@ public sealed partial class ModelViewModel : ObservableObject
 
     public ModelDescriptor Descriptor { get; }
 
-    public bool CanRemove => HasStoredFiles && !IsBusy;
+    public bool CanRemove => HasStoredFiles && !IsBusy && !IsProtectedByAsk;
 
     public string Id => Descriptor.Id;
 
@@ -279,6 +283,7 @@ public sealed class SideloadedItemViewModel
 
 public sealed partial class ModelsViewModel : ObservableObject
 {
+    private AskChatViewModel? _askChat;
     private readonly IModelStore _store;
     private readonly ModelCatalog _catalog;
     private readonly Func<ModelInstaller> _installerFactory;
@@ -318,6 +323,56 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// </para>
     /// </remarks>
     public bool ShowEnginePanel => Selected is { IsTranscriptionModel: true };
+
+    public bool ShowAnswerEnginePanel => _askChat?.AnswerModelInUse is not null;
+
+    public bool CanUnloadAnswerModel => ShowAnswerEnginePanel && _askChat is { IsAnswerModelReleasing: false };
+
+    public string? AnswerModelSummary => _askChat?.AnswerModelInUse is not { } selection ? null
+        : _askChat.IsAnswerModelReleasing ? $"Unloading {Path.GetFileName(selection.ModelPath)}…"
+        : _askChat.IsAnswerModelLoaded ? $"Loaded: {Path.GetFileName(selection.ModelPath)}"
+        : _askChat.IsAsking ? $"Preparing {Path.GetFileName(selection.ModelPath)}…"
+        : $"In use: {Path.GetFileName(selection.ModelPath)}";
+
+    internal void AttachAnswerEngine(AskChatViewModel chat)
+    {
+        _askChat = chat;
+        chat.AnswerModelChanged += (_, _) => SyncAnswerEngine();
+        SyncAnswerEngine();
+    }
+
+    private void SyncAnswerEngine()
+    {
+        SyncLoadedModels();
+        OnPropertyChanged(nameof(ShowAnswerEnginePanel));
+        OnPropertyChanged(nameof(AnswerModelSummary));
+        OnPropertyChanged(nameof(CanUnloadAnswerModel));
+        UnloadAnswerModelCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanRemoveSideloaded));
+        RemoveSideloadedCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanMoveIntoPlace));
+        MoveIntoPlaceCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanUnloadAnswerModel))]
+    private async Task UnloadAnswerModelAsync()
+    {
+        if (_askChat is null || !CanUnloadAnswerModel)
+        {
+            return;
+        }
+
+        try
+        {
+            await _askChat.ReleaseEngineAsync("The answering model was unloaded. Your next question reloads it.")
+                .ConfigureAwait(true);
+            StatusMessage = "Answering model unloaded.";
+        }
+        catch (Exception exception)
+        {
+            StatusMessage = $"The answering model could not be unloaded. {exception.Message}";
+        }
+    }
 
     /// <summary>
     /// Where the selected entry actually runs, for entries the engine panel no longer speaks for.
@@ -703,13 +758,7 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// <summary>Mirrors the session onto the observable surface the window binds to.</summary>
     private void SyncSession()
     {
-        var loadedId = _session?.Model?.Id;
-
-        foreach (var model in Models)
-        {
-            model.IsLoaded = loadedId is not null && model.Id == loadedId;
-        }
-
+        SyncLoadedModels();
         OnPropertyChanged(nameof(LoadedSummary));
         OnPropertyChanged(nameof(IsLoaded));
         OnPropertyChanged(nameof(IsSessionBusy));
@@ -717,6 +766,40 @@ public sealed partial class ModelsViewModel : ObservableObject
         OnPropertyChanged(nameof(CanLoad));
         OnPropertyChanged(nameof(LoadHint));
         OnPropertyChanged(nameof(CanUnload));
+    }
+
+    private void SyncLoadedModels()
+    {
+        var loadedId = _session?.Model?.Id;
+        var answer = _askChat is { IsAnswerModelLoaded: true } ? _askChat.AnswerModelInUse : null;
+        foreach (var model in Models)
+        {
+            var path = _store.PathFor(model.Descriptor);
+            var directory = model.Descriptor.IsMultiFile;
+            model.IsLoaded = model.Id == loadedId || (answer is not null && UsesPath(answer, path, directory));
+            model.IsProtectedByAsk = IsAnswerPathInUse(path, directory);
+        }
+    }
+
+    private bool IsAnswerPathInUse(string path, bool directory = false) => _askChat is { } chat
+        && chat.ProtectedAnswerModels.Any(selection => UsesPath(selection, path, directory));
+
+    private static bool UsesPath(AnswerEngineSelection selection, string path, bool directory)
+    {
+        return Contains(selection.ModelPath) || (selection.DraftModelPath is { } draft && Contains(draft));
+
+        bool Contains(string modelFile)
+        {
+            if (directory)
+            {
+                var relative = Path.GetRelativePath(path, modelFile);
+                return !Path.IsPathRooted(relative) && relative != ".."
+                    && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+            }
+
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(Path.GetFullPath(path), Path.GetFullPath(modelFile), comparison);
+        }
     }
 
     [RelayCommand]
@@ -860,9 +943,10 @@ public sealed partial class ModelsViewModel : ObservableObject
         // Deleting the file under a loaded engine leaves the window claiming a model is resident
         // while its weights are gone from disk — recoverable only by noticing, which is the kind of
         // quiet inconsistency this application exists to not produce.
-        if (model.IsLoaded)
+        if (model.IsLoaded || IsAnswerPathInUse(_store.PathFor(model.Descriptor), model.Descriptor.IsMultiFile))
         {
-            StatusMessage = "That model is loaded. Unload it first, then remove it.";
+            StatusMessage = model.IsLoaded ? "That model is loaded. Unload it first, then remove it."
+                : "That model is in use. Unload it first, then remove it.";
             return;
         }
 
@@ -956,7 +1040,7 @@ public sealed partial class ModelsViewModel : ObservableObject
                 continue;
             }
 
-            if (model.IsLoaded)
+            if (model.IsLoaded || IsAnswerPathInUse(_store.PathFor(model.Descriptor), model.Descriptor.IsMultiFile))
             {
                 skipped.Add(model.DisplayName);
                 continue;
@@ -1000,7 +1084,7 @@ public sealed partial class ModelsViewModel : ObservableObject
 
         if (skipped.Count > 0)
         {
-            result += $" {string.Join(" and ", skipped)} stayed, being loaded. Unload and try again.";
+            result += $" {string.Join(" and ", skipped)} stayed, being loaded or in use. Unload and try again.";
         }
 
         if (failures.Count > 0)
@@ -1269,10 +1353,12 @@ public sealed partial class ModelsViewModel : ObservableObject
     }
 
     /// <summary>Whether there is a sideloaded file selected to delete.</summary>
-    public bool CanRemoveSideloaded => SelectedSideloaded is not null && !IsTranscribing;
+    public bool CanRemoveSideloaded => SelectedSideloaded is { } file && !IsTranscribing
+        && !IsAnswerPathInUse(Path.Combine(_store.RootDirectory, file.Name), file.IsDirectory);
 
     /// <summary>Whether the selected file is a known entry's weights that can be filed where they belong.</summary>
-    public bool CanMoveIntoPlace => SelectedSideloaded is { IsMisplaced: true } && !IsTranscribing;
+    public bool CanMoveIntoPlace => SelectedSideloaded is { IsMisplaced: true, ClaimedBy: { } model } && !IsTranscribing
+        && !model.Files.Any(file => IsAnswerPathInUse(Path.Combine(_store.RootDirectory, file.FileName)));
 
     /// <summary>
     /// Moves the selected file, and every other file its entry declares that is lying beside it,
@@ -1295,7 +1381,7 @@ public sealed partial class ModelsViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanMoveIntoPlace))]
     private void MoveIntoPlace()
     {
-        if (SelectedSideloaded is not { ClaimedBy: { } model } file)
+        if (!CanMoveIntoPlace || SelectedSideloaded is not { ClaimedBy: { } model } file)
         {
             return;
         }
@@ -1336,6 +1422,13 @@ public sealed partial class ModelsViewModel : ObservableObject
     {
         if (SelectedSideloaded is not { } file)
         {
+            return;
+        }
+
+        if (!CanRemoveSideloaded)
+        {
+            StatusMessage = IsTranscribing ? "Wait for the batch to finish before deleting models."
+                : "That file is in use. Unload the answering model before deleting it.";
             return;
         }
 

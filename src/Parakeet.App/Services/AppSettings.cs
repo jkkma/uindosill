@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Parakeet.Core.Answers;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 using Parakeet.Engine.LlamaServer;
@@ -114,7 +115,7 @@ public sealed record AppSettings
     {
         AskEvidenceDepth.Fast => 4,
         AskEvidenceDepth.Balanced => 6,
-        _ => 8,
+        _ => AskEvidenceSelector.DefaultWindowCount,
     };
 
     /// <summary>

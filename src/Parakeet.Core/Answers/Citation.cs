@@ -77,6 +77,14 @@ public sealed record Citation
             : TryId(text[..dash], out _) && TryRangeEnd(text[(dash + 1)..], out _);
     }
 
+    // Extract citation-shaped syntax failures as unresolved chips so an en dash or a bad
+    // endpoint cannot leave an apparent source ID embedded next to a valid citation.
+    internal static bool LooksLikeMalformedCitation(string raw)
+    {
+        var trimmed = raw.AsSpan().Trim();
+        return trimmed.Length >= 2 && trimmed[0] == 'S' && char.IsDigit(trimmed[1]);
+    }
+
     // A leading S establishes that this is a segment range. The second endpoint may omit it,
     // as real model output does; a bare number is still never admitted as a point citation.
     // NumberStyles.None rejects signs and additional separators rather than guessing at them.

@@ -1,4 +1,5 @@
 using Parakeet.Core.Transcription;
+using Parakeet.Core.Answers;
 
 namespace Parakeet.Core.Retrieval;
 
@@ -221,10 +222,9 @@ public static class TranscriptWindowBuilder
     /// where the document carries one — written once per turn, not once per segment. The
     /// maintainer's decision of 2026-08-30, reversing 2026-08-24's: the model may now say who
     /// said a thing, so the evidence has to say it first. An unlabelled transcript renders
-    /// byte-identically to what it always did, and the quote check stays consistent by
-    /// construction, because <c>CitationValidator</c> renders the cited span through this same
-    /// method. A labelled segment after an unlabelled one repeats its label even when the voice
-    /// never changed, because the gap left the turn ambiguous.
+    /// byte-identically to what it always did. Rendering and quote checks use the same word
+    /// boundaries when a segment contains different voices. Unattributed speech in a labelled
+    /// run is marked so it cannot look like a continuation of the previous speaker.
     /// </remarks>
     public static TranscriptWindow FromRun(TranscriptDocument document, int firstSegment, int lastSegment)
     {
@@ -233,18 +233,33 @@ public static class TranscriptWindowBuilder
         ArgumentOutOfRangeException.ThrowIfLessThan(lastSegment, firstSegment);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(lastSegment, document.Segments.Count);
 
-        var run = new List<string>();
-        string? voice = null;
+        var parts = new List<(string Text, string? Speaker)>();
         for (var i = firstSegment - 1; i < lastSegment; i++)
         {
             var segment = document.Segments[i];
             if (!segment.IsEmpty)
             {
-                var text = segment.Text.Trim();
-                run.Add(segment.Speaker is { } speaker && speaker != voice
-                    ? speaker + ": " + text
-                    : text);
-                voice = segment.Speaker;
+                foreach (var (text, speaker) in CitationValidator.SegmentSpeechParts(segment, includeTidyReplacements: true))
+                {
+                    parts.Add((text ?? segment.Text.Trim(), speaker));
+                }
+            }
+        }
+
+        var hasAttribution = parts.Any(part => part.Speaker is not null)
+            || document.Segments.Skip(firstSegment - 1).Take(lastSegment - firstSegment + 1)
+                .Any(segment => segment.Speaker is not null || segment.Words.Any(word => word.Speaker is not null));
+        var run = new List<string>(parts.Count);
+        foreach (var (text, speaker) in parts)
+        {
+            var voice = speaker ?? "Unknown speaker";
+            if (hasAttribution && (run.Count == 0 || speaker != parts[run.Count - 1].Speaker))
+            {
+                run.Add(voice + ": " + text);
+            }
+            else
+            {
+                run.Add(text);
             }
         }
 

@@ -19,16 +19,26 @@ public sealed record CitationCheck
     /// </summary>
     public required bool WithinDuration { get; init; }
 
+    /// <summary>The source timestamps are nonnegative and follow the cited order.</summary>
+    public bool OrderedTime { get; init; } = true;
+
     /// <summary>
     /// Whether every segment in the cited range was shown to this model request. Null when no
     /// evidence scope was supplied or the citation does not resolve to a checkable source range.
     /// </summary>
     public bool? ShownToModel { get; init; }
 
+    /// <summary>The citation uses supplied labels or a narrower raw range located by its verified quote.</summary>
+    public bool MatchesEvidenceLabel { get; init; } = true;
+
+    /// <summary>The citation can supply a playback position.</summary>
+    public bool CanAnchor => Resolves && NonEmpty && WithinDuration && OrderedTime
+        && ShownToModel != false && MatchesEvidenceLabel;
+
     /// <summary>
     /// The bullet's verbatim quote appears in the cited span without depending on a tidy
     /// replacement, after both go through
-    /// <see cref="SearchTokenizer.Normalize"/>. Null when the bullet carries no quote — and when
+    /// <see cref="VerbatimText.Normalize"/>. Null when the bullet carries no quote — and when
     /// the citation never resolved, because a quote with no span to check against was never
     /// checked: false is reserved for checked-and-failed.
     /// </summary>
@@ -38,7 +48,7 @@ public sealed record CitationCheck
     public bool QuoteUsesTidyReplacement { get; init; }
 
     /// <summary>Everything checkable checked out. A failed quote fails this; an absent one does not.</summary>
-    public bool Passes => Resolves && NonEmpty && WithinDuration && ShownToModel != false && QuoteMatches != false;
+    public bool Passes => CanAnchor && QuoteMatches != false;
 }
 
 /// <summary>
@@ -57,6 +67,9 @@ public sealed record ResolvedCitation
 
     /// <summary>The last cited segment's end, when the citation resolves.</summary>
     public TimeSpan? End { get; init; }
+
+    /// <summary>The unique complete raw passage that contains an unsupported narrower citation.</summary>
+    public (TimeSpan Start, TimeSpan End)? FullPassage { get; init; }
 }
 
 /// <summary>One bullet's citations, resolved in the order the model wrote them.</summary>
@@ -66,6 +79,19 @@ public sealed record ResolvedBullet
 
     public required IReadOnlyList<ResolvedCitation> Citations { get; init; }
 
+    /// <summary>A clock value in the prose did not occur in the cited transcript speech.</summary>
+    public bool HasUnverifiedTime => UnverifiedTimes.Count > 0;
+
+    internal IReadOnlySet<string> UnverifiedTimes { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    public string Text => HideUnverifiedTimes(Bullet.Text);
+
+    public string? Label => Bullet.Label is { } label ? HideUnverifiedTimes(label) : null;
+
+    private string HideUnverifiedTimes(string text) => HasUnverifiedTime
+        ? VerbatimText.Clock().Replace(text, match => UnverifiedTimes.Contains(match.Value) ? "[unverified time]" : match.Value)
+        : text;
+
     /// <summary>
     /// Whether the bullet's quote was found in at least one cited span. One quote cannot sit
     /// inside every one of up to five cited spans at once, so this — not a per-span match — is
@@ -74,7 +100,7 @@ public sealed record ResolvedBullet
     /// Null when there is no quote, or no resolved span to have checked it against.
     /// </summary>
     public bool? QuoteFound =>
-        Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == true) ? true
+        Citations.Any(c => c.Check.CanAnchor && c.Check.QuoteMatches == true) ? true
         : Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == false) ? false
         : null;
 
@@ -113,9 +139,8 @@ public sealed record AnswerValidation
         (Lead is null || Passes(Lead)) && Bullets.All(Passes);
 
     private static bool Passes(ResolvedBullet bullet) =>
-        bullet.Citations.All(c => c.Citation.IsUncitedMarker
-            || (c.Check.Resolves && c.Check.NonEmpty && c.Check.WithinDuration && c.Check.ShownToModel != false))
-        && bullet.QuoteFound != false;
+        bullet.Citations.All(c => c.Citation.IsUncitedMarker || c.Check.CanAnchor)
+        && bullet.QuoteFound != false && !bullet.HasUnverifiedTime;
 }
 
 /// <summary>
@@ -163,20 +188,24 @@ public static class CitationValidator
         var end = citation.EndSegment!.Value;
 
         var nonEmpty = false;
+        var orderedTime = true;
+        var withinDuration = true;
+        var previousStart = TimeSpan.Zero;
+        var spanStart = transcript.Segments[start - 1].Start;
+        var spanEnd = spanStart;
         for (var i = start - 1; i < end; i++)
         {
-            if (!transcript.Segments[i].IsEmpty)
-            {
-                nonEmpty = true;
-                break;
-            }
+            var segment = transcript.Segments[i];
+            nonEmpty |= !segment.IsEmpty;
+            orderedTime &= segment.Start >= previousStart && segment.End >= segment.Start;
+            withinDuration &= IsWithinDuration(segment.Start, segment.End, transcript.AudioDuration);
+            previousStart = segment.Start;
+            spanEnd = segment.End > spanEnd ? segment.End : spanEnd;
         }
 
-        var spanStart = transcript.Segments[start - 1].Start;
-        var spanEnd = transcript.Segments[end - 1].End;
-        var withinDuration = IsWithinDuration(spanStart, spanEnd, transcript.AudioDuration);
-
-        var (quoteMatches, quoteUsesTidyReplacement) = CheckQuote(transcript, start, end, quote);
+        var (quoteMatches, quoteUsesTidyReplacement) = orderedTime && nonEmpty && withinDuration
+            ? CheckQuote(transcript, start, end, quote)
+            : (null, false);
 
         return new ResolvedCitation
         {
@@ -186,6 +215,7 @@ public static class CitationValidator
                 Resolves = true,
                 NonEmpty = nonEmpty,
                 WithinDuration = withinDuration,
+                OrderedTime = orderedTime,
                 QuoteMatches = quoteMatches,
                 QuoteUsesTidyReplacement = quoteUsesTidyReplacement,
             },
@@ -309,13 +339,13 @@ public static class CitationValidator
         }
     }
 
-    private static IEnumerable<(string? Text, string? Speaker)> SegmentSpeechParts(
+    internal static IEnumerable<(string? Text, string? Speaker)> SegmentSpeechParts(
         TranscriptSegment segment, bool includeTidyReplacements)
     {
         var segmentSpeaker = KnownSpeaker(segment.Speaker);
         var wordSpeaker = segment.Words.Select(word => KnownSpeaker(word.Speaker)).FirstOrDefault(name => name is not null);
         var hasWordSpeakerBoundaries = wordSpeaker is not null && (wordSpeaker != segmentSpeaker
-            || segment.Words.Any(word => KnownSpeaker(word.Speaker) is { } name && name != wordSpeaker));
+            || segment.Words.Any(word => KnownSpeaker(word.Speaker) != wordSpeaker));
         var needsTidyBoundaries = !includeTidyReplacements && segment.Words.Any(word => word.IsReplacement);
         if (!hasWordSpeakerBoundaries && !needsTidyBoundaries)
         {
@@ -324,37 +354,70 @@ public static class CitationValidator
         }
 
         // The diariser can leave a mixed line whole if punctuation prevents an exact rebuild.
-        // Quote matching already ignores punctuation, so equal normalized text can safely use
+        // Quote matching ignores sentence punctuation, so equal normalized text can safely use
         // the word boundaries. A genuine mismatch leaves no reliable position for the split.
         var wordsText = string.Join(' ', segment.Words.Select(word => word.Text.Trim()));
         if (!string.Equals(wordsText, segment.Text.Trim(), StringComparison.Ordinal)
-            && !string.Equals(SearchTokenizer.Normalize(wordsText), SearchTokenizer.Normalize(segment.Text), StringComparison.Ordinal))
+            && !string.Equals(VerbatimText.Normalize(wordsText), VerbatimText.Normalize(segment.Text), StringComparison.Ordinal))
         {
             yield return (null, null);
             yield break;
         }
 
-        foreach (var word in segment.Words)
+        var aligned = AlignWordTexts(segment);
+        for (var i = 0; i < segment.Words.Count; i++)
         {
+            var word = segment.Words[i];
             var speaker = KnownSpeaker(word.Speaker) ?? (hasWordSpeakerBoundaries ? null : segmentSpeaker);
-            yield return (needsTidyBoundaries && word.IsReplacement ? null : word.Text.Trim(), speaker);
+            yield return (needsTidyBoundaries && word.IsReplacement ? null : aligned?[i] ?? word.Text.Trim(), speaker);
         }
+    }
+
+    private static string[]? AlignWordTexts(TranscriptSegment segment)
+    {
+        // Retain sentence punctuation omitted by the word tokens when it can be located
+        // unambiguously in the original segment text.
+        var starts = new int[segment.Words.Count];
+        var offset = 0;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var word = segment.Words[i].Text.Trim();
+            var start = segment.Text.IndexOf(word, offset, StringComparison.OrdinalIgnoreCase);
+            if (start < 0 || word.Length == 0)
+            {
+                return null;
+            }
+
+            starts[i] = start;
+            offset = start + word.Length;
+        }
+
+        var aligned = new string[starts.Length];
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var start = i == 0 ? 0 : starts[i];
+            var end = i + 1 == starts.Length ? segment.Text.Length : starts[i + 1];
+            aligned[i] = segment.Text[start..end].Trim();
+        }
+
+        return aligned;
     }
 
     private static string? KnownSpeaker(string? speaker) => string.IsNullOrWhiteSpace(speaker) ? null : speaker;
 
     private static bool IsWithinDuration(TimeSpan start, TimeSpan end, TimeSpan? duration)
     {
-        if (duration is not { } known || end <= known)
+        if (duration is not { } known)
         {
             return true;
         }
 
-        // Both ticks are nonnegative here, so subtracting cannot overflow near TimeSpan.MaxValue.
-        return known > TimeSpan.Zero
-            && start >= TimeSpan.Zero
-            && start < known
-            && end.Ticks - known.Ticks <= DurationToleranceTicks;
+        if (known <= TimeSpan.Zero || start < TimeSpan.Zero || start >= known)
+        {
+            return false;
+        }
+
+        return end <= known || end.Ticks - known.Ticks <= DurationToleranceTicks;
     }
 
     /// <summary>One bullet — or a lead, which is a bullet — with its citations resolved.</summary>
@@ -363,16 +426,18 @@ public static class CitationValidator
         ArgumentNullException.ThrowIfNull(bullet);
         ArgumentNullException.ThrowIfNull(transcript);
 
+        var citations = bullet.Citations.Select(c => Resolve(c, transcript, bullet.Quote)).ToArray();
         return new ResolvedBullet
         {
             Bullet = bullet,
-            Citations = [.. bullet.Citations.Select(c => Resolve(c, transcript, bullet.Quote))],
+            Citations = citations,
+            UnverifiedTimes = FindUnverifiedTimes(bullet, citations, transcript),
         };
     }
 
     public static AnswerValidation Validate(
         AnswerDocument answer, TranscriptDocument transcript, bool expectChronological = false,
-        IReadOnlyList<TranscriptWindow>? shownEvidence = null)
+        IReadOnlyList<TranscriptWindow>? shownEvidence = null, bool summaryNotesOnly = false)
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(transcript);
@@ -405,30 +470,73 @@ public static class CitationValidator
                 return resolved;
             }
 
+            var citations = resolved.Citations.Select(citation =>
+            {
+                if (!citation.Check.Resolves)
+                {
+                    return citation;
+                }
+
+                var first = citation.Citation.StartSegment!.Value;
+                var last = citation.Citation.EndSegment!.Value;
+                var wasShown = Covers(first, last, shown);
+                var exact = Covers(first, last, shown.Where(w => w.FirstSegment >= first && w.LastSegment <= last));
+                var independentlyLocated = !summaryNotesOnly && wasShown && citation.Check.QuoteMatches == true;
+                var checkedCitation = citation with
+                {
+                    Check = citation.Check with
+                    {
+                        ShownToModel = wasShown,
+                        MatchesEvidenceLabel = exact || independentlyLocated,
+                        QuoteMatches = wasShown ? citation.Check.QuoteMatches : null,
+                        QuoteUsesTidyReplacement = wasShown && citation.Check.QuoteUsesTidyReplacement,
+                    },
+                };
+                return !summaryNotesOnly && wasShown && !exact && bullet.Quote is null
+                    && citation.Check.NonEmpty && citation.Check.OrderedTime && citation.Check.WithinDuration
+                    ? checkedCitation with { FullPassage = FindFullPassage(first, last) }
+                    : checkedCitation;
+            }).ToArray();
             return resolved with
             {
-                Citations = resolved.Citations.Select(citation =>
-                {
-                    bool? wasShown = citation.Check.Resolves
-                        ? WasShown(citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value, shown)
-                        : null;
-                    return citation with
-                    {
-                        Check = citation.Check with
-                        {
-                            ShownToModel = wasShown,
-                            // A verbatim match elsewhere in the recording does not verify a
-                            // claim made from evidence that never included those words.
-                            QuoteMatches = wasShown == false ? null : citation.Check.QuoteMatches,
-                            QuoteUsesTidyReplacement = wasShown != false && citation.Check.QuoteUsesTidyReplacement,
-                        },
-                    };
-                }).ToArray(),
+                Citations = citations,
+                UnverifiedTimes = FindUnverifiedTimes(bullet, citations, transcript),
             };
+        }
+
+        (TimeSpan Start, TimeSpan End)? FindFullPassage(int first, int last)
+        {
+            var containing = shown!.Where(window => window.FirstSegment <= first && window.LastSegment >= last)
+                .DistinctBy(window => (window.FirstSegment, window.LastSegment)).Take(2).ToArray();
+            if (containing is not [var window])
+            {
+                return null;
+            }
+
+            var passage = Resolve(new Citation
+            {
+                Raw = window.CitationId,
+                StartSegment = window.FirstSegment,
+                EndSegment = window.LastSegment,
+            }, transcript);
+            return passage.Check.CanAnchor ? (passage.Start!.Value, passage.End!.Value) : null;
         }
     }
 
-    private static bool WasShown(int first, int last, IReadOnlyList<TranscriptWindow> shown)
+    private static IReadOnlySet<string> FindUnverifiedTimes(AnswerBullet bullet, IReadOnlyList<ResolvedCitation> citations,
+        TranscriptDocument transcript)
+    {
+        var clockPattern = VerbatimText.Clock();
+        var clocks = clockPattern.Matches(bullet.Text)
+            .Concat(clockPattern.Matches(bullet.Label ?? string.Empty));
+        return clocks.Select(clock => clock.Value).Distinct(StringComparer.Ordinal)
+            .Where(clock => !citations.Any(citation => citation.Check.CanAnchor && SpokenRuns(transcript,
+                citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value)
+                .Any(run => ContainsNormalized(run.Text, clock))))
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    private static bool Covers(int first, int last, IEnumerable<TranscriptWindow> shown)
     {
         var next = first;
         foreach (var window in shown)
@@ -455,9 +563,9 @@ public static class CitationValidator
     }
 
     /// <summary>
-    /// The quote-substring check uses the same normalisation and token boundaries as retrieval.
+    /// Finds the quote with spoken-word boundaries and retains signs and units in numeric amounts.
     /// </summary>
-    public static bool ContainsNormalized(string span, string quote) => SearchTokenizer.ContainsNormalized(span, quote);
+    public static bool ContainsNormalized(string span, string quote) => VerbatimText.Contains(span, quote);
 
     private static bool IsMonotone(List<ResolvedBullet> bullets)
     {
@@ -466,7 +574,7 @@ public static class CitationValidator
         {
             foreach (var citation in bullet.Citations)
             {
-                if (!citation.Check.Resolves || citation.Check.ShownToModel == false)
+                if (!citation.Check.CanAnchor)
                 {
                     continue;
                 }

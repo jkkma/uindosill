@@ -136,9 +136,7 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
         _chosenModel = chosenModel ?? (static () => null);
         _expertPlacement = expertPlacement ?? (static () => MoeExpertPlacement.Automatic);
 
-        // Eight when nobody says otherwise: the depth every citation figure in this project was
-        // measured at, and the one whose recall is not in question.
-        _evidenceWindows = evidenceWindows ?? (static () => 8);
+        _evidenceWindows = evidenceWindows ?? (static () => AskEvidenceSelector.DefaultWindowCount);
     }
 
     /// <summary>
@@ -399,7 +397,7 @@ public sealed class FakeAnswerEngineProvider : IAnswerEngineProvider
     public AskModePreference ModePreference { get; set; } = AskModePreference.Automatic;
 
     /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
-    public int EvidenceWindows { get; set; } = 8;
+    public int EvidenceWindows { get; set; } = AskEvidenceSelector.DefaultWindowCount;
 
     /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
     public MoeExpertPlacement ExpertPlacement { get; set; } = MoeExpertPlacement.Automatic;

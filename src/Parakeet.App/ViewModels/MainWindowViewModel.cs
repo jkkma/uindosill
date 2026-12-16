@@ -183,6 +183,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             Session,
             answerEngines ?? _llamaAnswerEngines,
             () => Transcribe.IsRunning);
+        Models.AttachAnswerEngine(Ask.Chat);
 
         // Every recogniser load, including Models > Load, waits for the ask's active request and
         // its child to finish unloading. ModelSession marks itself busy before calling this, so

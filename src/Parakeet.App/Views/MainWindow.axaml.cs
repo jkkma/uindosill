@@ -216,7 +216,7 @@ public partial class MainWindow : Window
             {
                 if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard)
                 {
-                    return Task.CompletedTask;
+                    return Task.FromException(new IOException("The system clipboard is unavailable."));
                 }
 
                 var transfer = new DataTransfer();
@@ -615,6 +615,10 @@ public partial class MainWindow : Window
         {
             Follow(viewModel.Ask.ActiveLineIndex);
         }
+        else if (e.PropertyName == nameof(ViewModels.AskViewModel.JumpToLineIndex))
+        {
+            Scroll(viewModel.Ask.JumpToLineIndex);
+        }
         else if (e.PropertyName == nameof(ViewModels.AskViewModel.HasVideo))
         {
             ShowPictureRow(viewModel.Ask.HasVideo);
@@ -678,9 +682,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        Dispatcher.UIThread.Post(
-            () => (cues.ContainerFromIndex(index) as Control)?.BringIntoView(),
-            DispatcherPriority.Background);
+        var lines = _watching?.Lines;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(lines, _watching?.Lines))
+            {
+                (cues.ContainerFromIndex(index) as Control)?.BringIntoView();
+            }
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>Whether any part of <paramref name="control"/> is inside <paramref name="scroller"/>.</summary>

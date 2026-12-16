@@ -49,13 +49,13 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     private bool _drawnHasVideo;
 
     private TranscriptLineViewModel? _activeLine;
+    private CancellationTokenSource? _openCancellation;
+    private bool _hadTranslation;
+    private bool _hadTidy;
     private bool _disposed;
 
     /// <summary>The lines carrying the search term, in the order they are spoken.</summary>
     private readonly List<TranscriptLineViewModel> _matches = [];
-
-    /// <summary>The displayed collection when the search was last refreshed.</summary>
-    private ObservableCollection<TranscriptLineViewModel>? _searchedLines;
 
     /// <summary>Which of <see cref="_matches"/> the search is standing on, or -1 for none.</summary>
     private int _matchIndex = -1;
@@ -106,15 +106,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             answerEngines,
             session,
             transcriptionRunning,
-            seekAndPlay: time =>
-            {
-                if (CanPlay)
-                {
-                    _player.Seek(time);
-                    _player.Play();
-                    Redraw();
-                }
-            });
+            seekAndPlay: SeekAndPlay);
 
         Recordings.CollectionChanged += OnRecordingsChanged;
     }
@@ -200,10 +192,27 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// choice: moving down the queue keeps the pane a person picked instead of snapping back to the
     /// source on every selection.
     /// </remarks>
-    [ObservableProperty]
     private int _transcriptPane;
 
-    partial void OnTranscriptPaneChanged(int value) => RefreshTranscriptPane();
+    public int TranscriptPane
+    {
+        get => _transcriptPane;
+        set
+        {
+            if (SetProperty(ref _transcriptPane, AvailablePane(value)))
+            {
+                RefreshTranscriptPane();
+            }
+        }
+    }
+
+    private int AvailablePane(int pane) => pane switch
+    {
+        0 => 0,
+        1 when CanShowTranslation => 1,
+        2 when CanShowTidy => 2,
+        _ => 0,
+    };
 
     private void RefreshTranscriptPane()
     {
@@ -271,6 +280,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// </summary>
     public int ActiveLineIndex =>
         _activeLine is { } line && Lines is { } lines ? lines.IndexOf(line) : -1;
+
+    /// <summary>The cue to bring into view after an explicit seek, even if the playhead was offscreen.</summary>
+    public int JumpToLineIndex { get; private set; } = -1;
 
     // ── Finding a word ────────────────────────────────────────────────────────────────────────
     //
@@ -366,10 +378,9 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
         _matches.Clear();
 
-        _searchedLines = Lines;
         var term = SearchTerm?.Trim();
 
-        if (!string.IsNullOrEmpty(term) && _searchedLines is { } lines)
+        if (!string.IsNullOrEmpty(term) && Lines is { } lines)
         {
             foreach (var line in lines)
             {
@@ -477,7 +488,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// at the end of a recording is expected to do.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanPlay))]
-    private void PlayPause()
+    private void PlayPause() => ChangePlayback(() =>
     {
         if (_player.IsPlaying)
         {
@@ -487,9 +498,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         {
             _player.Play();
         }
-
-        Redraw();
-    }
+    });
 
     /// <summary>
     /// Shuts the recordings drawer — the Close control in its own header. Opening is the toggle's
@@ -512,10 +521,14 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _player.Seek(line.Start);
-        _player.Play();
-        Redraw();
+        SeekAndPlay(line.Start);
     }
+
+    private void SeekAndPlay(TimeSpan time) => ChangePlayback(() =>
+    {
+        _player.Seek(time);
+        _player.Play();
+    }, time);
 
     /// <summary>
     /// Jumps to a fraction of the way through, which is what a press on the seek bar means. The
@@ -530,8 +543,8 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         }
 
         var clamped = Math.Clamp(fraction, 0, 1);
-        _player.Seek(_player.Duration * clamped);
-        Redraw();
+        var target = _player.Duration * clamped;
+        ChangePlayback(() => _player.Seek(target), target);
     }
 
     /// <summary>
@@ -558,8 +571,47 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             target = _player.Duration;
         }
 
-        _player.Seek(target);
+        ChangePlayback(() => _player.Seek(target), target);
+    }
+
+    private void ChangePlayback(Action change, TimeSpan? jumpTo = null)
+    {
+        if (!CanPlay)
+        {
+            return;
+        }
+
+        try
+        {
+            change();
+        }
+        catch (PlaybackException ex)
+        {
+            ShowPlaybackFailure(ex.Message);
+            jumpTo = null;
+        }
+
         Redraw();
+        if (jumpTo is { } time && Lines is { } lines)
+        {
+            // A video seek can return before the decoder updates its clock.
+            JumpToLineIndex = LineAt(time) is { } line ? lines.IndexOf(line) : -1;
+            OnPropertyChanged(nameof(JumpToLineIndex));
+        }
+    }
+
+    private void ShowPlaybackFailure(string reason)
+    {
+        try
+        {
+            _player.Close();
+        }
+        catch (PlaybackException ex)
+        {
+            reason = $"{reason} {ex.Message}";
+        }
+
+        PlaybackNotice = reason;
     }
 
     /// <summary>
@@ -604,6 +656,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             Unwatch(job.Speakers);
         }
 
+        CancelOpening();
         _player.Dispose();
     }
 
@@ -618,6 +671,8 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// </remarks>
     partial void OnSelectedRecordingChanged(JobViewModel? oldValue, JobViewModel? newValue)
     {
+        CancelOpening();
+
         if (oldValue is not null)
         {
             oldValue.Lines.CollectionChanged -= OnLinesChanged;
@@ -642,47 +697,22 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         }
 
         PlaybackNotice = null;
+        try
+        {
+            _player.Close();
+        }
+        catch (PlaybackException ex)
+        {
+            PlaybackNotice = ex.Message;
+        }
 
         // Choosing a recording is the errand the drawer is opened for, so a choice closes it and
         // the words it was floating over are readable again. Harmless on the programmatic changes
         // — the first arrival's auto-select, a queue cleared — because the drawer is shut then.
         IsRecordingsDrawerOpen = false;
 
-        try
-        {
-            if (newValue is { } job)
-            {
-                // A row fetched from a link opens the link rather than the audio beside it, so the
-                // picture streams and the sound comes from the same place it was transcribed from.
-                // Only where the build can draw a picture: on an audio-only build the link would
-                // buy nothing and cost a network round trip on every selection.
-                var source = job.IsFromUrl && _player.CanDrawVideo ? job.SourceUrl! : job.Path;
-                _player.Open(source);
-            }
-            else
-            {
-                _player.Close();
-            }
-        }
-        catch (PlaybackException ex)
-        {
-            // The transcript is still worth showing; only the transport is lost. So the reason goes
-            // where the transport is and the rest of the tab carries on.
-            _player.Close();
-            PlaybackNotice = ex.Message;
-        }
-
-        SetActiveLine(null);
-        Redraw();
-        OnPropertyChanged(nameof(Lines));
-        OnPropertyChanged(nameof(HasTranscript));
-        OnPropertyChanged(nameof(TranscriptNotice));
         OnPropertyChanged(nameof(VideoNotice));
-        OnPropertyChanged(nameof(CanShowTranslation));
-        OnPropertyChanged(nameof(CanShowTidy));
-        OnPropertyChanged(nameof(CanShowPanes));
-        OnPropertyChanged(nameof(IsShowingTranslation));
-        OnPropertyChanged(nameof(TranslationPaneNotice));
+        NotifyPaneAvailability();
         OnPropertyChanged(nameof(Speakers));
         OnPropertyChanged(nameof(HasSpeakers));
         OnPropertyChanged(nameof(RenameNotice));
@@ -690,11 +720,74 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         // The term survives the change of recording and is run against the new transcript. Somebody
         // looking for a name across a session's worth of files is doing exactly that, and clearing
         // the box for them would mean typing it again for every file.
-        Research();
+        SelectPane(AvailablePane(TranscriptPane));
 
         // The chat does not survive it: its citations were ids into the transcript that is no
         // longer open, and a chip that seeks the wrong recording is worse than an empty panel.
         Chat.SetRecording(newValue);
+
+        if (newValue is not null)
+        {
+            _ = OpenRecordingAsync(newValue);
+        }
+    }
+
+    private void CancelOpening()
+    {
+        var opening = _openCancellation;
+        _openCancellation = null;
+        opening?.Cancel();
+    }
+
+    private async Task OpenRecordingAsync(JobViewModel job)
+    {
+        using var opening = new CancellationTokenSource();
+        _openCancellation = opening;
+        var cancellation = opening.Token;
+
+        try
+        {
+            // Video-capable builds try the stream. The queued file is the audio already downloaded
+            // for transcription, so it remains playable when a link expires or goes offline.
+            if (_player.CanDrawVideo && job.SourceUrl is { } url)
+            {
+                PlaybackNotice = "Opening the recording from its link…";
+                try
+                {
+                    await _player.OpenAsync(url, cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    PlaybackNotice = null;
+                    return;
+                }
+                catch (PlaybackException) when (!cancellation.IsCancellationRequested)
+                {
+                    await _player.OpenAsync(job.Path, cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    PlaybackNotice = "The video link could not open. Downloaded audio is available.";
+                    return;
+                }
+            }
+
+            await _player.OpenAsync(job.Path, cancellation);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (PlaybackException ex)
+        {
+            if (!cancellation.IsCancellationRequested)
+            {
+                ShowPlaybackFailure(ex.Message);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_openCancellation, opening))
+            {
+                _openCancellation = null;
+                Redraw();
+            }
+        }
     }
 
     /// <summary>
@@ -709,35 +802,45 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// </remarks>
     private void OnRecordingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(JobViewModel.HasTranslation)
-            && e.PropertyName != nameof(JobViewModel.TranslatedTranscript)
-            && e.PropertyName != nameof(JobViewModel.HasTidy)
-            && e.PropertyName != nameof(JobViewModel.TidiedTranscript))
+        if (e.PropertyName is not (nameof(JobViewModel.HasTranslation) or nameof(JobViewModel.HasTidy)))
         {
             return;
         }
 
+        var gainedTranslation = !_hadTranslation && CanShowTranslation;
+        var gainedTidy = !_hadTidy && CanShowTidy;
+        NotifyPaneAvailability();
+
+        var next = AvailablePane(TranscriptPane);
+        if (TranscriptPane == 0 && (gainedTranslation || gainedTidy))
+        {
+            next = CanShowTranslation ? 1 : 2;
+        }
+
+        if (next != TranscriptPane)
+        {
+            TranscriptPane = next;
+        }
+    }
+
+    private void NotifyPaneAvailability()
+    {
+        _hadTranslation = CanShowTranslation;
+        _hadTidy = CanShowTidy;
         OnPropertyChanged(nameof(CanShowTranslation));
         OnPropertyChanged(nameof(CanShowTidy));
         OnPropertyChanged(nameof(CanShowPanes));
+    }
 
-        // The English first when there is one, the tidied version otherwise: the pane the model
-        // is asked over (docs/V2-ASK-THE-TRANSCRIPT.md, decided 2026-08-24 and 2026-09-01) is the
-        // pane the reader is put on, once.
-        if (CanShowTranslation && TranscriptPane == 0)
+    private void SelectPane(int pane)
+    {
+        if (pane == TranscriptPane)
         {
-            // Assigning raises OnTranscriptPaneChanged, which moves the lines, the highlight and
-            // the search with it.
-            TranscriptPane = 1;
-        }
-        else if (CanShowTidy && !CanShowTranslation && TranscriptPane == 0)
-        {
-            TranscriptPane = 2;
-        }
-        else if (!ReferenceEquals(_searchedLines, Lines))
-        {
-            // A pane can become available or fall back to the transcript with the same index.
             RefreshTranscriptPane();
+        }
+        else
+        {
+            TranscriptPane = pane;
         }
     }
 
@@ -877,21 +980,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// </remarks>
     private void UpdateActiveLine(TimeSpan position)
     {
-        TranscriptLineViewModel? next = null;
-
-        if (Lines is { } lines)
-        {
-            foreach (var line in lines)
-            {
-                if (line.Contains(position))
-                {
-                    next = line;
-                    break;
-                }
-            }
-        }
-
-        SetActiveLine(next);
+        SetActiveLine(CanPlay ? LineAt(position) : null);
 
         if (_activeLine is { } active)
         {
@@ -900,6 +989,22 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             // comparison and nothing else.
             active.SpokenWord = active.WordAt(position);
         }
+    }
+
+    private TranscriptLineViewModel? LineAt(TimeSpan position)
+    {
+        if (Lines is { } lines)
+        {
+            foreach (var line in lines)
+            {
+                if (line.Contains(position))
+                {
+                    return line;
+                }
+            }
+        }
+
+        return null;
     }
 
     private void SetActiveLine(TranscriptLineViewModel? line)

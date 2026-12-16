@@ -276,7 +276,7 @@ public class TranscriptWindowBuilderTests
         };
 
         Assert.Equal(
-            "Speaker 1: one two Ada: three four Ada: five",
+            "Speaker 1: one two Ada: three Unknown speaker: four Ada: five",
             TranscriptWindowBuilder.FromRun(document, 1, 5).Text);
 
         // A transcript that was never labelled renders byte-identically to what it always did.

@@ -1527,20 +1527,14 @@ what a machine can score (citations resolve, ranges forward, overlap with gold, 
 abstained, a planted needle cited), validates each label's quote against its own span so a bad
 label reports as a labelling error rather than a model failure, measures the grammar's decode cost
 per run, and prints a summary whose citation-precision column is deliberately blank for a person.
-`-PrintPin` computes the transcript pin block for the labelling session. **Tier-0 recall runs
-through the product's own index as of 2026-08-24**: tier 0 belongs in `Parakeet.Core`, and a BM25
-reimplemented in the script would measure the script's tokenizer rather than the product's — so
-`uindosill retrieve` exposes the panel's exact construction (the same `TranscriptWindowBuilder`,
-`SearchTokenizer` and `Bm25Retriever`, ranked windows wearing their citation ids, `--wide` for the
-120 s comparison variant) and the script scores its hits against the gold ranges **at the panel's
-own evidence depth — recall@8, not the @10 this section first planned**, because the panel hands
-the model eight windows and a gold window at rank 9–10 would count as recall the model never
-sees, inflating exactly the figure the tier-1 gate reads (aligned 2026-08-24, before any recall
-figure was published). Global
-questions stay out of the figure — they are the router's path and a person's judgement — and
-needles stay out because their hit rate is the model's citation. The number itself still waits on
-the thirty labels. What it measures, with the same discipline about
-naming the backend beside every number:
+`-PrintPin` computes the transcript pin block for the labelling session. `uindosill retrieve`
+uses the panel's non-overlapping windows, topic selector and evidence budget for standalone
+retrieval-mode questions. The script scores selected windows against gold ranges at the panel's
+default depth of eight windows. `-RecallOnly` runs that scoring without loading the model.
+Earlier overlapping BM25 measurements can be reproduced with `retrieve --bm25` or with `--wide`
+for the 120 s comparison. The recall check covers pointed, paraphrase and who-said questions.
+The separate model check uses the full transcript and the lab grammar, with planted needles
+scored by the model's citations. The report names the backend beside model measurements.
 
 - recall@8 for retrieval on the thirty CSB384 questions (decision 3, at the panel's depth as
   above); planted-needle hit rate; abstain rate on adversarial questions;

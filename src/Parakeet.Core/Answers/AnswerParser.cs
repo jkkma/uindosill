@@ -30,7 +30,10 @@ public static class AnswerParser
     /// claim it is. The lead goes through the citation machinery either way — what this switches
     /// is only whether the shape was asked for.
     /// </param>
-    public static AnswerDocument Parse(string modelOutput, bool allowLead = false)
+    public static AnswerDocument Parse(string modelOutput, bool allowLead = false) =>
+        Parse(modelOutput, allowLead, preserveQuoteMarks: false);
+
+    internal static AnswerDocument Parse(string modelOutput, bool allowLead, bool preserveQuoteMarks)
     {
         ArgumentNullException.ThrowIfNull(modelOutput);
 
@@ -58,7 +61,7 @@ public static class AnswerParser
 
             var marked = TryStripBulletMarker(line, out var body);
             var isLead = allowLead && lead is null && bullets.Count == 0 && !marked;
-            var bullet = ParseBullet(body, allowLabel: !isLead);
+            var bullet = ParseBullet(body, allowLabel: !isLead, preserveQuoteMarks);
             if (bullet is null)
             {
                 continue;
@@ -172,7 +175,7 @@ public static class AnswerParser
         return false;
     }
 
-    private static AnswerBullet? ParseBullet(string body, bool allowLabel)
+    private static AnswerBullet? ParseBullet(string body, bool allowLabel, bool preserveQuoteMarks)
     {
         var (text, citations) = ExtractCitations(body);
         var (remaining, quote, quoteStart, quoteEnd) = ExtractQuote(text);
@@ -182,12 +185,18 @@ public static class AnswerParser
         // quotes rather than rendering dressed as the verified one. A char-for-char swap: the
         // quote's position, which the label search below stops at, survives it.
         remaining = remaining.Replace('«', '“').Replace('»', '”');
+        var hasUncheckedQuotedText = ContainsQuoteMarkOutside(remaining, quoteStart, quoteEnd);
+        if (preserveQuoteMarks && quoteStart >= 0)
+        {
+            remaining = remaining[..quoteStart] + text[quoteStart..(quoteEnd + 1)] + remaining[(quoteEnd + 1)..];
+        }
 
         // The lead is one sentence, so a colon belongs to its prose. Check the entire line for
         // unchecked quotation marks because a bullet's label is also visible and copyable.
         var (finalText, label) = allowLabel ? ExtractLabel(remaining, quoteStart) : (remaining, null);
 
-        if (finalText.Length == 0 && citations.Count == 0 && quote is null)
+        if (quote is null && (string.IsNullOrWhiteSpace(finalText)
+            || (label is null && citations.Count > 0 && !finalText.Any(char.IsLetterOrDigit))))
         {
             return null;
         }
@@ -197,7 +206,7 @@ public static class AnswerParser
             Label = label,
             Text = finalText,
             Quote = quote,
-            HasUncheckedQuotedText = ContainsQuoteMarkOutside(remaining, quoteStart, quoteEnd),
+            HasUncheckedQuotedText = hasUncheckedQuotedText,
             Citations = citations,
         };
     }
@@ -236,7 +245,7 @@ public static class AnswerParser
             var inner = body[(open + 1)..close];
             var parts = inner.Split(',');
 
-            if (parts.All(p => Citation.LooksLikeCitation(p)))
+            if (parts.All(p => Citation.LooksLikeCitation(p) || Citation.LooksLikeMalformedCitation(p)))
             {
                 foreach (var part in parts)
                 {
@@ -318,6 +327,7 @@ public static class AnswerParser
     /// </summary>
     private static bool ContainsQuoteMarkOutside(string text, int primaryStart, int primaryEnd)
     {
+        var singleOpening = '\0';
         for (var i = 0; i < text.Length; i++)
         {
             if (primaryStart >= 0 && i >= primaryStart && i <= primaryEnd)
@@ -330,6 +340,19 @@ public static class AnswerParser
                 or '「' or '」' or '『' or '』' or '｢' or '｣' or '〝' or '〞' or '〟')
             {
                 return true;
+            }
+
+            if ((singleOpening == '\'' && text[i] == '\'' || singleOpening == '‘' && text[i] == '’')
+                && i > 0 && !char.IsWhiteSpace(text[i - 1])
+                && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1])))
+            {
+                return true;
+            }
+
+            if (text[i] is '\'' or '‘' && (i == 0 || !char.IsLetterOrDigit(text[i - 1]))
+                && i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]))
+            {
+                singleOpening = text[i];
             }
         }
 

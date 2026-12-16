@@ -905,6 +905,15 @@
               </StackPanel>
             </Border>
 
+            <Border Classes="tinted" Padding="14" IsVisible="{Binding ShowAnswerEnginePanel}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Answering engine" Classes="section"
+                           Foreground="{DynamicResource Matcha700Brush}" />
+                <TextBlock Text="{Binding AnswerModelSummary}" TextWrapping="Wrap" />
+                <Button Content="Unload answering model" Command="{Binding UnloadAnswerModelCommand}" />
+              </StackPanel>
+            </Border>
+
             <!-- ── What else is in the folder ────────────────────────────────────────────────
                  Weights no catalogue entry claims: left behind by an older version, or put here
                  by hand. Drawn only when there are some, which for most people is never.
@@ -1373,7 +1382,7 @@
                   <!-- Why the transport is dead, when it is. A file this build cannot sound is still
                        a file whose transcript is worth reading, so the tab carries on around it. -->
                   <TextBlock Name="PlaybackNotice" Text="{Binding PlaybackNotice}"
-                             Classes="fine warning"
+                             Classes="fine warning" TextWrapping="Wrap"
                              IsVisible="{Binding PlaybackNotice, Converter={x:Static ObjectConverters.IsNotNull}}" />
                 </StackPanel>
               </Border>
@@ -1935,6 +1944,8 @@
 
                           <Button Content="Copy answer" Command="{Binding CopyCommand}"
                                   IsVisible="{Binding CanCopy}" HorizontalAlignment="Left" />
+                          <TextBlock Text="{Binding CopyFailure}" Classes="fine warning" TextWrapping="Wrap"
+                                     IsVisible="{Binding CopyFailure, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         </StackPanel>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>

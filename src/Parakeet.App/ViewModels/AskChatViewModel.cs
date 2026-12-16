@@ -47,6 +47,8 @@ public sealed partial class AskChatViewModel : ObservableObject
 
     private IAnswerEngine? _engine;
     private AnswerEngineSelection? _engineSelection;
+    private AnswerEngineSelection? _pendingEngineSelection;
+    private bool _engineReady;
     private int _engineContextTokens;
     private JobViewModel? _recording;
     private TranscriptDocument? _document;
@@ -68,6 +70,28 @@ public sealed partial class AskChatViewModel : ObservableObject
     private TaskCompletionSource? _askFinished;
     private Task? _releaseTask;
     private bool _isReleasingEngine;
+
+    internal event EventHandler? AnswerModelChanged;
+
+    internal AnswerEngineSelection? AnswerModelInUse => _engineSelection ?? _pendingEngineSelection;
+    internal bool IsAnswerModelLoaded => _engineReady;
+    internal bool IsAnswerModelReleasing => _isReleasingEngine;
+
+    internal IEnumerable<AnswerEngineSelection> ProtectedAnswerModels
+    {
+        get
+        {
+            if (_engineSelection is { } current)
+            {
+                yield return current;
+            }
+
+            if (_pendingEngineSelection is { } pending && pending != _engineSelection)
+            {
+                yield return pending;
+            }
+        }
+    }
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AskCommand))]
@@ -280,9 +304,8 @@ public sealed partial class AskChatViewModel : ObservableObject
             var requestedSpeaker = QuestionRouter.RequestedSpeaker(question);
             var asksWho = QuestionRouter.AsksWho(question);
             var speakerReference = QuestionRouter.SpeakerReference(question);
-            var previousTurn = _previousTurn is not null && requestedSpeaker is null && QuestionRouter.NeedsConversationContext(question)
-                ? _previousTurn
-                : null;
+            var previousTurn = requestedSpeaker is null && QuestionRouter.NeedsConversationContext(question)
+                ? _previousTurn : null;
             var modePreference = provider.ModePreference;
             var whole = modePreference == AskModePreference.WholeTranscript;
             var mapReduce = false;
@@ -320,13 +343,14 @@ public sealed partial class AskChatViewModel : ObservableObject
             IReadOnlyList<TranscriptWindow> candidateWindows = _coverWindows;
             IReadOnlyList<IReadOnlyList<TranscriptWindow>>? referenceGroups = null;
             IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null;
-            if (!whole && keepPreviousTopic && previousTurn is { } continuation)
+            if (mode == AnswerMode.Retrieval && keepPreviousTopic && previousTurn is { } continuation)
             {
-                if (!asksWho && continuation.Speaker is { } voice && QuestionRouter.AsksForMoreFromSpeaker(question))
+                if (!asksWho && QuestionRouter.AsksForMoreFromSpeaker(question)
+                    && (continuation.Speaker is not null || speakerReference == FollowUpSpeakerReference.PreviousSpeakers))
                 {
                     var sources = continuation.Claims.SelectMany(claim => claim.Sources).Distinct().ToArray();
                     var (references, additional) =
-                        SpeakerWindows(citationTranscript, document, _coverWindows, sources, voice.Label);
+                        SpeakerWindows(citationTranscript, document, _coverWindows, sources, continuation.Speaker?.Label);
                     referenceGroups = ReferenceGroups(continuation, references);
                     additionalSpeakerWindows = additional;
                     candidateWindows = [.. references, .. additionalSpeakerWindows];
@@ -337,11 +361,13 @@ public sealed partial class AskChatViewModel : ObservableObject
                 }
             }
 
+            Func<TranscriptWindow, int>? speakerRelevance = directSubject is { } subject && !keepPreviousTopic
+                ? window => SpeakerRelevance(window, citationTranscript, subject.Label, subject.Name)
+                : null;
             var evidence = whole || mapReduce
                 ? _coverWindows
-                : TopicWindowSelector.Select(candidateWindows, question, SummaryBudgetChars, _provider.EvidenceWindows,
-                    referenceGroups, measureText: AnswerPromptSize.MeasureText,
-                    additionalSpeakerWindows: additionalSpeakerWindows);
+                : AskEvidenceSelector.Select(candidateWindows, question, provider.EvidenceWindows,
+                    referenceGroups, additionalSpeakerWindows, speakerRelevance);
 
             if (evidence.Count == 0)
             {
@@ -409,7 +435,8 @@ public sealed partial class AskChatViewModel : ObservableObject
                 // transcript mode that is the entire recording — already on screen in the
                 // transcript pane, and with no rank to order it by — so the list stays empty
                 // and the model line says what was seen instead.
-                var validation = CitationValidator.Validate(answer, citationTranscript, shownEvidence: finalRequest.Evidence);
+                var validation = CitationValidator.Validate(answer, citationTranscript, shownEvidence: finalRequest.Evidence,
+                    summaryNotesOnly: finalRequest.SummaryStage == SummaryStage.Synthesis);
                 entry.Complete(
                     answer,
                     validation,
@@ -426,6 +453,10 @@ public sealed partial class AskChatViewModel : ObservableObject
         catch (OperationCanceledException)
         {
             entry.Fail("Stopped.");
+            if (!_engineReady)
+            {
+                await DisposeAfterFailureAsync().ConfigureAwait(true);
+            }
         }
         catch (Exception exception)
         {
@@ -435,8 +466,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             // starts fresh rather than failing the same way twice.
             if (startedAnswer && _engine is not null)
             {
-                await _engine.DisposeAsync().ConfigureAwait(true);
-                _engine = null;
+                await DisposeAfterFailureAsync().ConfigureAwait(true);
             }
         }
         finally
@@ -444,6 +474,8 @@ public sealed partial class AskChatViewModel : ObservableObject
             _asking = null;
             _askFinished = null;
             IsAsking = false;
+            _pendingEngineSelection = null;
+            AnswerModelChanged?.Invoke(this, EventArgs.Empty);
             finished.TrySetResult();
         }
     }
@@ -465,10 +497,10 @@ public sealed partial class AskChatViewModel : ObservableObject
         var remainingRanges = 24;
         foreach (var (claim, order) in candidates)
         {
-            if (claim.Bullet.HasUncheckedQuotedText || (claim.Bullet.Quote is not null && claim.QuoteFound != true)
+            if (claim.Bullet.HasUncheckedQuotedText || claim.HasUnverifiedTime
+                || (claim.Bullet.Quote is not null && claim.QuoteFound != true)
                 || claim.Citations.Count == 0 || claim.Citations.Any(citation =>
-                    citation.Citation.IsUncitedMarker || !citation.Check.Resolves || !citation.Check.NonEmpty
-                    || !citation.Check.WithinDuration || citation.Check.ShownToModel != true))
+                    !citation.Check.CanAnchor || citation.Check.ShownToModel != true))
             {
                 continue;
             }
@@ -722,14 +754,31 @@ public sealed partial class AskChatViewModel : ObservableObject
 
     private static IEnumerable<string?> SegmentSpeakers(TranscriptSegment segment)
     {
-        var labels = segment.Words.Select(word => word.Speaker).Prepend(segment.Speaker)
-            .Where(label => !string.IsNullOrWhiteSpace(label)).Distinct(StringComparer.Ordinal).ToArray();
-        return labels.Length == 0 ? [null] : labels;
+        var labels = segment.Words.Select(word => KnownLabel(word.Speaker))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        return labels.Any(label => label is not null) ? labels : [KnownLabel(segment.Speaker)];
+
+        static string? KnownLabel(string? label) => string.IsNullOrWhiteSpace(label) ? null : label;
+    }
+
+    private static int SpeakerRelevance(
+        TranscriptWindow window, TranscriptDocument original, string label, string name)
+    {
+        for (var id = window.FirstSegment; id <= window.LastSegment; id++)
+        {
+            var segment = original.Segments[id - 1];
+            if (!segment.IsEmpty && SegmentSpeakers(segment).Contains(label, StringComparer.Ordinal))
+            {
+                return 2;
+            }
+        }
+
+        return SearchTokenizer.ContainsNormalized(window.Text, name) ? 1 : 0;
     }
 
     private static (IReadOnlyList<TranscriptWindow> References, IReadOnlyList<TranscriptWindow> Additional) SpeakerWindows(
         TranscriptDocument original, TranscriptDocument displayed, IReadOnlyList<TranscriptWindow> cover,
-        IReadOnlyList<SourceRange> sources, string speaker)
+        IReadOnlyList<SourceRange> sources, string? speaker)
     {
         var references = new List<TranscriptWindow>();
         var additional = new List<TranscriptWindow>();
@@ -768,14 +817,16 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
 
         var latestReference = references.Count == 0 ? TimeSpan.Zero : references.Max(window => window.End);
-        var nearest = additional.OrderBy(window => window.Start > latestReference
-                ? window.Start - latestReference
-                : window.End < latestReference ? latestReference - window.End : TimeSpan.Zero)
+        // Without one identified voice, keep the uncited remarks near the previous answer.
+        var nearest = additional.Where(window => speaker is not null || Distance(window) <= TimeSpan.FromMinutes(1))
+            .OrderBy(Distance)
             .ThenByDescending(window => window.Start).ToArray();
         return (references, nearest);
 
+        TimeSpan Distance(TranscriptWindow window) => window.Start > latestReference ? window.Start - latestReference
+            : window.End < latestReference ? latestReference - window.End : TimeSpan.Zero;
         bool IsSpeaker(int id) => original.Segments[id - 1] is { IsEmpty: false } segment
-            && SegmentSpeakers(segment).All(label => label == speaker);
+            && (speaker is null || SegmentSpeakers(segment).All(label => label == speaker));
         bool WasCited(int id) => sources.Any(range => range.First <= id && range.Last >= id);
     }
 
@@ -862,6 +913,8 @@ public sealed partial class AskChatViewModel : ObservableObject
         // A retry can create a new child after other passes have already generated text.
         // Every pass uses this selection. Settings changes apply to the next question.
         var selection = _provider!.SelectEngine();
+        _pendingEngineSelection = selection;
+        AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         while (true)
         {
             var sectioned = request.Mode == AnswerMode.MapReduce;
@@ -1020,7 +1073,8 @@ public sealed partial class AskChatViewModel : ObservableObject
         // or cancelled section must never leave a partial overview looking complete.
         var text = await ReadAnswerTextAsync(request, entry, selection, ct, stream: false).ConfigureAwait(true);
         return TranscriptSummaryBuilder.CreateNote(
-            text, request.Transcript, request.Evidence, citationTranscript: citationTranscript);
+            text, request.Transcript, request.Evidence, citationTranscript: citationTranscript,
+            summaryNotesOnly: request.SummaryStage == SummaryStage.Reduction);
     }
 
     private async Task EnsureEngineAsync(
@@ -1028,10 +1082,9 @@ public sealed partial class AskChatViewModel : ObservableObject
     {
         // The model, thinking mode, expert placement and context are fixed at child startup.
         if (_engine is not null
-            && (_engineSelection != selection || _engineContextTokens != contextTokens))
+            && (!_engineReady || _engineSelection != selection || _engineContextTokens != contextTokens))
         {
-            await _engine.DisposeAsync().ConfigureAwait(true);
-            _engine = null;
+            await DisposeAnswerEngineAsync().ConfigureAwait(true);
         }
 
         // The dispose above is a real await — it kills the old child and waits for it — and it is
@@ -1063,28 +1116,43 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
 
         entry.Status = "Loading the answering model…";
-        var engine = _provider!.Create(selection, contextTokens);
-        try
-        {
-            await engine.LoadAsync(ct).ConfigureAwait(true);
-
-            // Observed before the engine is published, on purpose: a release landing in the
-            // load's final unwind — a transcription start, a recording switch — cancels a token
-            // the load may never look at again, and an engine published past that kept the child
-            // resident through the very transcription that evicted it (found 2026-08-30).
-            // Between this check and the assignment nothing awaits, so on the UI thread the
-            // publish is atomic against ReleaseEngineAsync.
-            ct.ThrowIfCancellationRequested();
-        }
-        catch
-        {
-            await engine.DisposeAsync().ConfigureAwait(true);
-            throw;
-        }
-
+        _engine = _provider!.Create(selection, contextTokens);
         _engineSelection = selection;
         _engineContextTokens = contextTokens;
-        _engine = engine;
+        await _engine.LoadAsync(ct).ConfigureAwait(true);
+
+        // A release may arrive while loading, even if the loader never observes cancellation.
+        // Check before the model can answer. AskCore disposes the cancelled cold load.
+        ct.ThrowIfCancellationRequested();
+        _engineReady = true;
+        AnswerModelChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task DisposeAfterFailureAsync()
+    {
+        try
+        {
+            await DisposeAnswerEngineAsync().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            ResidencyNotice = $"The answering model could not be unloaded. {exception.Message}";
+        }
+    }
+
+    private async Task DisposeAnswerEngineAsync()
+    {
+        if (_engine is not { } engine)
+        {
+            return;
+        }
+
+        _engineReady = false;
+        AnswerModelChanged?.Invoke(this, EventArgs.Empty);
+        await engine.DisposeAsync().ConfigureAwait(true);
+        _engine = null;
+        _engineSelection = null;
+        AnswerModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -1118,25 +1186,21 @@ public sealed partial class AskChatViewModel : ObservableObject
     {
         _isReleasingEngine = true;
         AskCommand.NotifyCanExecuteChanged();
+        AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         try
         {
             _asking?.Cancel();
 
-            // A cold load owns its engine locally until publication. Cancelling it alone does
-            // not unload that engine: wait for AskCore's finally, reached after the loader has
-            // disposed its local child, before the recogniser may start allocating its model.
+            // Cancelling a cold load does not unload its engine. Wait for the active ask's
+            // cleanup before disposing any remaining child.
             await (_askFinished?.Task ?? Task.CompletedTask).ConfigureAwait(true);
-
-            if (_engine is { } engine)
-            {
-                _engine = null;
-                await engine.DisposeAsync().ConfigureAwait(true);
-            }
+            await DisposeAnswerEngineAsync().ConfigureAwait(true);
         }
         finally
         {
             _isReleasingEngine = false;
             AskCommand.NotifyCanExecuteChanged();
+            AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -1149,7 +1213,8 @@ public sealed partial class AskChatViewModel : ObservableObject
     public Task OnTranscriptionModelLoadingAsync() =>
         ReleaseEngineAsync("The ask model was unloaded for the transcriber. Your next question reloads it.");
 
-    private Task CopyAsync(string text) => CopyToClipboard?.Invoke(text) ?? Task.CompletedTask;
+    private Task CopyAsync(string text) => CopyToClipboard?.Invoke(text)
+        ?? Task.FromException(new InvalidOperationException("The clipboard is unavailable."));
 }
 
 /// <summary>One question and whatever became of it: a stream, then bullets or an abstention or a
@@ -1203,6 +1268,9 @@ public sealed partial class ChatEntryViewModel : ObservableObject
 
     [ObservableProperty]
     private string? _failure;
+
+    [ObservableProperty]
+    private string? _copyFailure;
 
     [ObservableProperty]
     private string? _modelLine;
@@ -1299,10 +1367,16 @@ public sealed partial class ChatEntryViewModel : ObservableObject
 
         foreach (var (window, rank) in evidence.Select((window, index) => (window, index + 1)))
         {
-            Sources.Add(new SourceRowViewModel(window, rank, seekAndPlay));
+            var citation = CitationValidator.Resolve(new Citation
+            {
+                Raw = window.CitationId,
+                StartSegment = window.FirstSegment,
+                EndSegment = window.LastSegment,
+            }, document);
+            Sources.Add(new SourceRowViewModel(window, rank, citation.Check.CanAnchor, seekAndPlay));
         }
 
-        ModelLine = BuildModelLine(answer);
+        ModelLine = BuildModelLine(answer, document);
         _copyText = BuildCopyText(answer, validation, document);
         IsDone = true;
 
@@ -1340,12 +1414,33 @@ public sealed partial class ChatEntryViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanCopy))]
-    private Task Copy() => _copyText is { } text ? _copy(text) : Task.CompletedTask;
+    private async Task Copy()
+    {
+        if (!CanCopy || _copyText is not { } text)
+        {
+            return;
+        }
 
-    private static string BuildModelLine(AnswerDocument answer)
+        CopyFailure = null;
+        try
+        {
+            await _copy(text).ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            CopyFailure = "Couldn’t copy the answer to the clipboard. Try again.";
+        }
+    }
+
+    private static string BuildModelLine(AnswerDocument answer, TranscriptDocument document)
     {
         var name = answer.ModelId ?? "a language model";
-        var backend = answer.Backend?.ToString().ToLowerInvariant();
+        var backend = answer.Backend switch
+        {
+            ComputeBackend.Vulkan => "vulkan build (offload unverified)",
+            ComputeBackend.Cuda => "cuda build (offload unverified)",
+            _ => answer.Backend?.ToString().ToLowerInvariant(),
+        };
         var parts = string.Join(", ", new[] { answer.Quantisation, backend }.Where(p => !string.IsNullOrEmpty(p)));
         var model = parts.Length > 0 ? $"{name} ({parts})" : name;
 
@@ -1359,7 +1454,18 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             AnswerMode.Survey => "from an even sample across the whole recording",
             _ => "from retrieved parts of the transcript",
         };
-        return $"Generated by {model} {scope}: not transcribed speech.";
+        return $"Generated by {model} {scope}. Evidence came from the {EvidenceVersion(document)}. "
+            + "The answer is not transcribed speech.";
+    }
+
+    private static string EvidenceVersion(TranscriptDocument document)
+    {
+        if (document.IsTranslated)
+        {
+            return document.TranslationModelId is { } translator ? $"English translation by {translator}" : "English translation";
+        }
+
+        return document.TidyModelId is { } tidier ? $"tidied transcript by {tidier}" : "original transcript";
     }
 
     /// <summary>
@@ -1388,12 +1494,12 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         // the application than inside it.
         if (validation.Lead is { } lead)
         {
-            var leadTimes = lead.Citations.Where(c => c.Check.Resolves && c.Check.ShownToModel != false).ToList();
+            var leadTimes = lead.Citations.Where(c => c.Check.CanAnchor).ToList();
             text.Append(leadTimes.Count > 0
                 ? "[" + string.Join("; ", leadTimes.Select(c => Range(c.Start!.Value, c.End!.Value))) + "] "
                 : LeadUncitedNotice + " ");
 
-            text.Append(lead.Bullet.Text);
+            text.Append(lead.Text);
             AppendCopyCaveats(text, lead, hasTimestamp: leadTimes.Count > 0);
 
             text.AppendLine();
@@ -1404,7 +1510,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         {
             text.Append("- ");
 
-            var resolved = bullet.Citations.Where(c => c.Check.Resolves && c.Check.ShownToModel != false).ToList();
+            var resolved = bullet.Citations.Where(c => c.Check.CanAnchor).ToList();
             if (resolved.Count > 0)
             {
                 text.Append('[')
@@ -1416,7 +1522,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
                 text.Append(UncitedNotice).Append(' ');
             }
 
-            if (bullet.Bullet.Label is { } label)
+            if (bullet.Label is { } label)
             {
                 text.Append(label).Append(": ");
             }
@@ -1424,7 +1530,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             // The quote is inside this text, in quotation marks, where the model wrote it — so
             // appending it again would print it twice. What the copied form still owes a reader
             // is the caveat when the check did not pass, since an email carries no tooltip.
-            text.Append(bullet.Bullet.Text);
+            text.Append(bullet.Text);
             AppendCopyCaveats(text, bullet, hasTimestamp: resolved.Count > 0);
 
             text.AppendLine();
@@ -1446,7 +1552,8 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         text.Append("Asked of ").Append(askedOf)
             .Append(" (").Append(document.Segments.Count.ToString(CultureInfo.InvariantCulture))
             .Append(" segments, sha256 ").Append(document.SegmentsSha256().AsSpan(0, 12)).Append("…)")
-            .Append(document.IsTranslated ? ", in its English translation, transcribed by " : ", transcribed by ")
+            .Append(", in its ").Append(EvidenceVersion(document))
+            .Append(", transcribed by ")
             .Append(transcriber)
             .Append(" on ")
             .Append(DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
@@ -1474,6 +1581,17 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             text.Append(" [the model cited a part it was not shown]");
         }
 
+        if (bullet.Citations.Any(c => c.Check.ShownToModel == true && !c.Check.MatchesEvidenceLabel
+            && c.Check.NonEmpty && c.Check.WithinDuration && c.Check.OrderedTime))
+        {
+            text.Append(" [a citation used an unsupported part of a source label]");
+        }
+
+        foreach (var passage in bullet.Citations.Select(c => c.FullPassage).OfType<(TimeSpan Start, TimeSpan End)>().Distinct())
+        {
+            text.Append(" [full source passage ").Append(Range(passage.Start, passage.End)).Append(']');
+        }
+
         if (bullet.Citations.Any(c => c.Check.Resolves && c.Check.ShownToModel != false && !c.Check.NonEmpty))
         {
             text.Append(" [cited part contains no transcript text]");
@@ -1482,6 +1600,11 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         if (bullet.Citations.Any(c => c.Check.Resolves && c.Check.ShownToModel != false && !c.Check.WithinDuration))
         {
             text.Append(" [cited part extends past the end of the recording]");
+        }
+
+        if (bullet.Citations.Any(c => c.Check.Resolves && c.Check.ShownToModel != false && !c.Check.OrderedTime))
+        {
+            text.Append(" [cited part has invalid timestamps]");
         }
 
         if (AnswerBulletViewModel.QuoteCaveatFor(bullet) is { } quoteCaveat)
@@ -1501,13 +1624,13 @@ public sealed class AnswerBulletViewModel
 {
     public AnswerBulletViewModel(ResolvedBullet bullet, Action<TimeSpan> seekAndPlay)
     {
-        Label = bullet.Bullet.Label;
-        Text = bullet.Bullet.Text;
+        Label = bullet.Label;
+        Text = bullet.Text;
         Quote = bullet.Bullet.Quote;
-        QuoteVerified = bullet.Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == true);
-        QuoteChecked = bullet.Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches is not null);
+        QuoteVerified = bullet.QuoteFound == true;
+        QuoteChecked = bullet.QuoteFound is not null;
         Citations = [.. bullet.Citations.Select(c => new CitationChipViewModel(c, seekAndPlay))];
-        IsUncited = bullet.Bullet.IsUncited || Citations.All(c => !c.IsResolved);
+        IsUncited = bullet.Bullet.IsUncited || bullet.Citations.All(c => !c.Check.CanAnchor);
 
         // A model that ignores the «…» convention still quotes — in ordinary marks, which the
         // validator never sees. Measured 2026-08-25: seven
@@ -1578,13 +1701,9 @@ public sealed class AnswerBulletViewModel
                 ? "the quoted words here were not checked"
                 : "other quoted words here were not checked";
 
-        return (primary, uncheckedText) switch
-        {
-            (null, null) => null,
-            (not null, null) => primary,
-            (null, not null) => uncheckedText,
-            _ => primary + "; " + uncheckedText,
-        };
+        var uncheckedTime = bullet.HasUnverifiedTime ? "a time written by the model was not verified" : null;
+        var caveats = new[] { primary, uncheckedText, uncheckedTime }.OfType<string>().ToArray();
+        return caveats.Length == 0 ? null : string.Join("; ", caveats);
     }
 }
 
@@ -1597,10 +1716,12 @@ public sealed partial class CitationChipViewModel
     public CitationChipViewModel(ResolvedCitation citation, Action<TimeSpan> seekAndPlay)
     {
         _seekAndPlay = seekAndPlay;
-        IsResolved = citation.Check.Resolves && citation.Check.ShownToModel != false;
-        _start = IsResolved ? citation.Start : null;
+        IsResolved = citation.Check.CanAnchor || citation.FullPassage is not null;
+        _start = citation.Check.CanAnchor ? citation.Start : citation.FullPassage?.Start;
 
-        Display = IsResolved
+        Display = citation.FullPassage is { } passage
+            ? $"Full passage {Timecode.Format(passage.Start)}–{Timecode.Format(passage.End)}"
+            : citation.Check.CanAnchor
             ? citation.End!.Value - citation.Start!.Value > TimeSpan.FromSeconds(1)
                 ? $"{Timecode.Format(citation.Start.Value)}–{Timecode.Format(citation.End.Value)}"
                 : Timecode.Format(citation.Start.Value)
@@ -1608,17 +1729,15 @@ public sealed partial class CitationChipViewModel
 
         Detail = citation.Check.ShownToModel == false
             ? "The model cited a part it was not shown."
-            : !IsResolved
-            ? "The model gave no place in the recording for this."
-            : !citation.Check.NonEmpty
-                ? "Points at silence."
-                : !citation.Check.WithinDuration
-                    ? "Points past the end of the recording."
-                    : citation.Check.QuoteUsesTidyReplacement
-                        ? "Transcript cleanup changed the wording of this quote."
-                        : citation.Check.QuoteMatches == false
-                            ? "The quoted words are not at this place."
-                            : "Click to listen from here.";
+            : !citation.Check.Resolves ? "The model gave no place in the recording for this."
+            : !citation.Check.NonEmpty ? "Points at silence."
+            : !citation.Check.OrderedTime ? "The cited part has invalid timestamps."
+            : !citation.Check.WithinDuration ? "Points past the end of the recording."
+            : citation.FullPassage is not null ? "The model gave an unsupported narrower citation. Click to hear the full passage."
+            : !citation.Check.MatchesEvidenceLabel ? "The citation used an unsupported part of a source label."
+            : citation.Check.QuoteUsesTidyReplacement ? "Transcript cleanup changed the wording of this quote."
+            : citation.Check.QuoteMatches == false ? "The quoted words are not at this place."
+            : "Click to listen from here.";
     }
 
     /// <summary>The rendered time — resolved by the application from the cited segments, exactly
@@ -1629,7 +1748,7 @@ public sealed partial class CitationChipViewModel
 
     public bool IsResolved { get; }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsResolved))]
     private void Seek()
     {
         if (_start is { } start)
@@ -1645,12 +1764,13 @@ public sealed partial class SourceRowViewModel
     private readonly Action<TimeSpan> _seekAndPlay;
     private readonly TimeSpan _start;
 
-    public SourceRowViewModel(TranscriptWindow window, int rank, Action<TimeSpan> seekAndPlay)
+    public SourceRowViewModel(TranscriptWindow window, int rank, bool canSeek, Action<TimeSpan> seekAndPlay)
     {
         _seekAndPlay = seekAndPlay;
         _start = window.Start;
         Rank = rank;
-        TimeRange = $"{Timecode.Format(window.Start)}–{Timecode.Format(window.End)}";
+        CanSeek = canSeek;
+        TimeRange = canSeek ? $"{Timecode.Format(window.Start)}–{Timecode.Format(window.End)}" : "Time unavailable";
         Snippet = window.Preview(120);
     }
 
@@ -1660,6 +1780,14 @@ public sealed partial class SourceRowViewModel
 
     public string Snippet { get; }
 
-    [RelayCommand]
-    private void Seek() => _seekAndPlay(_start);
+    public bool CanSeek { get; }
+
+    [RelayCommand(CanExecute = nameof(CanSeek))]
+    private void Seek()
+    {
+        if (CanSeek)
+        {
+            _seekAndPlay(_start);
+        }
+    }
 }

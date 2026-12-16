@@ -119,6 +119,18 @@ public interface IMediaPlayer : IDisposable
     /// </exception>
     void Open(string path);
 
+    /// <summary>
+    /// Opens a recording and completes when it is ready. Network-capable players must await
+    /// loading without blocking the caller, and cancellation must prevent a late open from
+    /// replacing a subsequent recording.
+    /// </summary>
+    Task OpenAsync(string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Open(path);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Closes whatever is open. Doing it twice is not an error.</summary>
     void Close();
 

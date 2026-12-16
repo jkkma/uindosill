@@ -103,10 +103,10 @@ public class TranscriptSummaryBuilderTests
         var document = Transcript("a gorgeous forest", "wet looking models", "a later topic");
         var note = TranscriptSummaryBuilder.CreateNote(
             "They discuss a trailer [S1-S2]\n- Forest: it looks attractive «a gorgeous forest» [S1]\n- Models: they look wet [S2]",
-            document, [TranscriptWindowBuilder.FromRun(document, 1, 3)]);
+            document, Windows(document));
 
         Assert.Equal(3, note.Text.Split('\n').Length);
-        Assert.Contains("“a gorgeous forest” [S1]", note.Text);
+        Assert.Contains("«a gorgeous forest» [S1]", note.Text);
         Assert.Equal(1, note.Text.Split("a gorgeous forest", StringSplitOptions.None).Length - 1);
         Assert.Equal(new[] { "S1-S2", "S1", "S2" }, note.Evidence.Select(w => w.CitationId));
         Assert.All(note.Evidence, window => Assert.Equal(
@@ -195,7 +195,7 @@ public class TranscriptSummaryBuilderTests
         var note = TranscriptSummaryBuilder.CreateNote(
             "- Models: they said the models «look wet» throughout the trailer [S1]", document, Windows(document));
 
-        Assert.Equal("- Models: they said the models “look wet” throughout the trailer [S1]", note.Text);
+        Assert.Equal("- Models: they said the models «look wet» throughout the trailer [S1]", note.Text);
         Assert.Equal(1, note.Text.Split("look wet", StringSplitOptions.None).Length - 1);
 
         var original = Transcript("We will not", "ship on Friday.");
@@ -243,7 +243,7 @@ public class TranscriptSummaryBuilderTests
             "- Topic: «approved» [S1]", tidied, cleanedEvidence));
         Assert.Contains("wording changed by transcript cleanup", error.Message, StringComparison.Ordinal);
         var verifiedNote = TranscriptSummaryBuilder.CreateNote("- Topic: «approved» [S1, S2]", tidied, cleanedEvidence);
-        Assert.Contains("“approved” [S1, S2]", verifiedNote.Text, StringComparison.Ordinal);
+        Assert.Contains("«approved» [S1, S2]", verifiedNote.Text, StringComparison.Ordinal);
     }
 
     [Fact]

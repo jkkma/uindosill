@@ -252,6 +252,62 @@ public class AskTabTests
         Assert.False(ask.SeekToLineCommand.CanExecute(ask.Lines[0]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APlaybackDeviceFailureClosesTheTransportAndPreservesTheTranscript(bool cue)
+    {
+        var (ask, jobs, player) = Create();
+        player.RefusePlayWith = "Windows would not open an audio output device.";
+        jobs.Add(Transcribed());
+
+        Assert.True(ask.CanPlay);
+        if (cue)
+        {
+            ask.SeekToLineCommand.Execute(ask.Lines![1]);
+        }
+        else
+        {
+            ask.PlayPauseCommand.Execute(null);
+        }
+
+        Assert.Null(player.Path);
+        Assert.False(ask.CanPlay);
+        Assert.False(ask.IsPlaying);
+        Assert.Equal(player.RefusePlayWith, ask.PlaybackNotice);
+        Assert.Equal(3, ask.Lines!.Count);
+    }
+
+    [Fact]
+    public void CompletingALongTranscriptRefreshesAnActiveSearchOnce()
+    {
+        var (ask, jobs, _) = Create();
+        var job = new JobViewModel("/tmp/long.wav");
+        jobs.Add(job);
+        ask.SearchTerm = "missing";
+        var refreshes = 0;
+        ask.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AskViewModel.MatchCount))
+            {
+                refreshes++;
+            }
+        };
+
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = Long(1_200).Document,
+        });
+
+        Assert.Equal(1, refreshes);
+        Assert.Equal("No matches", ask.SearchSummary);
+        Assert.Equal(1_200, ask.Lines!.Count);
+        ask.SearchTerm = "1199";
+        Assert.Equal(1_199, ask.CurrentMatchLineIndex);
+    }
+
     [Fact]
     public void ThePlayButtonPlaysPausesAndStartsOverFromTheEnd()
     {
@@ -2245,6 +2301,24 @@ public class AskTabWindowTests
 
         Assert.Equal(30, viewModel.Ask.ActiveLineIndex);
         Assert.True(scroller.Offset.Y > 0);
+        Assert.True(PlayedLineInView(window, viewModel));
+    }
+
+    [AvaloniaFact]
+    public void ExplicitSeeksBringTheirDestinationIntoViewWhenThePlayheadWasOffscreen()
+    {
+        var (window, viewModel, _, scroller) = OpenLong();
+        var ask = viewModel.Ask;
+        ask.PlayPauseCommand.Execute(null);
+        scroller.Offset = new Vector(0, scroller.Extent.Height - scroller.Viewport.Height);
+        window.UpdateLayout();
+        Assert.False(PlayedLineInView(window, viewModel));
+
+        ask.SeekToLineCommand.Execute(ask.Lines![20]);
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+
+        Assert.Equal(20, ask.ActiveLineIndex);
         Assert.True(PlayedLineInView(window, viewModel));
     }
 

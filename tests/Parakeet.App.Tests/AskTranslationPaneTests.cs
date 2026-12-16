@@ -78,6 +78,39 @@ public class AskTranslationPaneTests
     }
 
     [AvaloniaFact]
+    public void SwitchingFromEnglishToATidyOnlyRecordingChecksTheVisibleTranscriptPane()
+    {
+        var (window, viewModel) = Open();
+        Translate(viewModel.Transcribe.Jobs[0]);
+        Assert.Equal(1, viewModel.Ask.TranscriptPane);
+
+        var other = new JobViewModel("/tmp/tidied.wav");
+        other.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = other.Path },
+            State = JobState.Completed,
+            Document = Spoken(),
+            TidiedDocument = new TranscriptDocument
+            {
+                Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(3), Text = "buenos días" }],
+            },
+        });
+        viewModel.Transcribe.Jobs.Add(other);
+        viewModel.Ask.SelectedRecording = other;
+        window.UpdateLayout();
+
+        Assert.Equal(0, viewModel.Ask.TranscriptPane);
+        Assert.Same(other.Lines, viewModel.Ask.Lines);
+        Assert.True(window.FindControl<RadioButton>("AskPaneTranscript")!.IsChecked);
+        Assert.False(window.FindControl<RadioButton>("AskPaneEnglish")!.IsChecked);
+        Assert.False(window.FindControl<RadioButton>("AskPaneEnglish")!.IsVisible);
+
+        window.FindControl<RadioButton>("AskPaneTidied")!.IsChecked = true;
+        Assert.Equal(2, viewModel.Ask.TranscriptPane);
+        Assert.Same(other.TidiedLines, viewModel.Ask.Lines);
+    }
+
+    [AvaloniaFact]
     public void TheSwitcherIsAbsentOnARecordingNobodyTranslated()
     {
         // Which is most of them: translation is an opt-in.

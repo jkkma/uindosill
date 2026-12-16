@@ -1,3 +1,6 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Transcription;
@@ -7,6 +10,10 @@ namespace Parakeet.App.ViewModels;
 /// <summary>One file in the queue.</summary>
 public sealed partial class JobViewModel : ObservableObject
 {
+    private readonly FinishedTranscriptLines _lines = [];
+    private readonly FinishedTranscriptLines _translatedLines = [];
+    private readonly FinishedTranscriptLines _tidiedLines = [];
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsFinished))]
     [NotifyPropertyChangedFor(nameof(ProgressLabel))]
@@ -168,21 +175,21 @@ public sealed partial class JobViewModel : ObservableObject
     /// The sentence cut is <see cref="TranscriptLineViewModel.LinesFor"/>'s, applied here and on the
     /// pane that fills mid-decode alike; the document's segments are not touched by it.
     /// </remarks>
-    public System.Collections.ObjectModel.ObservableCollection<TranscriptLineViewModel> Lines { get; } = [];
+    public ObservableCollection<TranscriptLineViewModel> Lines => _lines;
 
     /// <summary>
     /// The English transcript in the same shape, empty on a run that did not translate. Speakers
     /// and their chips are carried across unchanged, because translating a line does not change
     /// whose line it is — an invariant <c>TranscriptTranslation</c> enforces rather than assumes.
     /// </summary>
-    public System.Collections.ObjectModel.ObservableCollection<TranscriptLineViewModel> TranslatedLines { get; } = [];
+    public ObservableCollection<TranscriptLineViewModel> TranslatedLines => _translatedLines;
 
     /// <summary>
     /// The tidied transcript in the same shape, empty on a run that did not tidy. Unlike the
     /// English these lines carry word timings — every kept word maps to the spoken word it came
     /// from — so the Ask tab marks the word being said on this pane too.
     /// </summary>
-    public System.Collections.ObjectModel.ObservableCollection<TranscriptLineViewModel> TidiedLines { get; } = [];
+    public ObservableCollection<TranscriptLineViewModel> TidiedLines => _tidiedLines;
 
     /// <summary>
     /// The voices in this recording, in the order they are first heard — which is the order their
@@ -529,12 +536,12 @@ public sealed partial class JobViewModel : ObservableObject
             OnPropertyChanged(nameof(CanExport));
 
             Transcript = Render(spoken);
-            Relines(spoken, chips, Lines);
+            Relines(spoken, chips, _lines);
 
             if (source is not null)
             {
                 TranslatedTranscript = Render(document);
-                Relines(document, chips, TranslatedLines);
+                Relines(document, chips, _translatedLines);
             }
 
             // The tidied version, from the result rather than a parameter: it is an edit of the
@@ -546,7 +553,7 @@ public sealed partial class JobViewModel : ObservableObject
                     ? $"Tidied: {tidied.TidyModelId ?? "unnamed model"} on {tidyBackend.ToString().ToLowerInvariant()}"
                     : null;
                 TidiedTranscript = Render(tidied);
-                Relines(tidied, chips, TidiedLines);
+                Relines(tidied, chips, _tidiedLines);
             }
         }
     }
@@ -580,9 +587,9 @@ public sealed partial class JobViewModel : ObservableObject
     private static void Relines(
         TranscriptDocument document,
         Dictionary<string, SpeakerViewModel> chips,
-        System.Collections.ObjectModel.ObservableCollection<TranscriptLineViewModel> target)
+        FinishedTranscriptLines target)
     {
-        target.Clear();
+        var lines = new List<TranscriptLineViewModel>();
 
         foreach (var segment in document.Segments.Where(s => !s.IsEmpty))
         {
@@ -602,10 +609,27 @@ public sealed partial class JobViewModel : ObservableObject
             // `SidecarTranscriptTranslator` writes an empty list, because translating loses the
             // timing of individual words — so the English pane gets one line per segment with
             // segment times and no word times, which is exactly what it is entitled to.
-            foreach (var line in TranscriptLineViewModel.LinesFor(segment, voice))
+            lines.AddRange(TranscriptLineViewModel.LinesFor(segment, voice));
+        }
+
+        target.ReplaceWith(lines);
+    }
+
+    private sealed class FinishedTranscriptLines : ObservableCollection<TranscriptLineViewModel>
+    {
+        public void ReplaceWith(List<TranscriptLineViewModel> lines)
+        {
+            CheckReentrancy();
+            Items.Clear();
+            foreach (var line in lines)
             {
-                target.Add(line);
+                Items.Add(line);
             }
+
+            // View bindings and Ask search both receive the final collection in one change.
+            OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+            OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+            OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
         }
     }
 

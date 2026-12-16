@@ -244,7 +244,7 @@ public sealed class FakeAnswerEngine : IAnswerEngine
                 }
 
                 var quote = fragment[..length].TrimEnd();
-                if (SearchTokenizer.ContainsNormalized(fragment, quote))
+                if (VerbatimText.Contains(fragment, quote))
                 {
                     return quote;
                 }

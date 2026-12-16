@@ -24,6 +24,7 @@ public enum FollowUpSpeakerReference
     None,
     SameSpeaker,
     RelatedPerson,
+    PreviousSpeakers,
 }
 
 /// <summary>One routing call's outcome: the mode, why, and the sentence a reader is owed when
@@ -60,9 +61,8 @@ public sealed record RoutingDecision
 /// degrading into "the model saw a tenth of the transcript and guessed the rest".
 /// </para>
 /// <para>
-/// <b>Nothing here is measured.</b> The cue list is English, and the labelled question set's
-/// `global` questions are what will say how often either rule is right — in this language or any
-/// other. `docs/UNPROVEN.md` carries that. The second rule is the one that does not depend on a
+/// <b>Nothing here is measured.</b> The labelled question set's `global` questions are what
+/// will say how often either rule is right. `docs/UNPROVEN.md` carries that. The second rule does not depend on a
 /// vocabulary at all, and it is deliberately the fallback rather than the primary: it fires only
 /// when every term is ubiquitous, which most global questions are not, because they use words
 /// like "summary" that the recording itself never says.
@@ -91,9 +91,24 @@ public static class QuestionRouter
         "big picture", "high level", "tl dr", "overall", "in general",
         "what is this about", "what s this about", "what was this about",
         "what is this recording about", "what is it about",
-        "what do they talk about", "what did they talk about",
-        "what do they discuss", "what did they discuss", "what is discussed",
         "what topics", "which topics", "what happened in this",
+    ];
+
+    private static readonly string[] DiscussionPhrases =
+    [
+        "what do they talk about", "what did they talk about", "what are they talking about",
+        "what do they discuss", "what did they discuss", "what is discussed", "what was discussed",
+    ];
+
+    // Common summary requests in languages that use words. Keep standalone cue words for
+    // unambiguous nouns and use request phrases for forms that have another common meaning.
+    private static readonly string[] SummaryPhrases =
+    [
+        "dame un resumen", "haz un resumen", "un resumen", "resume la grabación", "resume el audio",
+        "resume el vídeo", "resume el video", "resume la reunión", "resúmeme",
+        "faça um resumo", "resuma", "résume", "fais un résumé", "un résumé",
+        "zusammenfassung", "fass zusammen", "fasse zusammen", "riassumi", "riassunto",
+        "краткое содержание", "подведи итоги", "ملخص", "لخص", "özetle",
     ];
 
     private static readonly IReadOnlyList<string> EastAsianSummaryTerms =
@@ -110,7 +125,8 @@ public static class QuestionRouter
     public static bool NeedsConversationContext(string question)
     {
         var tokens = SearchTokenizer.Tokenize(question);
-        if (tokens.Count == 0 || tokens.Contains("recording") || tokens.Contains("transcript")
+        if (tokens.Count == 0 || AsksForTheWholeRecording(question)
+            || tokens.Contains("recording") || tokens.Contains("transcript")
             || tokens.Contains("whole") || tokens.Contains("entire"))
         {
             return false;
@@ -127,7 +143,7 @@ public static class QuestionRouter
             return false;
         }
 
-        if (tokens[0] is "and" or "elaborate"
+        if (tokens[0] is "and" or "elaborate" || HasContextDependentScope(tokens) || AsksForMoreFromSpeaker(question)
             || (tokens.Count == 1 && tokens[0] is "why" or "when" or "where" or "how"))
         {
             return true;
@@ -166,10 +182,16 @@ public static class QuestionRouter
     /// <summary>Distinguishes a direct pronoun from a new subject such as "her manager".</summary>
     public static FollowUpSpeakerReference SpeakerReference(string question)
     {
-        var subject = SpeechSubject(SearchTokenizer.Tokenize(question))?.Subject;
+        var speech = SpeechSubject(SearchTokenizer.Tokenize(question));
+        var subject = speech?.Subject;
         if (subject is "he" or "she")
         {
             return FollowUpSpeakerReference.SameSpeaker;
+        }
+
+        if (speech is { Subject: "they", AsksForMore: true })
+        {
+            return FollowUpSpeakerReference.PreviousSpeakers;
         }
 
         return subject is not null && IsPossessiveSubject(subject)
@@ -244,18 +266,21 @@ public static class QuestionRouter
         return end > 0 && subject[..end] is "her" or "his" or "their" or "my" or "your" or "our" or "its";
     }
 
-    /// <summary>Whether a follow-up asks for further remarks by a single referenced speaker.</summary>
+    /// <summary>Whether a follow-up asks for further remarks by the referenced voice or voices.</summary>
     public static bool AsksForMoreFromSpeaker(string question)
     {
         var tokens = SearchTokenizer.Tokenize(question);
-        return !NamesFollowUpTopic(tokens) && SpeechSubject(tokens) is { Subject: "he" or "she", AsksForMore: true };
+        return !NamesFollowUpTopic(tokens) && SpeechSubject(tokens) is { Subject: "he" or "she" or "they", AsksForMore: true };
     }
 
     /// <summary>Recognizes the recording-wide decision question offered by the Ask tab.</summary>
-    public static bool AsksAboutDecisions(string question) => IsDecisionQuestion(SearchTokenizer.Normalize(question));
+    public static bool AsksAboutDecisions(string question) => IsDecisionQuestion(WithoutLeadingAnd(SearchTokenizer.Normalize(question)));
 
     private static bool IsDecisionQuestion(string normalized) =>
         normalized is "what did they decide" or "what was decided" or "what were the decisions";
+
+    private static string WithoutLeadingAnd(string normalized) => normalized.StartsWith("and ", StringComparison.Ordinal)
+        ? normalized[4..] : normalized;
 
     private static bool NamesFollowUpTopic(IReadOnlyList<string> tokens)
     {
@@ -323,7 +348,8 @@ public static class QuestionRouter
     {
         ArgumentNullException.ThrowIfNull(question);
 
-        var normalised = SearchTokenizer.Normalize(question);
+        var tokens = SearchTokenizer.Tokenize(question);
+        var normalised = WithoutLeadingAnd(string.Join(' ', tokens));
         if (normalised.Length == 0)
         {
             return false;
@@ -331,30 +357,30 @@ public static class QuestionRouter
 
         var padded = " " + normalised + " ";
         if (IsDecisionQuestion(normalised)
-            || EastAsianSummaryTerms.Any(term => padded.Contains(" " + term + " ", StringComparison.Ordinal)))
+            || EastAsianSummaryTerms.Any(ContainsPhrase)
+            || SummaryPhrases.Any(ContainsPhrase))
         {
             return true;
         }
 
-        foreach (var phrase in GlobalPhrases)
+        if (DiscussionPhrases.Any(ContainsPhrase) && !NamesFollowUpTopic(tokens)
+            && tokens[^1] is not ("that" or "it" or "this" or "them"))
         {
-            if (padded.Contains(" " + phrase + " ", StringComparison.Ordinal))
-            {
-                return true;
-            }
+            return true;
         }
 
-        foreach (var token in SearchTokenizer.Tokenize(question))
+        // A summary of a conversational reference ("key points about that") is a follow-up.
+        if (HasContextDependentScope(tokens))
         {
-            foreach (var stem in GlobalStems)
-            {
-                if (token.StartsWith(stem, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
+            return false;
         }
 
-        return false;
+        return GlobalPhrases.Any(ContainsPhrase)
+            || tokens.Any(token => GlobalStems.Any(stem => token.StartsWith(stem, StringComparison.Ordinal)));
+
+        bool ContainsPhrase(string phrase) => padded.Contains(" " + phrase + " ", StringComparison.Ordinal);
     }
+
+    private static bool HasContextDependentScope(IReadOnlyList<string> tokens) => tokens.Count >= 2
+        && tokens[^2] is "about" or "of" or "on" && tokens[^1] is "that" or "it" or "them";
 }

@@ -201,6 +201,101 @@ public class LinkTests
         Assert.Same(main.Transcribe.Jobs[0], main.Ask.SelectedRecording);
     }
 
+    [AvaloniaFact]
+    public async Task ADelayedLinkLeavesTheTranscriptAvailableAndFallsBackToDownloadedAudio()
+    {
+        const string url = "https://example.com/watch";
+        var stream = new TaskCompletionSource();
+        var ready = new TaskCompletionSource();
+        var player = new FakeMediaPlayer
+        {
+            BeforeOpenAsync = (path, _) => path == url ? stream.Task : Task.CompletedTask,
+        };
+        using var ask = new AskViewModel([], player);
+        ask.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AskViewModel.CanPlay) && ask.CanPlay)
+            {
+                ready.TrySetResult();
+            }
+        };
+        var job = LinkRecording(url);
+
+        ask.Recordings.Add(job);
+
+        Assert.Same(job, ask.SelectedRecording);
+        Assert.True(ask.HasTranscript);
+        Assert.False(ask.CanPlay);
+        Assert.Contains("Opening", ask.PlaybackNotice, StringComparison.Ordinal);
+        stream.SetException(new PlaybackException("The link is no longer available."));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(job.Path, player.Path);
+        Assert.False(ask.IsPlaying);
+        Assert.Contains("Downloaded audio", ask.PlaybackNotice, StringComparison.Ordinal);
+        ask.PlayPauseCommand.Execute(null);
+        Assert.True(ask.IsPlaying);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeavingAPendingLinkCancelsItsOpenAndItsLateFailureCannotReplaceTheSelection(bool dispose)
+    {
+        const string url = "https://example.com/watch";
+        var stream = new TaskCompletionSource();
+        var returned = new TaskCompletionSource();
+        CancellationToken pending = default;
+        var player = new FakeMediaPlayer
+        {
+            BeforeOpenAsync = async (path, token) =>
+            {
+                if (path == url)
+                {
+                    pending = token;
+                    await stream.Task;
+                }
+            },
+        };
+        using var ask = new AskViewModel([], player);
+        ask.Recordings.Add(LinkRecording(url));
+
+        var local = AskTabTests.Transcribed("/tmp/next.wav");
+        if (dispose)
+        {
+            ask.Dispose();
+        }
+        else
+        {
+            ask.Recordings.Add(local);
+            ask.SelectedRecording = local;
+        }
+
+        Assert.True(pending.IsCancellationRequested);
+        stream.SetException(new PlaybackException("An old request failed."));
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => returned.SetResult(), Avalonia.Threading.DispatcherPriority.Background);
+        await returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(dispose ? null : local.Path, player.Path);
+        Assert.Equal(dispose ? 0 : 1, player.Opens);
+        if (!dispose)
+        {
+            Assert.Null(ask.PlaybackNotice);
+        }
+    }
+
+    private static JobViewModel LinkRecording(string url)
+    {
+        var job = new JobViewModel("/tmp/downloaded.wav") { SourceUrl = url };
+        job.Complete(new Parakeet.Core.Jobs.JobResult
+        {
+            Job = new Parakeet.Core.Jobs.TranscriptionJob { InputPath = job.Path },
+            State = Parakeet.Core.Jobs.JobState.Completed,
+            Document = AskTabTests.Transcribed().Document,
+        });
+        return job;
+    }
+
     [Fact]
     public async Task AnAudioOnlyBuildPlaysTheFileItDownloadedInsteadOfTheLink()
     {

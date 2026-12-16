@@ -24,7 +24,7 @@ namespace Parakeet.App.Tests;
 /// which is R12 kept. The real engine behind the same seam is exercised by its own gated
 /// integration test; what these prove is everything the window does around it.
 /// </summary>
-public class AskChatTests
+public partial class AskChatTests
 {
     private static JobViewModel Transcribed(string path = "/tmp/a.wav")
     {
@@ -1504,11 +1504,12 @@ public class AskChatTests
             string firstSpeaker = "Bob", string thirdSpeaker = "Bob")
         {
             const string followUp = "What else did she say?";
+            var compoundEvidence = silentMiddle || first == "S1, S3" || second == "S4";
             var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
             {
-                "Why?" => $"The report explained the reasons. [{second}]",
+                "Why?" => $"The report explained the reasons.{(second == "S4" ? " «We needed budget provisions»" : "")} [{second}]",
                 followUp => $"There was another remark. [{request.Evidence[^1].CitationId}]",
-                _ => $"Maria approved the budget. [{first}]",
+                _ => $"Maria approved the budget.{(compoundEvidence ? " «The report covered it.»" : "")} [{first}]",
             }));
             var chat = new AskChatViewModel(provider, null, null, null);
             var job = new JobViewModel("/tmp/report-ranges.wav");
@@ -1521,10 +1522,13 @@ public class AskChatTests
                     AudioDuration = TimeSpan.FromMinutes(21),
                     Segments =
                     [
-                        Segment(0, firstSpeaker, firstSpeaker == "Bob" ? "Maria told me she approved the budget." : "I approved the budget."),
-                        Segment(10, "Bob", silentMiddle ? "" : "She said staffing needs would be covered."),
-                        Segment(20, thirdSpeaker, thirdSpeaker == "Bob" ? "She also reserved funds for procurement." : "I reserved funds for procurement."),
-                        Segment(30, "Bob", "We needed provisions for next quarter."),
+                        Segment(0, firstSpeaker, (firstSpeaker == "Bob" ? "Maria told me she approved the budget." : "I approved the budget.")
+                            + (compoundEvidence ? " The report covered it." : "")),
+                        Segment(compoundEvidence ? 10 : 60, "Bob", silentMiddle ? "" : "The budget staffing needs would be covered."),
+                        Segment(compoundEvidence ? 20 : 120, thirdSpeaker,
+                            (thirdSpeaker == "Bob" ? "She also reserved budget funds for procurement." : "I reserved budget funds for procurement.")
+                            + (compoundEvidence ? " The report covered it." : "")),
+                        Segment(second == "S4" ? 30 : 180, "Bob", "We needed budget provisions for next quarter."),
                         Segment(600, "Maria", "I documented the cutover."),
                         Segment(1200, "Bob", "I presented the plans."),
                     ],
@@ -1568,10 +1572,10 @@ public class AskChatTests
         const string followUp = "What else did she say?";
         var document = SpeakerFixture(
             (0, "Bob", "Maria told me she approved the budget."),
-            (10, "Maria", "I approved the budget."),
-            (20, "Bob", "We reviewed the plans delay."),
-            (30, "Carol", "The carrier postponed the plans."),
-            (40, null, "A new schedule was posted."),
+            (60, "Maria", "I approved the budget. The plans are going ahead."),
+            (120, "Bob", "We reviewed the plans delay."),
+            (180, "Carol", "The carrier postponed the plans."),
+            (240, null, "A new schedule for the plans was posted."),
             (600, "Maria", "I documented the cutover."),
             (1200, "Bob", "I published the timeline."));
         foreach (var scenario in scenarios)
@@ -1674,7 +1678,7 @@ public class AskChatTests
             (1810, "Carol", "The tooling rollout resumed Friday."));
 
         await Check(manager, "S1-S2", "Bob", "S5", "S4");
-        await Check(manager, "S1-S2", null, "S1-S2", "S5", managerSources: "S2, S1");
+        await Check(manager, "S1,S2", null, "S1", "S5", managerSources: "S2, S1");
         await Check(topical, "S3", "Maria", "S4", "S5");
         await Check(namedTopical, "S3", "Maria", "S4", "S5");
         await Check(unrelated, "S5-S6", null, "S5-S6", "S4");
@@ -1690,11 +1694,27 @@ public class AskChatTests
                 followUp => $"They added another detail. [{request.Evidence[^1].CitationId}]",
                 _ => "They discussed approval of the budget and a timeline change. [S1-S2]",
             }));
-            var chat = OpenFixture(document, provider);
+            // Show both labels independently for the multi-source case so the quote verifies
+            // Bob's source while Maria's separately cited source still makes attribution ambiguous.
+            var fixture = managerSources == "S2, S1"
+                ? document with
+                {
+                    Segments =
+                    [
+                        document.Segments[0],
+                        document.Segments[1].Shift(TimeSpan.FromSeconds(50)) with
+                        {
+                            Text = document.Segments[1].Text + " The budget covers the work.",
+                        },
+                        .. document.Segments.Skip(2),
+                    ],
+                }
+                : document;
+            var chat = OpenFixture(fixture, provider);
             await AskAsync(chat, first);
             await AskAsync(chat, nextQuestion);
             var middle = provider.Requests[^1];
-            Assert.Equal(middleSource, Assert.Single(middle.Evidence).CitationId);
+            Assert.Equal(middleSource, string.Join(',', middle.Evidence.Select(w => w.CitationId).Order()));
             Assert.Equal(nextQuestion is unrelated or namedTopical ? null : "Maria", middle.PreviousTurn?.Speaker);
             if (nextQuestion == manager)
             {
@@ -1787,8 +1807,8 @@ public class AskChatTests
     public async Task FailedCitationWarningsSurviveCopyOnBothLeadsAndBulletsAlongsideValidCitations(
         bool pastDuration, string caveat)
     {
-        // An empty middle English segment is retained by the translation contract. The cover
-        // window still contains S1-S3, so S2 was shown and resolves while citing no speech.
+        // An empty middle English segment is retained by the translation contract. These
+        // windows expose each label to isolate the silence and duration checks.
         var document = new TranscriptDocument
         {
             SourceName = "/tmp/translated.wav", TranslatedTo = "en",
@@ -1800,8 +1820,7 @@ public class AskChatTests
                 new() { Start = TimeSpan.FromSeconds(20), End = TimeSpan.FromSeconds(30), Text = "They agreed to meet again." },
             ],
         };
-        var shown = TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
-        Assert.Equal("S1-S3", Assert.Single(shown).CitationId);
+        var shown = Enumerable.Range(1, 3).Select(id => TranscriptWindowBuilder.FromRun(document, id, id)).ToArray();
         var answer = AnswerParser.Parse(
             "They ruled out one option: shipping Friday. [S1, S2, S99, ?]\n"
             + "- Detail: A supporting claim [S1, S2, S99] with an unsupported part [?]\n"

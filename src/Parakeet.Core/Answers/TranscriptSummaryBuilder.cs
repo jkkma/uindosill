@@ -82,12 +82,13 @@ public static class TranscriptSummaryBuilder
     /// <param name="shownEvidence">Original source windows shown for this pass.</param>
     /// <param name="budgetChars">The maximum size of the validated note.</param>
     /// <param name="citationTranscript">The same transcript before renaming speakers, if applicable.</param>
+    /// <param name="summaryNotesOnly">This pass received prior notes with source labels, rather than raw speech.</param>
     public static TranscriptSummaryNote CreateNote(
         string raw,
         TranscriptDocument document,
         IReadOnlyList<TranscriptWindow> shownEvidence,
         int budgetChars = DefaultNoteBudgetChars,
-        TranscriptDocument? citationTranscript = null)
+        TranscriptDocument? citationTranscript = null, bool summaryNotesOnly = false)
     {
         ArgumentNullException.ThrowIfNull(raw);
         ArgumentNullException.ThrowIfNull(document);
@@ -109,53 +110,76 @@ public static class TranscriptSummaryBuilder
             }
         }
 
-        var answer = AnswerParser.Parse(raw, allowLead: true);
+        var answer = AnswerParser.Parse(raw, allowLead: true, preserveQuoteMarks: true);
         if (answer.Abstained || answer.IsEmpty)
         {
             throw new InvalidOperationException("A summary pass returned no usable cited notes. The complete summary cannot continue.");
         }
 
         ValidateReservedMarks(raw);
-        var claims = answer.Lead is { } lead
-            ? new[] { lead }.Concat(answer.Bullets)
-            : answer.Bullets;
+        var validation = CitationValidator.Validate(answer, citationTranscript ?? document,
+            shownEvidence: allowed, summaryNotesOnly: summaryNotesOnly);
+        var claims = validation.Lead is { } lead
+            ? validation.Bullets.Prepend(lead)
+            : validation.Bullets;
         var lines = new List<string>();
         var sources = new List<TranscriptWindow>();
         var seen = new HashSet<(int First, int Last)>();
-        foreach (var claim in claims)
+        foreach (var resolved in claims)
         {
-            if ((string.IsNullOrWhiteSpace(claim.Text) && string.IsNullOrWhiteSpace(claim.Quote))
-                || claim.Citations.Count == 0 || claim.Citations.Any(c => c.IsUncitedMarker))
+            var claim = resolved.Bullet;
+            if (claim.Citations.Count == 0 || claim.Citations.Any(c => c.IsUncitedMarker))
             {
                 throw new InvalidOperationException("A summary pass returned an empty or uncited claim. Its notes cannot be used as evidence.");
             }
 
-            var resolved = CitationValidator.Resolve(claim, citationTranscript ?? document);
+            if (claim.HasUncheckedQuotedText || resolved.HasUnverifiedTime)
+            {
+                throw new InvalidOperationException(
+                    "A summary pass returned unchecked quotations or times. Use paraphrases or verified quotations in «».");
+            }
+
             if (resolved.QuoteDependsOnTidyReplacement)
             {
                 throw new InvalidOperationException("A summary pass quoted wording changed by transcript cleanup. It could not be verified as spoken words.");
             }
 
-            if (resolved.QuoteFound == false || resolved.Citations.Any(c =>
-                    !c.Check.Resolves || !c.Check.NonEmpty || !c.Check.WithinDuration))
+            var labels = new List<string>();
+            foreach (var citation in resolved.Citations)
             {
-                throw new InvalidOperationException("A summary pass returned a citation or quotation that does not match the original transcript.");
-            }
+                if (!citation.Check.Resolves || !citation.Check.NonEmpty
+                    || !citation.Check.WithinDuration || !citation.Check.OrderedTime)
+                {
+                    throw new InvalidOperationException("A summary pass returned a citation that does not match the original transcript.");
+                }
 
-            foreach (var citation in claim.Citations)
-            {
-                var first = citation.StartSegment!.Value;
-                var last = citation.EndSegment!.Value;
-                if (!WasShown(first, last, allowed))
+                var first = citation.Citation.StartSegment!.Value;
+                var last = citation.Citation.EndSegment!.Value;
+                if (citation.FullPassage is not null)
+                {
+                    // A raw section included this complete window. Keep its real label and
+                    // provenance rather than promoting the model's unsupported narrower time.
+                    var containing = allowed.First(window => window.FirstSegment <= first && window.LastSegment >= last);
+                    first = containing.FirstSegment;
+                    last = containing.LastSegment;
+                }
+                else if (citation.Check.ShownToModel != true || !citation.Check.MatchesEvidenceLabel)
                 {
                     throw new InvalidOperationException(
-                        $"Summary citation [{citation.Raw}] includes source segments not shown to this pass.");
+                        $"Summary citation [{citation.Citation.Raw}] includes source segments not shown to this pass as a complete label.");
                 }
 
+                var source = TranscriptWindowBuilder.FromRun(document, first, last);
+                labels.Add(source.CitationId);
                 if (seen.Add((first, last)))
                 {
-                    sources.Add(TranscriptWindowBuilder.FromRun(document, first, last));
+                    sources.Add(source);
                 }
+            }
+
+            if (claim.Quote is not null && resolved.QuoteFound != true)
+            {
+                throw new InvalidOperationException("A summary pass returned a quotation that does not match the original transcript.");
             }
 
             var line = new StringBuilder("- ");
@@ -164,15 +188,11 @@ public static class TranscriptSummaryBuilder
                 line.Append(label).Append(": ");
             }
 
-            // The parser retains a quote in Text at its original position, using ordinary
-            // quotation marks. It has already passed the explicit quote check above; adding
-            // Quote again would duplicate the words and break quotes embedded in a sentence.
+            // Keep the verified guillemets in generated notes so later passes can quote the
+            // same words and have them checked again.
             line.Append(claim.Text);
 
-            line.Append(" [").AppendJoin(", ", claim.Citations.Select(c =>
-                c.StartSegment == c.EndSegment
-                    ? FormattableString.Invariant($"S{c.StartSegment}")
-                    : FormattableString.Invariant($"S{c.StartSegment}-S{c.EndSegment}"))).Append(']');
+            line.Append(" [").AppendJoin(", ", labels.Distinct(StringComparer.Ordinal)).Append(']');
             lines.Add(line.ToString());
         }
 
@@ -200,30 +220,20 @@ public static class TranscriptSummaryBuilder
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(shownEvidence);
-        var allowed = shownEvidence.OrderBy(w => w.FirstSegment).ThenBy(w => w.LastSegment).ToArray();
-        var claims = answer.Lead is { } lead
-            ? new[] { lead }.Concat(answer.Bullets)
-            : answer.Bullets;
+        var validation = CitationValidator.Validate(answer, document, shownEvidence: shownEvidence, summaryNotesOnly: true);
+        var claims = validation.Lead is { } lead
+            ? validation.Bullets.Prepend(lead)
+            : validation.Bullets;
         foreach (var claim in claims)
         {
-            var resolved = CitationValidator.Resolve(claim, document);
-            if (resolved.QuoteFound == false)
+            if (claim.Citations.Where(c => !c.Citation.IsUncitedMarker).Any(c => !c.Check.CanAnchor))
             {
-                throw new InvalidOperationException("The final summary quotes words that do not match its cited original transcript spans.");
+                throw new InvalidOperationException("The final summary contains a citation that does not resolve to a shown source inside the original recording.");
             }
 
-            foreach (var citation in resolved.Citations.Where(c => !c.Citation.IsUncitedMarker))
+            if (claim.QuoteFound == false || claim.HasUnverifiedTime)
             {
-                if (!citation.Check.Resolves || !citation.Check.NonEmpty || !citation.Check.WithinDuration)
-                {
-                    throw new InvalidOperationException("The final summary contains a citation that does not resolve to speech inside the original recording.");
-                }
-
-                if (!WasShown(citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value, allowed))
-                {
-                    throw new InvalidOperationException(
-                        $"Final summary citation [{citation.Citation.Raw}] includes source segments not shown to this synthesis pass.");
-                }
+                throw new InvalidOperationException("The final summary quotes words or times that do not match its cited original transcript spans.");
             }
         }
     }
@@ -307,32 +317,6 @@ public static class TranscriptSummaryBuilder
     private static TranscriptSummaryNote Combine(IReadOnlyList<TranscriptSummaryNote> notes) => new(
         string.Join("\n\n", notes.Select(n => n.Text)),
         notes.SelectMany(n => n.Evidence).DistinctBy(w => (w.FirstSegment, w.LastSegment)).ToArray());
-
-    private static bool WasShown(int first, int last, IReadOnlyList<TranscriptWindow> allowed)
-    {
-        var next = first;
-        foreach (var window in allowed)
-        {
-            if (window.LastSegment < next)
-            {
-                continue;
-            }
-
-            if (window.FirstSegment > next)
-            {
-                return false;
-            }
-
-            if (window.LastSegment >= last)
-            {
-                return true;
-            }
-
-            next = window.LastSegment + 1;
-        }
-
-        return false;
-    }
 
     private static void ValidateReservedMarks(string raw)
     {

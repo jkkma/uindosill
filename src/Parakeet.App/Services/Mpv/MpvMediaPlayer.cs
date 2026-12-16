@@ -43,7 +43,7 @@ namespace Parakeet.App.Services.Mpv;
 /// on a real machine, and <c>docs/UNPROVEN.md</c> records what that has and has not established.
 /// </para>
 /// </remarks>
-public sealed unsafe class MpvMediaPlayer : IMediaPlayer
+public sealed class MpvMediaPlayer : IMediaPlayer
 {
     /// <summary>How long a load may take before Open stops waiting and calls it a failure.</summary>
     private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(20);
@@ -59,8 +59,10 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
     private readonly Thread _eventThread;
     private readonly Thread _renderThread;
     private readonly AutoResetEvent _renderWake = new(false);
-    private readonly ManualResetEventSlim _loaded = new(false);
     private readonly GCHandle _self;
+
+    /// <summary>Serializes file ownership with the event thread, including cancellation and teardown.</summary>
+    private readonly object _loadLock = new();
 
     /// <summary>Guards the front buffer and everything describing it.</summary>
     private readonly object _frameLock = new();
@@ -71,7 +73,9 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
     private FrameBuffer _back;
     private bool _hasFrame;
 
-    private volatile string? _loadError;
+    private TaskCompletionSource? _loading;
+    private long _playlistEntry;
+    private volatile string? _path;
     private volatile bool _fileLoaded;
     private volatile bool _stopping;
     private (int Width, int Height) _requestedBox;
@@ -86,7 +90,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         public nuint Capacity;
     }
 
-    public MpvMediaPlayer()
+    public unsafe MpvMediaPlayer()
     {
         // The SW render API arrived with client API 2.0 (mpv 0.33). A vendored build older than
         // that would fail at render-context creation with a worse message than this one.
@@ -197,20 +201,20 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         }
     }
 
-    public string? Path { get; private set; }
+    public string? Path => _path;
 
     public TimeSpan Duration =>
-        mpv_get_property_double(_handle, "duration", FormatDouble, out var seconds) >= 0
+        Path is not null && mpv_get_property_double(_handle, "duration", FormatDouble, out var seconds) >= 0
             ? TimeSpan.FromSeconds(seconds)
             : TimeSpan.Zero;
 
     public TimeSpan Position =>
-        mpv_get_property_double(_handle, "time-pos", FormatDouble, out var seconds) >= 0
+        Path is not null && mpv_get_property_double(_handle, "time-pos", FormatDouble, out var seconds) >= 0
             ? TimeSpan.FromSeconds(Math.Max(0, seconds))
             : TimeSpan.Zero;
 
     public bool IsPlaying =>
-        _fileLoaded
+        Path is not null && _fileLoaded
         && mpv_get_property_flag(_handle, "pause", FormatFlag, out var paused) >= 0
         && paused == 0;
 
@@ -222,7 +226,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
     /// audio-display=no.
     /// </summary>
     public bool HasVideo =>
-        _fileLoaded
+        Path is not null && _fileLoaded
         && mpv_get_property_int64(_handle, "dwidth", FormatInt64, out var width) >= 0
         && width > 0;
 
@@ -239,10 +243,12 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
 
     public event Action? FrameReady;
 
-    public void Open(string path)
+    public void Open(string path) => OpenAsync(path, CancellationToken.None).GetAwaiter().GetResult();
+
+    public async Task OpenAsync(string path, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // A link is handed straight to mpv, which resolves it through yt-dlp and streams it. That
         // is the whole of video-from-a-link: the file on disk beside it is the audio the transcript
@@ -261,48 +267,101 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
                 Tools.BundledTools.DescribeUnavailable() ?? "Uindosill cannot open links.");
         }
 
-        Close();
-
         // Resolving a link is a network round trip through a Python process, which is a different
         // order of wait from opening a file. Twenty seconds is generous for a file and tight for a
         // slow connection, so a link gets its own bound.
         var timeout = isUrl ? OpenUrlTimeout : OpenTimeout;
 
-        _loaded.Reset();
-        _loadError = null;
-
-        SetProperty("pause", "yes");
-        Command("loadfile", path, "replace");
-
-        // Synchronous on purpose: the interface promises that a file Open returned for is open,
-        // with a duration, and every failure is an exception rather than a state to poll. The
-        // wait is on the event thread's FILE_LOADED or END_FILE, and twenty seconds is not a
-        // number any local file should meet.
-        if (!_loaded.Wait(timeout))
+        var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
         {
-            Command("stop");
+            lock (_loadLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                StopFile();
+                _loading = loading;
+
+                // Append without starting so the entry ID is known even for a file that fails
+                // immediately. A late END_FILE from an abandoned URL belongs to its old ID.
+                SetProperty("pause", "yes");
+                var result = Command("loadfile", path, "append");
+                if (result < 0)
+                {
+                    throw new PlaybackException(ErrorText(result));
+                }
+
+                result = mpv_get_property_int64(_handle, "playlist/0/id", FormatInt64, out _playlistEntry);
+                if (result >= 0)
+                {
+                    result = Command("playlist-play-index", "0");
+                }
+
+                if (result < 0)
+                {
+                    throw new PlaybackException(ErrorText(result));
+                }
+            }
+
+            await loading.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+
+            lock (_loadLock)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(_loading, loading))
+                {
+                    throw new OperationCanceledException();
+                }
+
+                _path = path;
+                _loading = null;
+            }
+        }
+        catch (TimeoutException)
+        {
             throw new PlaybackException(
                 $"'{Describe(path)}' did not finish opening within {timeout.TotalSeconds:0} seconds.");
         }
-
-        if (_loadError is { } reason)
+        catch (PlaybackException ex)
         {
-            throw new PlaybackException($"Could not play '{Describe(path)}'. {reason}.");
+            throw new PlaybackException($"Could not play '{Describe(path)}'. {ex.Message}.", ex);
         }
-
-        Path = path;
+        finally
+        {
+            lock (_loadLock)
+            {
+                if (ReferenceEquals(_loading, loading))
+                {
+                    StopFile();
+                }
+            }
+        }
     }
 
     public void Close()
     {
-        if (_disposed || Path is null && !_fileLoaded)
+        lock (_loadLock)
+        {
+            if (!_disposed)
+            {
+                StopFile();
+            }
+        }
+    }
+
+    private void StopFile()
+    {
+        if (_playlistEntry == 0 && _loading is null)
         {
             return;
         }
 
+        _loading?.TrySetCanceled();
+        _loading = null;
+        _playlistEntry = 0;
+        _path = null;
         Command("stop");
         _fileLoaded = false;
-        Path = null;
 
         lock (_frameLock)
         {
@@ -368,7 +427,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         }
     }
 
-    public bool TryCopyFrame(IntPtr destination, int destinationRowBytes, int destinationWidth, int destinationHeight)
+    public unsafe bool TryCopyFrame(IntPtr destination, int destinationRowBytes, int destinationWidth, int destinationHeight)
     {
         lock (_frameLock)
         {
@@ -395,14 +454,22 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         }
     }
 
-    public void Dispose()
+    public unsafe void Dispose()
     {
-        if (_disposed)
+        lock (_loadLock)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
+            _disposed = true;
+            _loading?.TrySetCanceled();
+            _loading = null;
+            _playlistEntry = 0;
+            _path = null;
+            _fileLoaded = false;
+        }
 
         // quit, then join the event thread: the event loop exits on the SHUTDOWN event, which is
         // how the header wants a multi-threaded teardown sequenced — no thread may still be in
@@ -434,7 +501,6 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
 
         _self.Free();
         _renderWake.Dispose();
-        _loaded.Dispose();
     }
 
     /// <summary>mpv's update callback: set the render thread's alarm and get out, as the header
@@ -450,6 +516,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
 
     private void EventLoop()
     {
+        long playingEntry = 0;
         while (true)
         {
             var eventPointer = mpv_wait_event(_handle, timeoutSeconds: -1);
@@ -460,9 +527,19 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
                 case EventShutdown:
                     return;
 
+                case EventStartFile:
+                    playingEntry = Marshal.ReadInt64(Marshal.ReadIntPtr(eventPointer, 16));
+                    break;
+
                 case EventFileLoaded:
-                    _fileLoaded = true;
-                    _loaded.Set();
+                    lock (_loadLock)
+                    {
+                        if (playingEntry == _playlistEntry)
+                        {
+                            _fileLoaded = true;
+                            _loading?.TrySetResult();
+                        }
+                    }
                     break;
 
                 case EventEndFile:
@@ -470,16 +547,27 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
                     // copied out here: why it ended, and mpv's own words when that is an error.
                     var data = Marshal.ReadIntPtr(eventPointer, 16);
                     var reason = Marshal.ReadInt32(data);
+                    lock (_loadLock)
+                    {
+                        if (Marshal.ReadInt64(data, 8) != _playlistEntry)
+                        {
+                            break;
+                        }
 
-                    if (reason == EndFileError)
-                    {
-                        _loadError = ErrorText(Marshal.ReadInt32(data, 4));
-                        _fileLoaded = false;
-                        _loaded.Set();
-                    }
-                    else if (reason is EndFileStop or EndFileQuit)
-                    {
-                        _fileLoaded = false;
+                        if (reason == EndFileError)
+                        {
+                            _fileLoaded = false;
+                            _loading?.TrySetException(new PlaybackException(ErrorText(Marshal.ReadInt32(data, 4))));
+                        }
+                        else if (reason == EndFileRedirect)
+                        {
+                            _playlistEntry = Marshal.ReadInt64(data, 16);
+                        }
+                        else if (reason is EndFileStop or EndFileQuit)
+                        {
+                            _fileLoaded = false;
+                            _loading?.TrySetException(new PlaybackException("Playback stopped before the file opened"));
+                        }
                     }
 
                     break;
@@ -505,7 +593,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         }
     }
 
-    private void RenderFrame()
+    private unsafe void RenderFrame()
     {
         // The display size, not the storage size: dwidth/dheight carry the aspect correction for
         // anamorphic files, and they exist only while a video track is configured — their absence
@@ -588,7 +676,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
         _ = mpv_set_property_string(_handle, name, value);
     }
 
-    private void Command(params string[] arguments)
+    private unsafe int Command(params string[] arguments)
     {
         var pointers = new IntPtr[arguments.Length + 1];
 
@@ -601,7 +689,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
 
             fixed (IntPtr* args = pointers)
             {
-                _ = mpv_command(_handle, args);
+                return mpv_command(_handle, args);
             }
         }
         finally
@@ -622,7 +710,7 @@ public sealed unsafe class MpvMediaPlayer : IMediaPlayer
             ? uri.Host
             : System.IO.Path.GetFileName(path);
 
-    private static void FreeBuffer(ref FrameBuffer buffer)
+    private static unsafe void FreeBuffer(ref FrameBuffer buffer)
     {
         if (buffer.Pixels != IntPtr.Zero)
         {

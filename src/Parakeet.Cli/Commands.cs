@@ -800,7 +800,7 @@ internal static class Commands
     public static readonly CommandSpec Retrieve = new()
     {
         Name = "retrieve",
-        Summary = "Search a transcript the way the Ask panel does: ranked windows with citation ids.",
+        Summary = "Show the cited evidence windows for a standalone retrieval-mode Ask question.",
         Positionals = "<transcript.json>",
         Options =
         [
@@ -819,33 +819,35 @@ internal static class Commands
                 Short = 'k',
                 TakesValue = true,
                 ValueName = "n",
-                Help = "Windows returned per question, best first. Default 10 for reading; the Ask panel " +
-                       "hands the model its top 8, and the recall harness passes -k 8 to match it.",
+                Help = "Maximum windows per question. Defaults to 8 for Ask evidence and 10 for the BM25 baselines.",
+            },
+            new OptionSpec
+            {
+                Name = "bm25",
+                Help = "Use the historical BM25 baseline with overlapping 60 s windows, highest score first.",
             },
             new OptionSpec
             {
                 Name = "wide",
-                Help = "The 120 s window variant docs/V2-ASK-THE-TRANSCRIPT.md's decision 3 names for " +
-                       "comparison runs, instead of the ~60 s default the panel uses.",
+                Help = "Use the historical BM25 comparison with overlapping 120 s windows.",
             },
             new OptionSpec
             {
                 Name = "json",
-                Help = "Machine-readable output: per question, the ranked windows with citation ids, segment " +
-                       "ranges, times and scores.",
+                Help = "Machine-readable output: selected windows in output order with citation ids, ranges, " +
+                       "times and BM25 scores in baseline modes.",
             },
             Help,
         ],
         Details =
-            "The transcript is the .json this tool wrote. It is cut into the same overlapping windows the Ask panel\n" +
-            "retrieves evidence from, indexed by the same tokenizer and scored by the same BM25, so what this prints\n" +
-            "is what the panel's language model would have been shown, which is what makes a recall figure measured\n" +
-            "through it a figure about the product. scripts/measure-answers.ps1 is the consumer: it scores these hits\n" +
-            "against the labelled CSB384 question set at the panel's own evidence depth (-k 8).\n\n" +
+            "The transcript is the .json this tool wrote. By default this uses Ask's topic selection, character\n" +
+            "budget and non-overlapping windows, in the order the prompt presents them. It selects evidence for\n" +
+            "retrieval mode without chat history or automatic whole-recording routing. scripts/measure-answers.ps1\n" +
+            "scores these windows against labelled gold ranges at Ask's default evidence depth (-k 8).\n\n" +
             "A window's citation id (S12, or S12-S20 for a run) is a 1-based position in the transcript's segments\n" +
             "array, so it is only meaningful against the transcript searched. A question no window matches returns an\n" +
             "empty list and exit code 0: empty retrieval is the abstain path's input, not an error.\n\n" +
-            "One honest caveat: this reads the written file, whose times carry three decimals, where the panel holds\n" +
+            "This reads the written file, whose times carry three decimals, where the panel holds\n" +
             "raw ticks: a segment whose midpoint sits exactly on a window edge can fall on the other side of it, so\n" +
             "window membership matches the panel's for the file, not necessarily for the live session that wrote it.\n\n" +
             "No model runs here and none is needed: this is tier 0 of the register's decision 3, the tier that is\n" +

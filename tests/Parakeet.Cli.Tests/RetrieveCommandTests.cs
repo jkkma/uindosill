@@ -7,10 +7,8 @@ namespace Parakeet.Cli.Tests;
 
 /// <summary>
 /// Drives <c>uindosill retrieve</c> through the real entry point against transcript files on
-/// disk. The verb exists so the lab's recall figure measures the product's own index — the same
-/// windows, tokenizer and BM25 the Ask panel retrieves evidence with — so what these tests hold
-/// is the seam: the panel's construction reachable from a script, hits carrying resolvable
-/// citation ids, and empty retrieval arriving as a real answer rather than an error.
+/// disk. The default reproduces Ask's prompt evidence and the historical BM25 modes keep
+/// their scores. Both report resolvable citation ids and allow empty results.
 /// </summary>
 public class RetrieveCommandTests
 {
@@ -95,12 +93,13 @@ public class RetrieveCommandTests
         using var h = new Harness();
         var transcript = h.WriteTranscript("talk.json", ThreeTopics());
 
-        var exit = await h.RunAsync("retrieve", transcript, "-q", "what was said about axolotl conservation?", "--json");
+        var exit = await h.RunAsync("retrieve", transcript, "-q", "what was said about axolotl conservation?", "--bm25", "--json");
 
         Assert.Equal(ExitCodes.Success, exit);
         using var parsed = JsonDocument.Parse(h.Out.ToString());
         var root = parsed.RootElement;
         Assert.Equal(3, root.GetProperty("segments").GetInt32());
+        Assert.Equal("bm25", root.GetProperty("selection").GetString());
         Assert.Equal(10, root.GetProperty("top").GetInt32());
 
         var hits = root.GetProperty("results")[0].GetProperty("hits");
@@ -113,6 +112,33 @@ public class RetrieveCommandTests
         Assert.Equal(60, best.GetProperty("startSec").GetDouble());
         Assert.Equal(70, best.GetProperty("endSec").GetDouble());
         Assert.True(best.GetProperty("score").GetDouble() > 0);
+    }
+
+    [Fact]
+    public async Task DefaultOutputMatchesAsksSparsePassagesInPromptOrder()
+    {
+        using var h = new Harness();
+        var transcript = h.WriteTranscript("sparse.json", new TranscriptDocument
+        {
+            AudioDuration = TimeSpan.FromSeconds(610),
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "Budget." },
+                new() { Start = TimeSpan.FromSeconds(240), End = TimeSpan.FromSeconds(250), Text = "Budget proposal due tomorrow." },
+                new() { Start = TimeSpan.FromSeconds(600), End = TimeSpan.FromSeconds(610), Text = "The meeting ended." },
+            ],
+        });
+
+        var exit = await h.RunAsync("retrieve", transcript, "-q", "What did they say about the budget?", "--json");
+
+        Assert.Equal(ExitCodes.Success, exit);
+        using var parsed = JsonDocument.Parse(h.Out.ToString());
+        var root = parsed.RootElement;
+        Assert.Equal("ask", root.GetProperty("selection").GetString());
+        Assert.Equal(8, root.GetProperty("top").GetInt32());
+        var hits = root.GetProperty("results")[0].GetProperty("hits").EnumerateArray().ToArray();
+        Assert.Equal(["S1", "S2"], hits.Select(hit => hit.GetProperty("citation").GetString()));
+        Assert.All(hits, hit => Assert.Equal(JsonValueKind.Null, hit.GetProperty("score").ValueKind));
     }
 
     [Fact]

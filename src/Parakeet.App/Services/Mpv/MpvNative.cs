@@ -39,6 +39,7 @@ internal static unsafe partial class MpvNative
 
     // ── mpv_event_id ────────────────────────────────────────────────────────────────────────
     internal const int EventShutdown = 1;
+    internal const int EventStartFile = 6;
     internal const int EventEndFile = 7;
     internal const int EventFileLoaded = 8;
 
@@ -47,6 +48,7 @@ internal static unsafe partial class MpvNative
     internal const int EndFileStop = 2;
     internal const int EndFileQuit = 3;
     internal const int EndFileError = 4;
+    internal const int EndFileRedirect = 5;
 
     // ── mpv_render_param_type ───────────────────────────────────────────────────────────────
     internal const int RenderParamInvalid = 0;

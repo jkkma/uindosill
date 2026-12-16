@@ -31,6 +31,12 @@ public static class TopicWindowSelector
 
     private static readonly string[] DecisionTerms = ["decide", "decides", "decided", "deciding", "decision", "decisions"];
 
+    private static readonly Dictionary<string, string> IssuePlurals = new(StringComparer.Ordinal)
+    {
+        ["problem"] = "problems", ["issue"] = "issues", ["risk"] = "risks",
+        ["challenge"] = "challenges", ["concern"] = "concerns", ["obstacle"] = "obstacles",
+    };
+
     private static readonly HashSet<string> DecisionQuestionWords = new(StringComparer.Ordinal)
     {
         "make", "makes", "made", "making", "reach", "reaches", "reached", "reaching",
@@ -52,10 +58,11 @@ public static class TopicWindowSelector
     /// <param name="referenceGroups">The complete support for each remembered claim, in priority order.</param>
     /// <param name="measureText">Optional weighted measure for budgeting transcript text by script.</param>
     /// <param name="additionalSpeakerWindows">Previously uncited speech by the referenced speaker, ordered by closeness to the previous answer.</param>
+    /// <param name="speakerRelevance">Optional preference for topic hits by or referring to a previously identified speaker.</param>
     public static IReadOnlyList<TranscriptWindow> Select(
         IReadOnlyList<TranscriptWindow> cover, string question, int budgetChars, int maxWindows = 12,
         IReadOnlyList<IReadOnlyList<TranscriptWindow>>? referenceGroups = null, Func<string, int>? measureText = null,
-        IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null)
+        IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null, Func<TranscriptWindow, int>? speakerRelevance = null)
     {
         ArgumentNullException.ThrowIfNull(cover);
         ArgumentNullException.ThrowIfNull(question);
@@ -89,7 +96,12 @@ public static class TopicWindowSelector
         var hasReferences = groups.Length > 0 || newSpeech.Length > 0;
         var queryTerms = SearchTokenizer.QueryTerms(question);
         var allTerms = queryTerms.Distinct(StringComparer.Ordinal).ToArray();
-        var terms = allTerms.Where(term => !QuestionWords.Contains(term)).ToArray();
+        var hasIssueTerm = allTerms.Any(term => IssuePlurals.ContainsKey(term) || IssuePlurals.ContainsValue(term));
+        var asksWhatCameUp = hasIssueTerm && queryTerms.Take(queryTerms.Count - 1).Select((term, index) => (term, index))
+            .Any(item => item.term is "came" or "come" && queryTerms[item.index + 1] == "up");
+        var terms = allTerms.Where(term => !QuestionWords.Contains(term)
+            && !(asksWhatCameUp && term is "came" or "come" or "up"))
+            .Select(term => IssuePlurals.ContainsValue(term) ? term[..^1] : term).Distinct(StringComparer.Ordinal).ToArray();
         if (terms.Length == 0 && !hasReferences)
         {
             terms = allTerms;
@@ -111,12 +123,15 @@ public static class TopicWindowSelector
             expandedTerms = coverageTerms.Length == 0 ? DecisionTerms : lexicalTerms.Concat(DecisionTerms).ToArray();
         }
 
+        expandedTerms = expandedTerms.Concat(expandedTerms.Where(IssuePlurals.ContainsKey).Select(term => IssuePlurals[term]))
+            .ToArray();
         var fineHits = new Bm25Retriever(windows).RetrieveTerms(expandedTerms, windows.Length);
         var fineScores = fineHits.ToDictionary(hit => hit.Window.CitationId, hit => hit.Score);
         var termSets = windows.Select(window => SearchTokenizer.IndexTerms(window.Text)
             .ToHashSet(StringComparer.Ordinal)).ToArray();
 
         var windowCoverage = termSets.Select(set => Coverage(set.Contains)).ToArray();
+        var speakerPriority = windows.Select(window => speakerRelevance?.Invoke(window) ?? 0).ToArray();
         var costs = windows.Select(window =>
             (long)(measureText?.Invoke(window.Text) ?? window.Text.Length) + window.CitationId.Length + 4).ToArray();
         var referenced = new HashSet<int>();
@@ -170,6 +185,15 @@ public static class TopicWindowSelector
             }
         }
 
+        // Reserve a matching window attributable to the requested speaker before another
+        // passage spends the budget on a different voice. An indirect report can also match.
+        if (speakerRelevance is not null)
+        {
+            RankWindows(Enumerable.Range(0, windows.Length))
+                .Where(index => speakerPriority[index] > 0 && windowCoverage[index].Total > 0)
+                .Any(TryAdd);
+        }
+
         var passages = windows.Select((window, index) => (window, index))
             .GroupBy(item => (long)Math.Floor(item.window.Start.TotalSeconds / PassageSeconds))
             .Select(group => new Passage(group.Select(item => item.index).ToArray(), windows))
@@ -196,7 +220,8 @@ public static class TopicWindowSelector
             return [];
         }
 
-        foreach (var item in ranked.Where(item => item.Coverage == ranked[0].Coverage))
+        var bestPassages = ranked.TakeWhile(item => item.Coverage == ranked[0].Coverage).ToArray();
+        foreach (var item in bestPassages)
         {
             if (selected.Count == maxWindows)
             {
@@ -205,7 +230,7 @@ public static class TopicWindowSelector
 
             // Start at actual matching evidence, so a tight allowance never spends itself on
             // context while dropping the line that made this passage relevant.
-            var anchor = RankWindows(item.Passage.Indices).First();
+            var anchor = RankWindows(item.Passage.Indices).First(index => windowCoverage[index].Total > 0);
             var first = item.Passage.Indices[0];
             var last = item.Passage.Indices[^1];
             if (first > 0 && windows[first].Start - windows[first - 1].End <= TimeSpan.FromSeconds(BoundarySeconds))
@@ -262,6 +287,19 @@ public static class TopicWindowSelector
             }
         }
 
+        // A second direct hit can be in the same five-minute bucket and still be separated
+        // by silence or a window that did not fit. Add the hit, without spanning the gap.
+        foreach (var index in RankWindows(bestPassages.SelectMany(item => item.Passage.Indices))
+            .Where(index => windowCoverage[index].Total > 0 && !selected.Contains(index)))
+        {
+            if (selected.Count == maxWindows)
+            {
+                break;
+            }
+
+            TryAdd(index);
+        }
+
         if (selected.Count == 0)
         {
             throw new InvalidOperationException(
@@ -277,12 +315,14 @@ public static class TopicWindowSelector
         {
             // Count decision inflections as one concept, then favour substantive matches
             // on ties. The topic can appear anywhere, as in "what pricing decision".
-            var lexical = coverageTerms.Count(contains);
+            var lexical = coverageTerms.Count(term => contains(term)
+                || (IssuePlurals.TryGetValue(term, out var plural) && contains(plural)));
             return (lexical + (decisionQuery && DecisionTerms.Any(contains) ? 1 : 0), decisionQuery ? lexical : 0);
         }
 
         IOrderedEnumerable<int> RankWindows(IEnumerable<int> candidates) => candidates
-            .OrderByDescending(index => windowCoverage[index])
+            .OrderByDescending(index => speakerPriority[index])
+            .ThenByDescending(index => windowCoverage[index])
             .ThenByDescending(referenced.Contains)
             .ThenByDescending(index => fineScores.GetValueOrDefault(windows[index].CitationId))
             .ThenBy(index => index);

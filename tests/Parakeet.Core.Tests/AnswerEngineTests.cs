@@ -67,7 +67,7 @@ public class AnswerEngineTests
             TranscriptWindowBuilder.FromRun(transcript, 1, 2),
             TranscriptWindowBuilder.FromRun(transcript, 3, 3),
         };
-        Assert.Equal("Alice: Statement We will not. Ship Friday. Bob: ship on Friday.", evidence[0].Text);
+        Assert.Equal("Alice: Statement We will not. Bob: Ship Friday. ship on Friday.", evidence[0].Text);
 
         await using var engine = new FakeAnswerEngine();
         await engine.LoadAsync();
@@ -93,7 +93,7 @@ public class AnswerEngineTests
 
         // The quote came from the cited span, so the strictest check the validator has is
         // exercised end to end — QuoteMatches, not merely null.
-        Assert.Equal("We will not", answer.Bullets[0].Quote);
+        Assert.Equal("We will not.", answer.Bullets[0].Quote);
         Assert.Equal("次の会議は金曜日に開きます。", answer.Bullets[1].Quote);
         Assert.All(validation.Bullets.Take(2), bullet => Assert.True(bullet.QuoteFound));
 
@@ -103,8 +103,8 @@ public class AnswerEngineTests
         var sectionText = await Collect(engine, request with { Mode = AnswerMode.MapReduce, SummaryStage = SummaryStage.Section });
         var notes = TranscriptSummaryBuilder.CreateNote(sectionText, transcript, evidence);
         Assert.Equal(evidence, notes.Evidence);
-        Assert.Contains("“We will not” [S1-S2]", notes.Text, StringComparison.Ordinal);
-        Assert.Contains("“次の会議は金曜日に開きます。” [S3]", notes.Text, StringComparison.Ordinal);
+        Assert.Contains("«We will not.» [S1-S2]", notes.Text, StringComparison.Ordinal);
+        Assert.Contains("«次の会議は金曜日に開きます。» [S3]", notes.Text, StringComparison.Ordinal);
     }
 
     [Fact]
