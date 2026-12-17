@@ -612,7 +612,7 @@ public class EndToEndTests
     }
 
     [Fact]
-    public async Task AnUnpinnedEntryIsStillFlaggedOnEveryLine()
+    public async Task ModelsListAndVerifyDistinguishUnpinnedFilesFromMatchesAndMismatches()
     {
         // The shipped catalogue is fully pinned, so the flag can only be exercised against an
         // entry that is not. Asserting it against the shipped data would have made this test a
@@ -626,9 +626,19 @@ public class EndToEndTests
                   "family": "parakeet-tdt-0.6b-v3",
                   "displayName": "Unpinned test entry",
                   "quantisation": "q8_0",
-                  "fileName": "test-unpinned.gguf",
-                  "url": "https://example.invalid/test-unpinned.gguf",
-                  "sha256": null,
+                  "directory": "test-unpinned",
+                  "files": [
+                    {
+                      "fileName": "weights.gguf",
+                      "url": "https://example.invalid/weights.gguf",
+                      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    },
+                    {
+                      "fileName": "helper.gguf",
+                      "url": "https://example.invalid/helper.gguf",
+                      "sha256": null
+                    }
+                  ],
                   "verified": false,
                   "license": "CC-BY-4.0",
                   "attributionId": "cohere-transcribe-2.0",
@@ -645,6 +655,22 @@ public class EndToEndTests
 
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("unverified catalogue entry", output, StringComparison.Ordinal);
+        Assert.Contains("no pinned digest for 1 of 2 files", output, StringComparison.Ordinal);
+
+        var model = Assert.Single(catalog.Models);
+        var directory = Directory.CreateDirectory(harness.Context.Store.PathFor(model));
+        var weights = Path.Combine(directory.FullName, "weights.gguf");
+        await File.WriteAllTextAsync(weights, "abc");
+        await File.WriteAllTextAsync(Path.Combine(directory.FullName, "helper.gguf"), "helper");
+
+        exit = await harness.RunAsync("models", "verify", model.Id);
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.EndsWith("1 of 2 files match, 1 unpinned", harness.Out.ToString().TrimEnd(), StringComparison.Ordinal);
+
+        await File.WriteAllTextAsync(weights, "changed");
+        exit = await harness.RunAsync("models", "verify", model.Id);
+        Assert.Equal(ExitCodes.RuntimeError, exit);
+        Assert.EndsWith("0 of 2 files match, 1 unpinned, 1 MISMATCH", harness.Out.ToString().TrimEnd(), StringComparison.Ordinal);
     }
 
     [Fact]
