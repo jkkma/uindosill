@@ -8,7 +8,7 @@ measured. So the figures get measured here.
 
 What is checked, and against what:
 
-  README.md, AGENTS.md, docs/PHASES.md     "N tests"   the whole suite's total
+  README.md, docs/PHASES.md              "N tests"   the whole suite's total
   docs/PHASES.md                         "N CLI tests"   Parakeet.Cli.Tests alone
   docs/PHASES.md                         "N passed and M skipped"
 
@@ -36,6 +36,8 @@ above. Pass --self-check to exercise that rule against a synthetic tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -54,7 +56,6 @@ TRX_NS = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
 # wrapping puts them.
 CLAIMS: list[tuple[str, str, tuple[str, ...]]] = [
     ("README.md", r"(\d+)\s+tests\b", ("total",)),
-    ("AGENTS.md", r"(\d+)\s+tests\b", ("total",)),
     ("docs/PHASES.md", r"(\d+)\s+tests\b", ("total",)),
     ("docs/PHASES.md", r"(\d+)\s+CLI\s+tests\b", ("Parakeet.Cli.Tests",)),
     ("docs/PHASES.md", r"(\d+)\s+passed\s+and\s+(\d+)\s+skipped", ("passed", "skipped")),
@@ -198,7 +199,7 @@ def _fake_dll(path: Path, *, mtime: float) -> None:
 
 
 def self_check() -> int:
-    """Hold the discovery rules against a synthetic tree, because the real one cannot show them.
+    """Check result discovery and documented counts against a synthetic tree.
 
     Every failure this script guards against needs a working copy in a specific state — a retired
     project's leftovers, a results file older than its assembly — and a checkout is in exactly one
@@ -249,6 +250,20 @@ def self_check() -> int:
         expect("skipped is total minus executed", totals["skipped"] == 1)
         expect("the orphan contributes no per-assembly line", per_project == {"Live.Tests": 7})
 
+        (root / "docs").mkdir()
+        (root / "docs/PHASES.md").write_text(
+            "7 tests, 3 CLI tests, 6 passed and 1 skipped", encoding="utf-8"
+        )
+        expected = {**totals, "Parakeet.Cli.Tests": 3}
+        for text, status in [("7 tests", 0), ("6 tests", 1), ("no count", 1)]:
+            (root / "README.md").write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                result = check_claims(root, expected)
+            expect(
+                f"README.md with '{text}' is {'accepted' if status == 0 else 'rejected'}",
+                result == status and "README.md" in output.getvalue(),
+            )
+
         expect("results newer than their assembly are not stale", stale_trx(files) == [])
 
         # The live assembly is rebuilt: the guard from 7abad16 must still fire.
@@ -290,7 +305,7 @@ def main() -> int:
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="exercise the TRX discovery rules against a synthetic tree and exit",
+        help="check TRX discovery and documented counts against a synthetic tree and exit",
     )
     args = parser.parse_args()
 
@@ -342,8 +357,6 @@ def main() -> int:
         )
         return 1
 
-    expected = {**totals, **per_project}
-
     print(
         f"{totals['total']} tests: {totals['passed']} passed, {totals['skipped']} skipped, "
         f"{totals['failed']} failed, across {len(files)} assemblies"
@@ -352,11 +365,15 @@ def main() -> int:
         print(f"  {count:>5}  {name}")
     print()
 
+    return check_claims(ROOT, {**totals, **per_project})
+
+
+def check_claims(root: Path, expected: dict[str, int]) -> int:
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     failures = 0
 
     for relative, pattern, counters in CLAIMS:
-        path = ROOT / relative
+        path = root / relative
         text = path.read_text(encoding="utf-8")
         matches = list(re.finditer(pattern, text))
 

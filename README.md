@@ -175,8 +175,8 @@ A Linux x64 build can transcribe WAV files with a matching native directory.
 Only the model download requires a network connection. No API key is needed for ASR.
 
 For a container with no toolchain, [`scripts/cloud-setup.sh`](scripts/cloud-setup.sh) provisions
-SDK 10.0.400 and PowerShell 7.6.4. [`AGENTS.md`](AGENTS.md) lists the complete manual checks;
-`pwsh scripts/lab.ps1` lists the available vendoring and measurement tasks.
+SDK 10.0.400 and PowerShell 7.6.4. See the [CI workflow](.github/workflows/ci.yml) for automated
+checks. Run `pwsh scripts/lab.ps1` to list the available vendoring and measurement tasks.
 
 To build the Windows installers, use PowerShell 7 on Windows x64 with Python 3.12 on PATH.
 Stage the pinned compiler once, then run the same packaging script used by the release workflow.
@@ -254,7 +254,7 @@ transcript, subtitles preserve the full text with segment timing.
 | [Architecture](docs/ARCHITECTURE.md) — boundaries, contracts and pipeline | [Engine choice](docs/ENGINE-CHOICE.md) · [Native binaries](docs/NATIVE-BINARIES.md) |
 | [Measurements and open questions](docs/UNPROVEN.md) — evidence with its limits | [Failure catalogue](docs/GOTCHAS.md) · [Phase history](docs/PHASES.md) |
 | [Models](docs/MODELS.md) — coverage, downloads, pins and verification | [Ask the transcript](docs/V2-ASK-THE-TRANSCRIPT.md) · [Future dictation](docs/V3-DICTATION.md) |
-| [Licensing](docs/LICENSING.md) — distribution and model obligations | [Third-party notices](NOTICE.md) · [Working agreement](AGENTS.md) |
+| [Licensing](docs/LICENSING.md) — distribution and model obligations | [Third-party notices](NOTICE.md) |
 
 ## Licence
 

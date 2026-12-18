@@ -564,10 +564,9 @@ def manifest_digests(variant: Path) -> dict | None:
 def checkpoint_phrase(result: dict) -> str:
     """Which weights produced a score, for the summary rather than only the JSON.
 
-    `summary.md` is what the Drive route carries between machines (`AGENTS.md` § *Where output
-    goes*), and `translation-quality.json` is not, so a summary naming only its variant directory
-    arrives on the other machine unable to say which checkpoint the number describes — `fp32` is a
-    layout, not an identity. Shared with `measure-cascade.py` so the two summaries say it alike.
+    The Drive route copies `summary.md` between machines and leaves `translation-quality.json`
+    local. The summary must identify the checkpoint because a variant directory such as `fp32`
+    only describes the layout. Shared with `measure-cascade.py` so the two summaries say it alike.
 
     Absent rather than guessed when no manifest describes the variant — see `manifest_model`.
     """

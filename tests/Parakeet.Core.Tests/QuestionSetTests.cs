@@ -13,9 +13,8 @@ namespace Parakeet.Core.Tests;
 /// is labelled rather than a template — the composition it promised and the transcript pin filled
 /// in, because a segment id is only meaningful against one transcript.
 ///
-/// Nothing here needs a transcript, weights, or a model. When the pinned transcript is present on
-/// a machine, the lab script checks ranges against it; the suite does not, so that CI stays exactly
-/// what AGENTS.md says it is.
+/// This test runs without a transcript, weights, or a model. The lab script checks ranges
+/// against the pinned transcript when it is available.
 /// </summary>
 public class QuestionSetTests
 {

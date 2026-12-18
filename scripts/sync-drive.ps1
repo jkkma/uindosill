@@ -17,9 +17,8 @@
     bytes agree.
 
     **No URL and no file id appears here, or in anything this prints.** This repository is public.
-    Remote paths are folder *names* under a configured remote, which is all rclone needs; see
-    `AGENTS.md` for the transfer policy. If a future edit wants to paste an id in to disambiguate
-    something, the answer is to rename the folder instead.
+    Remote paths use folder *names* under a configured remote. If two names are ambiguous,
+    rename one of the folders.
 
     **One-time setup, per machine** — this cannot be scripted, because it ends in a browser:
 
@@ -220,16 +219,14 @@ function Assert-LocalPath([string] $Path, [string] $What) {
 switch ($PSCmdlet.ParameterSetName) {
 
     'Runs' {
-        # Summaries and their JSON, not the transcripts: the transcripts are large, regenerable and
-        # already covered by AGENTS.md's rule about what belongs in a run report.
+        # Copy summaries and their JSON. Large, regenerable transcripts stay on the machine.
         $source = Assert-LocalPath (Join-Path $repo 'runs') 'runs/'
         $target = "$root/runs-$Runs"
 
         # `/README.md` is listed separately because `**/*.md` does not match it: rclone's `**` spans
         # path separators but the pattern still requires one, so it matches at depth one and below
-        # and never at the root. The folder's index lived only on the Drive until that was noticed,
-        # which is exactly the drift AGENTS.md's "keep that folder's README current" is about — so
-        # the index is now `runs/README.md` on the machine, regenerable, and travels with the rest.
+        # and never at the root. The separate rule keeps the local `runs/README.md` index
+        # travelling with the summaries.
         Invoke-Rclone -What "runs/ → runs-$Runs" -Arguments (
             @('copy', $source, $target) + $common +
             @('--include', '**/summary.json', '--include', '**/summary.md', '--include', '**/*.md',

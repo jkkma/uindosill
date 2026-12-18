@@ -104,7 +104,6 @@ jobs:
           python scripts/check-test-counts.py --self-check
           python scripts/check-diariser-auto.py
           python scripts/check-python-launch.py
-          python scripts/check-codex-hooks.py
           python scripts/check-release-assets.py --self-check
 
       - name: Parse every PowerShell script and check the Drive route

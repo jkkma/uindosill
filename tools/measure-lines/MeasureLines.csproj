@@ -7,10 +7,11 @@
     that, because Parakeet.App.Tests runs on the default headless host, whose text shaper is a
     stub with made-up glyph advances. This opens the same window on a Skia-backed headless host,
     so the lines are counted with the embedded typefaces, and exits with the number of blocks
-    that overflow. Not in Uindosill.slnx and not run by CI: run it by hand after any change to
-    the window's copy, as AGENTS.md says.
+    that overflow. This tool runs outside Uindosill.slnx and CI. After changing the window's
+    copy, run it from the repository root.
 
-      dotnet run (with the project flag) tools/measure-lines, in Release; AGENTS.md has the line.
+      cd tools/measure-lines
+      dotnet run -c Release
 
     It inherits Directory.Build.props and Directory.Packages.props from the repository root like
     every other project; Avalonia.Skia comes transitively through Parakeet.App.
