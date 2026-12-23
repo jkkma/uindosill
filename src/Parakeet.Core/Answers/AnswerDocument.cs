@@ -43,12 +43,17 @@ public sealed record AnswerBullet
     /// </summary>
     public string? Quote { get; init; }
 
-    /// <summary>
-    /// The claim also contains quotation marks outside <see cref="Quote"/>'s checked span.
-    /// Those words remain model prose: the parser preserves them for display but the citation
-    /// validator never treats them as part of the one verbatim quote it checks.
-    /// </summary>
+    /// <summary>Additional explicit verbatim spans in the same claim.</summary>
+    public IReadOnlyList<string> AdditionalQuotes { get; init; } = [];
+
+    internal IEnumerable<string> VerbatimQuotes =>
+        Quote is null ? AdditionalQuotes : AdditionalQuotes.Prepend(Quote);
+
+    /// <summary>The claim contains ordinary quotation marks outside its explicit verbatim spans.</summary>
     public bool HasUncheckedQuotedText { get; init; }
+
+    internal IReadOnlyList<string> OrdinaryQuotes { get; init; } = [];
+    internal bool HasUnpairedQuoteMark { get; init; }
 
     public IReadOnlyList<Citation> Citations { get; init; } = [];
 

@@ -20,8 +20,8 @@ namespace Parakeet.App.ViewModels;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The ask's world is one document.</b> On a translated recording that is the English — the
-/// maintainer's decision, 2026-08-24 — and otherwise the transcript as spoken: retrieval,
+/// <b>The ask's world is one document.</b> The reader can choose the original transcript.
+/// The default prefers translation, then tidied speech, then original speech. Retrieval,
 /// evidence, the grammar's ids, quote checks and validation all run over the same
 /// <see cref="TranscriptDocument"/>, and a change of recording clears the conversation, because
 /// its ids are meaningless against any other transcript. A chat is transient by design
@@ -62,7 +62,27 @@ public sealed partial class AskChatViewModel : ObservableObject
     private sealed record ConversationClaim(string Text, IReadOnlyList<SourceRange> Sources, bool IsLead);
 
     private sealed record ConversationTurn(string Question, IReadOnlyList<ConversationClaim> Claims,
-        (string Label, string Name)? Speaker);
+        (string Label, string Name)? Speaker, bool ActorUnresolved);
+
+    private sealed record BroaderSearch(ConversationTurn? Reference, IReadOnlyDictionary<string, string>? Names);
+
+    private sealed class SummaryProgress(IReadOnlyList<IReadOnlyList<TranscriptWindow>> sections)
+    {
+        public List<IReadOnlyList<TranscriptWindow>> Sections { get; } = sections.ToList();
+        public List<TranscriptSummaryNote> Notes { get; } = [];
+        public List<OmittedSummaryRange> Omitted { get; } = [];
+        public int NextSection { get; set; }
+    }
+
+    private sealed record SectionRecovery(AskRequest Request, AnswerEngineSelection Selection,
+        int ContextTokens, SummaryProgress Progress);
+
+    private sealed class SummaryCoverageException(SectionRecovery recovery, string message) : Exception(message)
+    {
+        public SectionRecovery Recovery { get; } = recovery;
+    }
+
+    private sealed record SummaryContinuation(ChatEntryViewModel Entry, SectionRecovery Recovery);
 
     /// <summary>The rename map the evidence caches above were built under; see AskCore.</summary>
     private IReadOnlyDictionary<string, string>? _windowNames;
@@ -109,6 +129,15 @@ public sealed partial class AskChatViewModel : ObservableObject
     /// </summary>
     [ObservableProperty]
     private string? _residencyNotice;
+
+    [ObservableProperty]
+    private string? _conversationNotice;
+
+    [ObservableProperty]
+    private bool _allowIncompleteSummary;
+
+    [ObservableProperty]
+    private bool _useOriginalTranscript;
 
     public AskChatViewModel(
         IAnswerEngineProvider? provider,
@@ -167,6 +196,28 @@ public sealed partial class AskChatViewModel : ObservableObject
 
     public bool IsPanelEnabled => PanelNotice is null;
 
+    public bool CanChooseEvidence => _recording?.Document is not null
+        && (_recording.TranslatedDocument is not null || _recording.TidiedDocument is not null);
+
+    public string EvidenceNotice => _document is { } document
+        ? $"Search uses the {ChatEntryViewModel.EvidenceVersion(document)}. " + (document.IsTranslated
+            ? "Ask in English or choose the original transcript."
+            : "Use words you expect to hear in this recording.")
+        : string.Empty;
+
+    partial void OnUseOriginalTranscriptChanged(bool value) => RefreshDocument();
+
+    partial void OnIsAskingChanged(bool value) => NotifySearchMoreAvailability();
+
+    private void NotifySearchMoreAvailability()
+    {
+        foreach (var entry in Entries)
+        {
+            entry.SearchMoreCommand.NotifyCanExecuteChanged();
+            entry.ContinueSummaryCommand.NotifyCanExecuteChanged();
+        }
+    }
+
     /// <summary>
     /// Moves the chat onto another recording. The conversation clears: its citations were ids
     /// into the transcript that is no longer open, and a chip that seeks the wrong recording is
@@ -199,13 +250,18 @@ public sealed partial class AskChatViewModel : ObservableObject
         // Under the tidy's contract a tidied quote is still spoken words in spoken order; the one
         // place a quoted word may not be what was said is a low-confidence replacement, and the
         // tidied document marks those.
-        var document = _recording?.TranslatedDocument ?? _recording?.TidiedDocument ?? _recording?.Document;
+        var document = UseOriginalTranscript ? _recording?.Document
+            : _recording?.TranslatedDocument ?? _recording?.TidiedDocument ?? _recording?.Document;
         if (recordingChanged || !ReferenceEquals(document, _document))
         {
             // An in-flight ask was built over the document being replaced: its evidence, grammar
             // ids and validation are meaningless against the new one, and letting it finish would
             // refill the index fields below from the old transcript.
             _asking?.Cancel();
+
+            ConversationNotice = Entries.Count == 0 ? null : recordingChanged
+                ? "Chat cleared after switching recordings."
+                : "Chat cleared because the evidence transcript changed.";
 
             _document = document;
             _windows = null;
@@ -219,6 +275,8 @@ public sealed partial class AskChatViewModel : ObservableObject
 
         OnPropertyChanged(nameof(PanelNotice));
         OnPropertyChanged(nameof(IsPanelEnabled));
+        OnPropertyChanged(nameof(CanChooseEvidence));
+        OnPropertyChanged(nameof(EvidenceNotice));
         AskCommand.NotifyCanExecuteChanged();
     }
 
@@ -239,7 +297,7 @@ public sealed partial class AskChatViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(IsAsking))]
     private void Stop() => _asking?.Cancel();
 
-    private async Task AskCore(string question)
+    private async Task AskCore(string question, BroaderSearch? broaderSearch = null, SummaryContinuation? resumeSummary = null)
     {
         if (_document is not { } document || _provider is not { } provider)
         {
@@ -255,9 +313,17 @@ public sealed partial class AskChatViewModel : ObservableObject
             return;
         }
 
-        var entry = new ChatEntryViewModel(question.Trim(), CopyAsync);
-        Entries.Add(entry);
-        OnPropertyChanged(nameof(HasEntries));
+        var entry = resumeSummary?.Entry ?? new ChatEntryViewModel(question.Trim(), CopyAsync);
+        if (resumeSummary is null)
+        {
+            Entries.Add(entry);
+            OnPropertyChanged(nameof(HasEntries));
+        }
+        else
+        {
+            entry.ResumeSummary();
+        }
+        ConversationNotice = null;
         QuestionText = null;
 
         using var cancellation = new CancellationTokenSource();
@@ -266,6 +332,9 @@ public sealed partial class AskChatViewModel : ObservableObject
         _askFinished = finished;
         IsAsking = true;
         var startedAnswer = false;
+        var allowIncompleteSummary = AllowIncompleteSummary;
+        var originalDocument = document;
+        var names = _recording?.RenamedVoices();
 
         try
         {
@@ -282,13 +351,12 @@ public sealed partial class AskChatViewModel : ObservableObject
             // caches are keyed on it: a rename between questions rebuilds the windows rather
             // than answering over labels the reader no longer uses. Naming changes no citation
             // id, no time and no transcript pin, so nothing a chip resolves moves.
-            var names = _recording?.RenamedVoices();
             if (!NamesMatch(_windowNames, names))
             {
                 _windows = null;
                 _retriever = null;
                 _coverWindows = null;
-                _previousTurn = null;
+                RefreshConversationNames(names);
             }
 
             _windowNames = names;
@@ -297,26 +365,59 @@ public sealed partial class AskChatViewModel : ObservableObject
             var citationTranscript = document;
             document = document.WithSpeakerNames(names);
 
+            if (resumeSummary is { } saved)
+            {
+                startedAnswer = true;
+                var (finishedRequest, reply) = await AnswerAsync(saved.Recovery.Request, citationTranscript, names, entry,
+                    provider.ModePreference, allowIncompleteSummary: true, cancellation.Token, saved.Recovery).ConfigureAwait(true);
+                CompleteAnswer(entry, finishedRequest, reply, citationTranscript, names);
+                return;
+            }
+
+            var requestedSpeaker = QuestionRouter.RequestedSpeaker(question)
+                ?? NamedSubjectBeforePronoun(question, _recording?.Speakers);
+            var asksWho = QuestionRouter.AsksWho(question);
+            var asksForIdentityBeyondSpeech = asksWho && !QuestionRouter.AsksWhoSpoke(question);
+            var speakerReference = QuestionRouter.SpeakerReference(question);
+            var requiresContext = requestedSpeaker is null && QuestionRouter.NeedsConversationContext(question);
+            var prior = broaderSearch is { } broader
+                ? NamesMatch(broader.Names, names) ? broader.Reference : WithCurrentNames(broader.Reference, names)
+                : _previousTurn;
+            var previousTurn = requiresContext ? prior : null;
+            if (asksForIdentityBeyondSpeech)
+            {
+                // The earlier topic can resolve "Who approved it?", but its speaker cannot answer
+                // that question. Failed and stopped identity questions must not revive that speaker.
+                _previousTurn = null;
+            }
+            else if (requestedSpeaker is not null && _previousTurn is { } unresolved
+                && (unresolved.Speaker is not { } earlier || SearchTokenizer.Normalize(earlier.Name) != requestedSpeaker))
+            {
+                // Naming a different person changes the conversation even if this request is
+                // stopped, fails, or abstains. Its pronouns must not return to the old person.
+                _previousTurn = null;
+            }
+
             _windows ??= TranscriptWindowBuilder.Build(document);
             _retriever ??= new Bm25Retriever(_windows);
             _coverWindows ??= TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
 
-            var requestedSpeaker = QuestionRouter.RequestedSpeaker(question);
-            var asksWho = QuestionRouter.AsksWho(question);
-            var speakerReference = QuestionRouter.SpeakerReference(question);
-            var previousTurn = requestedSpeaker is null && QuestionRouter.NeedsConversationContext(question)
-                ? _previousTurn : null;
             var modePreference = provider.ModePreference;
             var whole = modePreference == AskModePreference.WholeTranscript;
             var mapReduce = false;
             RoutingDecision? routed = null;
-            if (modePreference == AskModePreference.Automatic && previousTurn is null)
+            var affordable = (broaderSearch is not null || modePreference == AskModePreference.Automatic && previousTurn is null)
+                && AnswerContextBudget.ContextTokensFor(PromptChars(question, _coverWindows)) <= AnswerContextBudget.Minimum;
+            if (broaderSearch is not null)
+            {
+                whole = affordable;
+                mapReduce = !affordable;
+                entry.RoutingNotice = "Searching beyond the matching passages.";
+            }
+            else if (modePreference == AskModePreference.Automatic && previousTurn is null)
             {
                 // A recording that does not fit this context is read in sections. This bounds
                 // each request's memory; it does not promise the whole summary is quick.
-                var affordable = AnswerContextBudget.ContextTokensFor(PromptChars(question, _coverWindows))
-                    <= AnswerContextBudget.Minimum;
-
                 routed = QuestionRouter.Route(question, _retriever, affordable);
                 whole = routed.Mode == AnswerMode.WholeTranscript;
 
@@ -328,6 +429,25 @@ public sealed partial class AskChatViewModel : ObservableObject
                 : mapReduce ? AnswerMode.MapReduce
                 : AnswerMode.Retrieval;
 
+            if (requiresContext && (previousTurn is null || previousTurn.ActorUnresolved)
+                && speakerReference != FollowUpSpeakerReference.None)
+            {
+                entry.AbstainWithoutAsking("Who are you asking about? Include the speaker’s name or label in the question.");
+                return;
+            }
+
+            if (previousTurn is not null)
+            {
+                entry.ReferenceNotice = previousTurn.Speaker is { } inherited && !asksWho
+                    ? $"Using {inherited.Name} from the earlier answer."
+                    : speakerReference == FollowUpSpeakerReference.SameSpeaker
+                        ? "No single speaker was identified earlier. Include their name or label to ask about one person."
+                        : $"Using the earlier question “{Excerpt(previousTurn.Question, 120)}”.";
+            }
+
+            var changesSubject = requestedSpeaker is not null
+                ? _previousTurn?.Speaker is not { } known || SearchTokenizer.Normalize(known.Name) != requestedSpeaker
+                : previousTurn is null && mode == AnswerMode.Retrieval;
             // Whole and sectioned summaries use the recording tiled once. Topic retrieval keeps
             // these fine citation windows while adding the surrounding discussion within budget.
             // Naming a new topic calls for new source passages. A speaker reference such as
@@ -369,6 +489,12 @@ public sealed partial class AskChatViewModel : ObservableObject
                 : AskEvidenceSelector.Select(candidateWindows, question, provider.EvidenceWindows,
                     referenceGroups, additionalSpeakerWindows, speakerRelevance);
 
+            if (mode == AnswerMode.Retrieval && evidence.Count < _coverWindows.Count)
+            {
+                var selectedReference = new BroaderSearch(previousTurn, names);
+                entry.OfferBroaderSearch(() => AskCore(question, selectedReference), () => CanUseEarlierEntry(entry));
+            }
+
             if (evidence.Count == 0)
             {
                 // The abstention is a claim about the recording — "it doesn't answer that" — and
@@ -384,9 +510,17 @@ public sealed partial class AskChatViewModel : ObservableObject
                 }
                 else
                 {
-                    entry.AbstainWithoutAsking();
+                    entry.AbstainWithoutAsking(_coverWindows.Count == 0
+                        ? "This version of the transcript contains no searchable speech."
+                        : document.IsTranslated
+                        ? "No words matched in the English translation. Try an English question, choose the original transcript, or search the whole transcript."
+                        : "No matching passages were found by the local search. Try different wording or search the whole transcript.");
                 }
 
+                if (changesSubject)
+                {
+                    _previousTurn = null;
+                }
                 return;
             }
 
@@ -409,44 +543,20 @@ public sealed partial class AskChatViewModel : ObservableObject
             };
 
             startedAnswer = true;
-            var (finalRequest, text) = await AnswerAsync(request, citationTranscript, entry, modePreference, cancellation.Token)
+            var (finalRequest, text) = await AnswerAsync(request, citationTranscript, names, entry,
+                broaderSearch is not null ? AskModePreference.Automatic : modePreference, allowIncompleteSummary, cancellation.Token)
                 .ConfigureAwait(true);
 
-            // Both modes ask the model to open with a sentence answering the question, so both
-            // parse one — a lead is a claim either way, and carries citations either way.
-            var answer = AnswerParser.Parse(text, allowLead: true) with
+            if (CompleteAnswer(entry, finalRequest, text, citationTranscript, names) is { } validation)
             {
-                ModelId = _engine!.Capabilities.ModelId,
-                Quantisation = _engine.Capabilities.Quantisation,
-                Backend = _engine.Capabilities.Backend,
-                Mode = finalRequest.Mode,
-                Language = language,
-            };
-
-            if (answer.IsEmpty)
-            {
-                // Neither claims nor the sentinel. Rendering this as the abstention would turn
-                // silence into the definite claim "the recording doesn't answer that".
-                entry.Fail("The model produced no answer. Ask again, or ask differently.");
-            }
-            else
-            {
-                // The Sources expander lists what the model was shown in rank order; in whole-
-                // transcript mode that is the entire recording — already on screen in the
-                // transcript pane, and with no rank to order it by — so the list stays empty
-                // and the model line says what was seen instead.
-                var validation = CitationValidator.Validate(answer, citationTranscript, shownEvidence: finalRequest.Evidence,
-                    summaryNotesOnly: finalRequest.SummaryStage == SummaryStage.Synthesis);
-                entry.Complete(
-                    answer,
-                    validation,
-                    finalRequest.Mode == AnswerMode.Retrieval ? finalRequest.Evidence : [],
-                    document,
-                    _seekAndPlay);
-
-                if (!answer.Abstained && !cancellation.IsCancellationRequested)
+                if (!entry.Abstained && finalRequest.OmittedSummaryRanges.Count == 0 && !cancellation.IsCancellationRequested)
                 {
-                    RememberTurn(question, validation, citationTranscript, document, requestedSpeaker, directSubject, inferFromPrevious);
+                    RememberTurn(entry, question, validation, citationTranscript, document, names, requestedSpeaker,
+                        directSubject, inferFromPrevious, asksForIdentityBeyondSpeech);
+                }
+                else if (entry.Abstained && changesSubject)
+                {
+                    _previousTurn = null;
                 }
             }
         }
@@ -457,6 +567,18 @@ public sealed partial class AskChatViewModel : ObservableObject
             {
                 await DisposeAfterFailureAsync().ConfigureAwait(true);
             }
+        }
+        catch (SummaryCoverageException paused)
+        {
+            entry.OfferSummaryContinuation(() => AskCore(question, resumeSummary: new SummaryContinuation(entry, paused.Recovery)),
+                () => CanUseEarlierEntry(entry) && ReferenceEquals(originalDocument, _document)
+                    && NamesMatch(names, _recording?.RenamedVoices()));
+            entry.Fail(paused.Message);
+        }
+        catch (SummaryNoteValidationException exception)
+        {
+            // The model finished normally. A bad note does not make the loaded engine unhealthy.
+            entry.Fail(exception.Message);
         }
         catch (Exception exception)
         {
@@ -480,9 +602,81 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
     }
 
-    private void RememberTurn(string question, AnswerValidation validation, TranscriptDocument original,
-        TranscriptDocument displayed, string? requestedSpeaker, (string Label, string Name)? directSubject,
-        ConversationTurn? continuation)
+    private AnswerValidation? CompleteAnswer(ChatEntryViewModel entry, AskRequest request, string text,
+        TranscriptDocument original, IReadOnlyDictionary<string, string>? names)
+    {
+        var answer = AnswerParser.Parse(text, allowLead: true) with
+        {
+            ModelId = _engine!.Capabilities.ModelId,
+            Quantisation = _engine.Capabilities.Quantisation,
+            Backend = _engine.Capabilities.Backend,
+            Mode = request.Mode,
+            Language = request.Language,
+        };
+        if (answer.IsEmpty)
+        {
+            entry.Fail("The model produced no answer. Ask again, or ask differently.");
+            return null;
+        }
+
+        var validation = CitationValidator.Validate(answer, original, shownEvidence: request.Evidence,
+            summaryNotesOnly: request.SummaryStage == SummaryStage.Synthesis, speakerNames: names);
+        entry.Complete(answer, validation, request.Mode == AnswerMode.Retrieval ? request.Evidence : [],
+            request.Transcript, _seekAndPlay, request.OmittedSummaryRanges);
+        return validation;
+    }
+
+    private bool CanUseEarlierEntry(ChatEntryViewModel entry) =>
+        !IsAsking && !_isReleasingEngine && !_transcriptionRunning()
+        && _session is not { IsBusy: true } && Entries.Contains(entry);
+
+    private static string? NamedSubjectBeforePronoun(string question, IEnumerable<SpeakerViewModel>? voices)
+    {
+        if (voices is null)
+        {
+            return null;
+        }
+
+        var tokens = SearchTokenizer.Tokenize(question);
+        var prefix = string.Join(' ', tokens.TakeWhile(token => token is not ("he" or "she" or "him" or "her" or "his")));
+        if (prefix == string.Join(' ', tokens))
+        {
+            return null;
+        }
+
+        return voices.Select(voice => SearchTokenizer.Normalize(voice.Name)).Distinct(StringComparer.Ordinal)
+            .Where(name => SearchTokenizer.ContainsNormalized(prefix, name))
+            .OrderByDescending(name => name.Length)
+            .FirstOrDefault();
+    }
+
+    private void RefreshConversationNames(IReadOnlyDictionary<string, string>? names) =>
+        _previousTurn = WithCurrentNames(_previousTurn, names);
+
+    private static ConversationTurn? WithCurrentNames(ConversationTurn? turn, IReadOnlyDictionary<string, string>? names)
+    {
+        if (turn is null)
+        {
+            return null;
+        }
+
+        (string Label, string Name)? renamed = turn.Speaker is { } speaker
+            ? (speaker.Label, names?.GetValueOrDefault(speaker.Label) ?? speaker.Label)
+            : null;
+        // The ranges still refer to the same transcript. Regenerate wording under the current
+        // names instead of showing old display names as if they still identified those voices.
+        return turn with
+        {
+            Question = renamed is { } subject ? $"Earlier discussion with {subject.Name}" : "Earlier discussion",
+            Speaker = renamed,
+            Claims = turn.Claims.Select(claim => claim with { Text = string.Empty }).ToArray(),
+        };
+    }
+
+    private void RememberTurn(ChatEntryViewModel entry, string question, AnswerValidation validation,
+        TranscriptDocument original, TranscriptDocument displayed, IReadOnlyDictionary<string, string>? names,
+        string? requestedSpeaker, (string Label, string Name)? directSubject,
+        ConversationTurn? continuation, bool asksForIdentityBeyondSpeech)
     {
         // Keep complete claims together with their checked source ranges. Recent details and
         // the opening answer can both matter, so consider the lead first and newer bullets next.
@@ -497,7 +691,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         var remainingRanges = 24;
         foreach (var (claim, order) in candidates)
         {
-            if (claim.Bullet.HasUncheckedQuotedText || claim.HasUnverifiedTime
+            if (claim.HasSupportCaveat || claim.HasUnverifiedOrdinaryQuote || claim.HasUnverifiedTime
                 || (claim.Bullet.Quote is not null && claim.QuoteFound != true)
                 || claim.Citations.Count == 0 || claim.Citations.Any(citation =>
                     !citation.Check.CanAnchor || citation.Check.ShownToModel != true))
@@ -523,12 +717,28 @@ public sealed partial class AskChatViewModel : ObservableObject
             }
         }
 
+        var actor = asksForIdentityBeyondSpeech
+            ? AnswerActor.Resolve(question, original, names, claims.Select(item => item.Resolved).ToArray(), validation.Lead)
+            : null;
+        var actorUnresolved = asksForIdentityBeyondSpeech ? actor is null : continuation?.ActorUnresolved == true;
+        if (actorUnresolved)
+        {
+            entry.ReferenceNotice = "For a follow-up about one person, include their name or speaker label.";
+        }
+
         if (claims.Count > 0)
         {
-            var speaker = directSubject ?? ResolveConversationSpeaker(original, displayed, requestedSpeaker,
+            var speaker = asksForIdentityBeyondSpeech || actorUnresolved ? actor
+                : ResolveConversationSpeaker(original, displayed, requestedSpeaker,
                 claims.Select(item => (item.Claim, item.Resolved)), continuation);
+            if (directSubject is { } subject
+                && SourcesReferToSpeaker(original, claims.SelectMany(item => item.Claim.Sources), subject.Label, subject.Name))
+            {
+                speaker = subject;
+            }
+
             _previousTurn = new ConversationTurn(Excerpt(question, 512),
-                claims.OrderBy(item => item.Order).Select(item => item.Claim).ToArray(), speaker);
+                claims.OrderBy(item => item.Order).Select(item => item.Claim).ToArray(), speaker, actorUnresolved);
         }
         else if (continuation is null)
         {
@@ -559,7 +769,8 @@ public sealed partial class AskChatViewModel : ObservableObject
         ConversationTurn turn, IReadOnlyList<TranscriptWindow> evidence, bool includeSpeaker)
     {
         var bySegment = evidence.OrderBy(window => window.FirstSegment).ToArray();
-        var answer = string.Join(' ', turn.Claims.Where(claim => claim.Sources.All(range => CoversRange(range, bySegment, WindowRange)))
+        var answer = string.Join(' ', turn.Claims.Where(claim => claim.Text.Length > 0
+                && claim.Sources.All(range => CoversRange(range, bySegment, WindowRange)))
             .Select(claim => claim.Text));
         return new AskConversationTurn(turn.Question, answer, includeSpeaker ? turn.Speaker?.Name : null);
     }
@@ -619,7 +830,9 @@ public sealed partial class AskChatViewModel : ObservableObject
                 .ToArray();
             if (matching.Length == 1)
             {
-                return Identity(matching[0]);
+                var label = matching[0];
+                return SourcesReferToSpeaker(original, attributions.SelectMany(item => item.Sources), label, DisplayName(label))
+                    ? Identity(label) : null;
             }
 
             var originals = matching.Where(label => SearchTokenizer.Normalize(label) == requestedSpeaker)
@@ -760,6 +973,13 @@ public sealed partial class AskChatViewModel : ObservableObject
 
         static string? KnownLabel(string? label) => string.IsNullOrWhiteSpace(label) ? null : label;
     }
+
+    private static bool SourcesReferToSpeaker(TranscriptDocument original, IEnumerable<SourceRange> sources,
+        string label, string name) =>
+        sources.Distinct().SelectMany(source => original.Segments.Skip(source.First - 1)
+            .Take(source.Last - source.First + 1)).Any(segment => !segment.IsEmpty
+            && (SegmentSpeakers(segment).Contains(label, StringComparer.Ordinal)
+                || SearchTokenizer.ContainsNormalized(segment.Text, name)));
 
     private static int SpeakerRelevance(
         TranscriptWindow window, TranscriptDocument original, string label, string name)
@@ -907,12 +1127,13 @@ public sealed partial class AskChatViewModel : ObservableObject
     }
 
     private async Task<(AskRequest Request, string Text)> AnswerAsync(
-        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
-        AskModePreference preference, CancellationToken ct)
+        AskRequest request, TranscriptDocument citationTranscript, IReadOnlyDictionary<string, string>? names,
+        ChatEntryViewModel entry, AskModePreference preference, bool allowIncompleteSummary, CancellationToken ct,
+        SectionRecovery? recovery = null)
     {
         // A retry can create a new child after other passes have already generated text.
         // Every pass uses this selection. Settings changes apply to the next question.
-        var selection = _provider!.SelectEngine();
+        var selection = recovery?.Selection ?? _provider!.SelectEngine();
         _pendingEngineSelection = selection;
         AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         while (true)
@@ -926,14 +1147,24 @@ public sealed partial class AskChatViewModel : ObservableObject
                 ? AnswerContextBudget.Maximum
                 : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
             var context = automaticWhole ? AnswerContextBudget.Minimum : Math.Min(estimatedContext, contextLimit);
+            if (recovery is not null)
+            {
+                context = Math.Max(context, recovery.ContextTokens);
+            }
+
             await EnsureEngineAsync(entry, selection, context, ct).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
 
             if (sectioned)
             {
-                request = await PrepareSummaryAsync(request, citationTranscript, entry, selection, ct).ConfigureAwait(true);
+                var progress = recovery?.Progress
+                    ?? new SummaryProgress(TranscriptSummaryBuilder.Partition(request.Evidence, SummaryBudgetChars));
+                request = await PrepareSummaryAsync(request, citationTranscript, names, entry, selection,
+                    progress, allowIncompleteSummary, ct)
+                    .ConfigureAwait(true);
             }
 
+            entry.SetSummaryCoverage(request.OmittedSummaryRanges);
             entry.Status = request.Mode switch
             {
                 AnswerMode.WholeTranscript => "Reading the whole transcript…",
@@ -1003,14 +1234,15 @@ public sealed partial class AskChatViewModel : ObservableObject
     }
 
     private async Task<AskRequest> PrepareSummaryAsync(
-        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
-        AnswerEngineSelection selection, CancellationToken ct)
+        AskRequest request, TranscriptDocument citationTranscript, IReadOnlyDictionary<string, string>? names,
+        ChatEntryViewModel entry, AnswerEngineSelection selection, SummaryProgress progress, bool allowIncomplete,
+        CancellationToken ct)
     {
-        var sections = TranscriptSummaryBuilder.Partition(request.Evidence, SummaryBudgetChars).ToList();
-        var notes = new List<TranscriptSummaryNote>();
-        for (var i = 0; i < sections.Count;)
+        var sections = progress.Sections;
+        while (progress.NextSection < sections.Count)
         {
             ct.ThrowIfCancellationRequested();
+            var i = progress.NextSection;
             entry.Status = $"Reading section {i + 1} of {sections.Count}…";
             var section = request with
             {
@@ -1020,8 +1252,9 @@ public sealed partial class AskChatViewModel : ObservableObject
             };
             try
             {
-                notes.Add(await ReadSummaryNoteAsync(section, citationTranscript, entry, selection, ct).ConfigureAwait(true));
-                i++;
+                progress.Notes.Add(await ReadSummaryNoteWithCorrectionAsync(section, citationTranscript, names, entry, selection, ct)
+                    .ConfigureAwait(true));
+                progress.NextSection++;
             }
             catch (AnswerContextExceededException) when (sections.Count < TranscriptSummaryBuilder.MaximumBatches
                 && sections[i].Count > 1)
@@ -1031,6 +1264,28 @@ public sealed partial class AskChatViewModel : ObservableObject
                 sections[i] = sections[i].Take(split).ToArray();
                 sections.Insert(i + 1, remaining);
             }
+            catch (SummaryNoteValidationException)
+            {
+                var range = new OmittedSummaryRange(sections[i].Min(window => window.Start), sections[i].Max(window => window.End));
+                progress.Omitted.Add(range);
+                progress.NextSection++;
+                if (!allowIncomplete)
+                {
+                    if (progress.Notes.Count == 0 && progress.NextSection == sections.Count)
+                    {
+                        throw new SummaryNoteValidationException("No sections produced verifiable notes after a retry.");
+                    }
+
+                    throw new SummaryCoverageException(new SectionRecovery(request, selection, _engineContextTokens, progress),
+                        $"Could not verify notes for {FormatOmittedRange(range)} after a retry. You can continue without that interval.");
+                }
+            }
+        }
+
+        IReadOnlyList<TranscriptSummaryNote> notes = progress.Notes;
+        if (notes.Count == 0)
+        {
+            throw new SummaryNoteValidationException("No sections produced verifiable notes after a retry.");
         }
 
         var groups = TranscriptSummaryBuilder.GroupNotes(notes, SummaryBudgetChars);
@@ -1042,13 +1297,13 @@ public sealed partial class AskChatViewModel : ObservableObject
             {
                 ct.ThrowIfCancellationRequested();
                 entry.Status = $"Combining notes {i + 1} of {groups.Count}…";
-                reduced.Add(await ReadSummaryNoteAsync(request with
+                reduced.Add(await ReadSummaryNoteWithCorrectionAsync(request with
                 {
                     PreviousTurn = null,
                     Evidence = groups[i].Evidence,
                     SummaryNotes = groups[i].Text,
                     SummaryStage = SummaryStage.Reduction,
-                }, citationTranscript, entry, selection, ct).ConfigureAwait(true));
+                }, citationTranscript, names, entry, selection, ct).ConfigureAwait(true));
             }
 
             TranscriptSummaryBuilder.EnsureReductionProgress(notes, reduced, ++round);
@@ -1062,19 +1317,48 @@ public sealed partial class AskChatViewModel : ObservableObject
             Evidence = groups[0].Evidence,
             SummaryNotes = groups[0].Text,
             SummaryStage = SummaryStage.Synthesis,
+            OmittedSummaryRanges = progress.Omitted.ToArray(),
         };
     }
 
+    private static string FormatOmittedRange(OmittedSummaryRange range) =>
+        $"{Timecode.Format(range.Start)}–{Timecode.Format(range.End)}";
+
+    private async Task<TranscriptSummaryNote> ReadSummaryNoteWithCorrectionAsync(
+        AskRequest request, TranscriptDocument citationTranscript, IReadOnlyDictionary<string, string>? names,
+        ChatEntryViewModel entry, AnswerEngineSelection selection, CancellationToken ct)
+    {
+        try
+        {
+            return await ReadSummaryNoteAsync(request, citationTranscript, names, entry, selection, ct).ConfigureAwait(true);
+        }
+        catch (SummaryNoteValidationException)
+        {
+            ct.ThrowIfCancellationRequested();
+            var previousStatus = entry.Status;
+            entry.Status = "Retrying notes with stricter citation instructions…";
+            try
+            {
+                return await ReadSummaryNoteAsync(request with { CorrectingSummaryNote = true }, citationTranscript, names, entry, selection, ct)
+                    .ConfigureAwait(true);
+            }
+            finally
+            {
+                entry.Status = previousStatus;
+            }
+        }
+    }
+
     private async Task<TranscriptSummaryNote> ReadSummaryNoteAsync(
-        AskRequest request, TranscriptDocument citationTranscript, ChatEntryViewModel entry,
-        AnswerEngineSelection selection, CancellationToken ct)
+        AskRequest request, TranscriptDocument citationTranscript, IReadOnlyDictionary<string, string>? names,
+        ChatEntryViewModel entry, AnswerEngineSelection selection, CancellationToken ct)
     {
         // Intermediate prose stays out of the chat: it is not the user's answer, and a failed
         // or cancelled section must never leave a partial overview looking complete.
         var text = await ReadAnswerTextAsync(request, entry, selection, ct, stream: false).ConfigureAwait(true);
         return TranscriptSummaryBuilder.CreateNote(
             text, request.Transcript, request.Evidence, citationTranscript: citationTranscript,
-            summaryNotesOnly: request.SummaryStage == SummaryStage.Reduction);
+            summaryNotesOnly: request.SummaryStage == SummaryStage.Reduction, speakerNames: names);
     }
 
     private async Task EnsureEngineAsync(
@@ -1185,6 +1469,7 @@ public sealed partial class AskChatViewModel : ObservableObject
     private async Task ReleaseEngineCoreAsync()
     {
         _isReleasingEngine = true;
+        NotifySearchMoreAvailability();
         AskCommand.NotifyCanExecuteChanged();
         AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         try
@@ -1199,6 +1484,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         finally
         {
             _isReleasingEngine = false;
+            NotifySearchMoreAvailability();
             AskCommand.NotifyCanExecuteChanged();
             AnswerModelChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -1237,7 +1523,12 @@ public sealed partial class ChatEntryViewModel : ObservableObject
     public const string LeadUncitedNotice = "[not separately checked]";
 
     private readonly Func<string, Task> _copy;
+    private readonly DateTimeOffset _askedAt = DateTimeOffset.Now;
     private string? _copyText;
+    private Func<Task>? _broaderSearch;
+    private Func<bool>? _canBroadenSearch;
+    private Func<Task>? _continueSummary;
+    private Func<bool>? _canContinueSummary;
 
     [ObservableProperty]
     private string? _status;
@@ -1258,9 +1549,19 @@ public sealed partial class ChatEntryViewModel : ObservableObject
     private string? _routingNotice;
 
     [ObservableProperty]
+    private string? _referenceNotice;
+
+    [ObservableProperty]
+    private string? _coverageNotice;
+
+    [ObservableProperty]
     private string? _streamingText;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OffersBroaderSearch))]
+    [NotifyPropertyChangedFor(nameof(OffersSummaryContinuation))]
+    [NotifyCanExecuteChangedFor(nameof(SearchMoreCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ContinueSummaryCommand))]
     private bool _isDone;
 
     [ObservableProperty]
@@ -1299,8 +1600,55 @@ public sealed partial class ChatEntryViewModel : ObservableObject
 
     public bool CanCopy => IsDone && Failure is null && _copyText is not null;
 
+    public bool OffersBroaderSearch => IsDone && _broaderSearch is not null;
+
+    public bool CanSearchMore => OffersBroaderSearch && _canBroadenSearch?.Invoke() == true;
+
+    internal void OfferBroaderSearch(Func<Task> search, Func<bool> canSearch)
+    {
+        _broaderSearch = search;
+        _canBroadenSearch = canSearch;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSearchMore))]
+    private Task SearchMore() => CanSearchMore && _broaderSearch is { } search ? search() : Task.CompletedTask;
+
+    public bool OffersSummaryContinuation => IsDone && _continueSummary is not null;
+
+    public bool CanContinueSummary => OffersSummaryContinuation && _canContinueSummary?.Invoke() == true;
+
+    internal void OfferSummaryContinuation(Func<Task> resume, Func<bool> canResume)
+    {
+        _continueSummary = resume;
+        _canContinueSummary = canResume;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanContinueSummary))]
+    private Task ContinueSummary() => CanContinueSummary && _continueSummary is { } resume ? resume() : Task.CompletedTask;
+
+    internal void ResumeSummary()
+    {
+        Failure = null;
+        IsDone = false;
+        _continueSummary = null;
+        _canContinueSummary = null;
+    }
+
+    internal void SetSummaryCoverage(IReadOnlyList<OmittedSummaryRange>? omitted)
+    {
+        if (omitted is not { Count: > 0 })
+        {
+            return;
+        }
+
+        CoverageNotice = "Incomplete summary. Omitted transcript intervals: "
+            + string.Join(", ", omitted.Select(range => $"{Timecode.Format(range.Start)}–{Timecode.Format(range.End)}"))
+            + ".";
+    }
+
     /// <summary>What the abstention says. One sentence, no apology, no invention.</summary>
-    public string AbstainedText => "No answer was found in the transcript passages checked. Try rephrasing your question.";
+    public string AbstainedText { get; private set; } =
+        "No answer was found in the transcript passages checked. Try rephrasing your question.";
 
     public void OnProgress(AskProgress progress)
     {
@@ -1348,7 +1696,8 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         AnswerValidation validation,
         IReadOnlyList<TranscriptWindow> evidence,
         TranscriptDocument document,
-        Action<TimeSpan> seekAndPlay)
+        Action<TimeSpan> seekAndPlay,
+        IReadOnlyList<OmittedSummaryRange>? omitted = null)
     {
         StreamingText = null;
         Status = null;
@@ -1376,7 +1725,9 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             Sources.Add(new SourceRowViewModel(window, rank, citation.Check.CanAnchor, seekAndPlay));
         }
 
-        ModelLine = BuildModelLine(answer, document);
+        SetSummaryCoverage(omitted);
+
+        ModelLine = BuildModelLine(answer, document, CoverageNotice is not null);
         _copyText = BuildCopyText(answer, validation, document);
         IsDone = true;
 
@@ -1402,11 +1753,16 @@ public sealed partial class ChatEntryViewModel : ObservableObject
     /// Empty retrieval's outcome: the abstention, reached without loading any model — and with
     /// no model line or copy, because nothing generated anything.
     /// </summary>
-    public void AbstainWithoutAsking()
+    public void AbstainWithoutAsking(string? message = null)
     {
         StreamingText = null;
         Status = null;
         IsThinking = false;
+        if (message is not null)
+        {
+            AbstainedText = message;
+            OnPropertyChanged(nameof(AbstainedText));
+        }
         Abstained = true;
         IsDone = true;
         OnPropertyChanged(nameof(CanCopy));
@@ -1432,7 +1788,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         }
     }
 
-    private static string BuildModelLine(AnswerDocument answer, TranscriptDocument document)
+    private static string BuildModelLine(AnswerDocument answer, TranscriptDocument document, bool incomplete)
     {
         var name = answer.ModelId ?? "a language model";
         var backend = answer.Backend switch
@@ -1450,7 +1806,8 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         var scope = answer.Mode switch
         {
             AnswerMode.WholeTranscript => "from the whole transcript",
-            AnswerMode.MapReduce => "from summaries of every transcript section",
+            AnswerMode.MapReduce => incomplete ? "from summaries of the included transcript sections"
+                : "from summaries of every transcript section",
             AnswerMode.Survey => "from an even sample across the whole recording",
             _ => "from retrieved parts of the transcript",
         };
@@ -1458,7 +1815,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             + "The answer is not transcribed speech.";
     }
 
-    private static string EvidenceVersion(TranscriptDocument document)
+    internal static string EvidenceVersion(TranscriptDocument document)
     {
         if (document.IsTranslated)
         {
@@ -1481,6 +1838,12 @@ public sealed partial class ChatEntryViewModel : ObservableObject
         text.AppendLine();
         text.Append("Q: ").AppendLine(Question);
         text.AppendLine();
+
+        if (CoverageNotice is not null)
+        {
+            text.AppendLine(CoverageNotice);
+            text.AppendLine();
+        }
 
         if (Abstained)
         {
@@ -1555,8 +1918,8 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             .Append(", in its ").Append(EvidenceVersion(document))
             .Append(", transcribed by ")
             .Append(transcriber)
-            .Append(" on ")
-            .Append(DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            .Append(". Question asked on ")
+            .Append(_askedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
             .AppendLine();
 
         return text.ToString();
@@ -1632,15 +1995,7 @@ public sealed class AnswerBulletViewModel
         Citations = [.. bullet.Citations.Select(c => new CitationChipViewModel(c, seekAndPlay))];
         IsUncited = bullet.Bullet.IsUncited || bullet.Citations.All(c => !c.Check.CanAnchor);
 
-        // A model that ignores the «…» convention still quotes — in ordinary marks, which the
-        // validator never sees. Measured 2026-08-25: seven
-        // of the 9B's ten bullets, every one of them really quoting the transcript. Left alone,
-        // such a bullet renders quoted words beside a citation chip with nothing saying they
-        // were unchecked, which is precisely the "unverified text dressed as transcript" this
-        // panel promises never to show. Detected and said, rather than checked: guessing that
-        // a quoted span was meant as a transcript quote would eventually accuse a title or an
-        // aside of not being at its cited time, and false is reserved here for checked-and-failed.
-        HasUncheckedQuotedText = bullet.Bullet.HasUncheckedQuotedText;
+        HasUncheckedQuotedText = bullet.HasUnverifiedOrdinaryQuote;
         QuoteCaveat = QuoteCaveatFor(bullet);
     }
 
@@ -1668,8 +2023,7 @@ public sealed class AnswerBulletViewModel
     public bool HasQuote => Quote is not null;
 
     /// <summary>
-    /// The bullet shows quoted words that this project never checked, because the model wrote
-    /// them in ordinary marks rather than the ones the prompt asks for.
+    /// The bullet has ordinary quotation marks that could not be tied to its cited text.
     /// </summary>
     public bool HasUncheckedQuotedText { get; }
 
@@ -1695,14 +2049,14 @@ public sealed class AnswerBulletViewModel
                     : bullet.Citations.Any(c => c.Check.ShownToModel == false)
                         ? "quote not checked: cited part was not shown to the model"
                         : "quote not checked: no place in the recording to check it against";
-        var uncheckedText = !bullet.Bullet.HasUncheckedQuotedText
+        var uncheckedText = !bullet.HasUnverifiedOrdinaryQuote
             ? null
             : bullet.Bullet.Quote is null
-                ? "the quoted words here were not checked"
-                : "other quoted words here were not checked";
+                ? "the ordinary quoted words could not be verified"
+                : "other ordinary quoted words could not be verified";
 
         var uncheckedTime = bullet.HasUnverifiedTime ? "a time written by the model was not verified" : null;
-        var caveats = new[] { primary, uncheckedText, uncheckedTime }.OfType<string>().ToArray();
+        var caveats = new[] { primary, uncheckedText, uncheckedTime, bullet.SupportCaveat }.OfType<string>().ToArray();
         return caveats.Length == 0 ? null : string.Join("; ", caveats);
     }
 }

@@ -97,6 +97,28 @@ public class QuestionRouterTests
         Assert.Null(decision.Notice);
     }
 
+    [Theory]
+    [InlineData("Summarize the main events across the complete recording.")]
+    [InlineData("Please summarize the key highlights throughout this transcript.")]
+    [InlineData("Summarize the major themes from the full video.")]
+    public void GenericSummarySubjectsUseTheWholeRecordingAtBothBudgets(string question)
+    {
+        var index = Index();
+        Assert.Equal(AnswerMode.WholeTranscript, QuestionRouter.Route(question, index, wholeTranscriptIsAffordable: true).Mode);
+        Assert.Equal(AnswerMode.MapReduce, QuestionRouter.Route(question, index, wholeTranscriptIsAffordable: false).Mode);
+    }
+
+    [Theory]
+    [InlineData("Summarize pricing across the complete recording.")]
+    [InlineData("Please summarize the fire drill throughout this transcript.")]
+    [InlineData("Summarize what they said about cloud spend across the whole recording.")]
+    public void ARecordingScopeModifierDoesNotOverrideANamedSummaryTopic(string question)
+    {
+        var index = Index();
+        Assert.Equal(AnswerMode.Retrieval, QuestionRouter.Route(question, index, wholeTranscriptIsAffordable: true).Mode);
+        Assert.Equal(AnswerMode.Retrieval, QuestionRouter.Route(question, index, wholeTranscriptIsAffordable: false).Mode);
+    }
+
     [Fact]
     public void NamingSomethingTheRecordingNeverMentionsStaysPointed()
     {

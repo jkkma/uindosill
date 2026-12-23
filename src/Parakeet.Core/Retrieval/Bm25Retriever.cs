@@ -41,7 +41,7 @@ public sealed class Bm25Retriever : IRetriever
 
         for (var i = 0; i < windows.Count; i++)
         {
-            var tokens = SearchTokenizer.IndexTerms(windows[i].Text);
+            var tokens = SearchTokenizer.IndexTerms(windows[i].SearchText);
             _lengths[i] = tokens.Count;
 
             var frequencies = new Dictionary<string, int>(StringComparer.Ordinal);

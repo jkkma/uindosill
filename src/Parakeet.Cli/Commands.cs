@@ -834,8 +834,8 @@ internal static class Commands
             new OptionSpec
             {
                 Name = "json",
-                Help = "Machine-readable output: selected windows in output order with citation ids, ranges, " +
-                       "times and BM25 scores in baseline modes.",
+                Help = "Machine-readable output with citation ids, ranges, times, relevanceRank and promptOrder. " +
+                       "Baseline modes include BM25 scores.",
             },
             Help,
         ],
@@ -850,8 +850,12 @@ internal static class Commands
             "This reads the written file, whose times carry three decimals, where the panel holds\n" +
             "raw ticks: a segment whose midpoint sits exactly on a window edge can fall on the other side of it, so\n" +
             "window membership matches the panel's for the file, not necessarily for the live session that wrote it.\n\n" +
-            "No model runs here and none is needed: this is tier 0 of the register's decision 3, the tier that is\n" +
-            "testable with no language model in the room.",
+            "Default retrieval runs without a model. In JSON, rank retains the output position. Use relevanceRank\n" +
+            "for ranking metrics, and promptOrder for the order shown to Ask. All start at 1.\n\n" +
+            "Experimental local hybrid retrieval (Ask mode only) requires UINDOSILL_EXPERIMENTAL_EMBEDDING_MODEL\n" +
+            "set to the absolute path of a local Qwen3-Embedding GGUF (last-token pooling). Set\n" +
+            "UINDOSILL_EXPERIMENTAL_EMBEDDING_SERVER to a trusted local CPU llama-server executable's absolute\n" +
+            "path if no bundled server is present. No downloads. Results report hybrid or lexical-fallback.",
     };
 
     public static readonly CommandSpec Find = new()

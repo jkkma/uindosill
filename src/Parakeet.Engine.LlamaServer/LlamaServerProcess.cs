@@ -82,7 +82,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
     public static async Task<LlamaServerProcess> StartAsync(
         LlamaServerInstall install, LlamaServerOptions options, CancellationToken ct = default,
-        bool readContextSize = false)
+        bool readContextSize = false, bool embeddings = false)
     {
         ArgumentNullException.ThrowIfNull(install);
         ArgumentNullException.ThrowIfNull(options);
@@ -111,9 +111,20 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             CreateNoWindow = true,
         };
 
-        foreach (var argument in BuildArguments(options, port, apiKeyFile))
+        foreach (var argument in BuildArguments(options, port, apiKeyFile, embeddings))
         {
             start.ArgumentList.Add(argument);
+        }
+
+        if (embeddings)
+        {
+            // A user's separate llama.cpp configuration may select a remote model or RPC
+            // backend. The embedding experiment always uses the specified local file.
+            foreach (var variable in start.Environment.Keys.Where(key =>
+                         key.StartsWith("LLAMA_ARG_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                start.Environment.Remove(variable);
+            }
         }
 
         // The loader is asked only when its answer decides something: on the Vulkan backend, with
@@ -141,7 +152,15 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
         try
         {
-            await File.WriteAllTextAsync(apiKeyFile, apiKey, ct).ConfigureAwait(false);
+            var keyOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows())
+            {
+                keyOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+            await using (var keyStream = new FileStream(apiKeyFile, keyOptions))
+            {
+                await keyStream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(apiKey), ct).ConfigureAwait(false);
+            }
             ct.ThrowIfCancellationRequested();
             var process = Process.Start(start)
                 ?? throw new InvalidOperationException($"Could not start {install.ExecutablePath}.");
@@ -152,7 +171,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             // loopback no exemption of its own, and the WinInet "<local>" bypass matches only
             // dot-less hostnames — so on a machine behind HTTP_PROXY every /health probe and
             // every ask was routed at a proxy that has no route back (found 2026-08-30).
-            var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+            var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = !embeddings })
             {
                 BaseAddress = new Uri(FormattableString.Invariant($"http://127.0.0.1:{port}/")),
                 // Streams run as long as an answer takes; per-request cancellation is the timeout.
@@ -203,7 +222,8 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
     /// hold it without a process: these flags are decisions with records behind them, and a
     /// refactor that dropped one would otherwise only be found by running a model.
     /// </summary>
-    internal static IReadOnlyList<string> BuildArguments(LlamaServerOptions options, int port, string apiKeyFile)
+    internal static IReadOnlyList<string> BuildArguments(
+        LlamaServerOptions options, int port, string apiKeyFile, bool embeddings = false)
     {
         var arguments = new List<string>
         {
@@ -230,14 +250,22 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             // No browser UI on a loopback port nobody is meant to find.
             "--no-webui",
             "--no-context-shift",
-
-            // The model's own chat template, applied server-side. The raw-prompt path was
-            // measured on 2026-08-24 (docs/UNPROVEN.md, the product-path gauntlet) leaving
-            // every candidate model unable to stop: the template's turn structure is what
-            // end-of-turn was trained against, and without it the grammar bounds the shape of
-            // the runaway but not its length.
-            "--jinja",
         };
+
+        if (embeddings)
+        {
+            // Qwen3-Embedding uses last-token pooling and an instruction on the query only.
+            // No chat template, speculative decoding, reasoning, or model auto-download.
+            arguments.AddRange(["--offline", "--embedding", "--pooling", "last", "-np", "1"]);
+            return arguments;
+        }
+
+        // The model's own chat template, applied server-side. The raw-prompt path was
+        // measured on 2026-08-24 (docs/UNPROVEN.md, the product-path gauntlet) leaving
+        // every candidate model unable to stop: the template's turn structure is what
+        // end-of-turn was trained against, and without it the grammar bounds the shape of
+        // the runaway but not its length.
+        arguments.Add("--jinja");
 
         // Thinking is turned off, not merely redirected — measured 2026-08-25, and the defect it
         // repairs was in the shipped default. The server's `--reasoning` defaults to `auto`,

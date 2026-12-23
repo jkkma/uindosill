@@ -375,6 +375,11 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         // product-path gauntlet's filler-to-the-cap runs.
         if (finishReason == "length")
         {
+            if (notesOnly)
+            {
+                throw new SummaryNoteValidationException($"The note reached its {maxTokens}-token limit before it finished.");
+            }
+
             throw new InvalidOperationException(
                 $"The answer hit its {maxTokens}-token cap before it finished. A larger answer or "
                 + "thinking budget is the fix; rendering the cut-off text as a complete answer is not.");

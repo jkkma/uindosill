@@ -4,6 +4,27 @@ namespace Parakeet.Core.Tests;
 
 public class SentenceSplitterTests
 {
+    [Theory]
+    [InlineData("「はい。」", "次です。")]
+    [InlineData("終。", "次。")]
+    [InlineData("أين؟", "هنا.")]
+    [InlineData("تمام۔", "نعم.")]
+    [InlineData("ठीक।", "अगला।")]
+    public void UncasedSentenceEndsUseExistingWordTimes(string first, string second)
+    {
+        var segment = new TranscriptSegment
+        {
+            Start = TimeSpan.Zero,
+            End = TimeSpan.FromSeconds(5),
+            Text = first + " " + second,
+            Words = [Word(first, 1, 2), Word(second, 3, 4)],
+        };
+        var pieces = SentenceSplitter.Split(segment);
+        Assert.Equal([first, second], pieces.Select(piece => piece.Text));
+        Assert.Equal(TimeSpan.FromSeconds(2), pieces[0].End);
+        Assert.Equal(TimeSpan.FromSeconds(3), pieces[1].Start);
+    }
+
     [Fact]
     public void ASegmentIsCutAfterEachSentenceAndThePiecesKeepTheSegmentsOuterTimes()
     {

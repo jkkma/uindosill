@@ -45,6 +45,9 @@ public enum SummaryStage
 /// <summary>The previous question and answer excerpt, available to resolve references in a follow-up.</summary>
 public sealed record AskConversationTurn(string Question, string Answer, string? Speaker = null);
 
+/// <summary>A source interval omitted from an explicitly incomplete sectioned summary.</summary>
+public readonly record struct OmittedSummaryRange(TimeSpan Start, TimeSpan End);
+
 /// <summary>One question against one transcript, with everything the engine may see.</summary>
 public sealed record AskRequest
 {
@@ -58,10 +61,8 @@ public sealed record AskRequest
 
     /// <summary>
     /// The transcript the ids in the answer are meaningful against — the ask's entire world:
-    /// windows, grammar, quote checks and validation all run over this one document. On a
-    /// translated recording this is the translated document, whole (the maintainer's decision,
-    /// 2026-08-24: the model sees the English pane), whose sentence-cut segment array is its own
-    /// and not the original's — `docs/V2-ASK-THE-TRANSCRIPT.md` records what follows from that.
+    /// windows, grammar, quote checks and validation all run over this one document. A
+    /// translated or tidied document carries its own segment list and timestamps for this request.
     /// </summary>
     public required TranscriptDocument Transcript { get; init; }
 
@@ -77,8 +78,14 @@ public sealed record AskRequest
     /// </summary>
     public string? SummaryNotes { get; init; }
 
+    /// <summary>Requests a repair of an intermediate note whose citations could not be validated.</summary>
+    public bool CorrectingSummaryNote { get; init; }
+
+    /// <summary>Sets the scope of an explicitly incomplete synthesis.</summary>
+    public IReadOnlyList<OmittedSummaryRange> OmittedSummaryRanges { get; init; } = [];
+
     /// <summary>
-    /// What the model sees, in every mode: retrieval passes the windows it chose in rank order,
+    /// What the model sees, in every mode: retrieval passes the selected windows in prompt order,
     /// the whole-transcript path passes non-overlapping windows tiling the whole recording
     /// (<see cref="TranscriptWindowOptions.Cover"/>), and the id set a grammar enumerates is
     /// exactly these windows' ids either way. Empty evidence is the abstain path in every mode —

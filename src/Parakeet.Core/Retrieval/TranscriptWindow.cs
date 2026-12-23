@@ -27,6 +27,12 @@ public sealed record TranscriptWindow
     /// <summary>The run's non-empty segment texts, trimmed, one space between them.</summary>
     public required string Text { get; init; }
 
+    // Keep prompt/citation text exactly as rendered. Synthetic diarisation labels carry
+    // neither spoken words nor meaningful numbers, unlike a name supplied by the user.
+    internal string? TextWithoutGenericLabels { get; init; }
+    internal string SearchText => TextWithoutGenericLabels ?? Text;
+    internal string? NumberedSpeakers { get; init; }
+
     /// <summary>The run as the citation grammar spells it: <c>S12</c> or <c>S12-S20</c>.</summary>
     public string CitationId => FirstSegment == LastSegment
         ? FormattableString.Invariant($"S{FirstSegment}")
@@ -250,16 +256,32 @@ public static class TranscriptWindowBuilder
             || document.Segments.Skip(firstSegment - 1).Take(lastSegment - firstSegment + 1)
                 .Any(segment => segment.Speaker is not null || segment.Words.Any(word => word.Speaker is not null));
         var run = new List<string>(parts.Count);
+        List<string>? searchable = null;
+        List<string>? numberedSpeakers = null;
         foreach (var (text, speaker) in parts)
         {
             var voice = speaker ?? "Unknown speaker";
             if (hasAttribution && (run.Count == 0 || speaker != parts[run.Count - 1].Speaker))
             {
+                var label = SearchTokenizer.Tokenize(voice);
+                var numbered = label is ["speaker", var id] && id.All(char.IsDigit);
+                var synthetic = numbered || label is ["unknown", "speaker"] or ["speaker"]
+                    || (label is [var number] && number.All(char.IsDigit));
+                if (synthetic)
+                {
+                    searchable ??= [.. run];
+                }
+                if (numbered)
+                {
+                    (numberedSpeakers ??= []).Add(label[1]);
+                }
                 run.Add(voice + ": " + text);
+                searchable?.Add(synthetic ? text : run[^1]);
             }
             else
             {
                 run.Add(text);
+                searchable?.Add(text);
             }
         }
 
@@ -270,6 +292,8 @@ public static class TranscriptWindowBuilder
             Start = document.Segments[firstSegment - 1].Start,
             End = document.Segments[lastSegment - 1].End,
             Text = string.Join(' ', run),
+            TextWithoutGenericLabels = searchable is null ? null : string.Join(' ', searchable),
+            NumberedSpeakers = numberedSpeakers is null ? null : string.Join(' ', numberedSpeakers.Distinct()),
         };
     }
 }

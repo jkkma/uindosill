@@ -179,7 +179,7 @@ namespace Parakeet.Cli
 
             if (command == Commands.Retrieve)
             {
-                return Task.FromResult(RetrieveCommand.Run(context, parsed));
+                return RetrieveCommand.RunAsync(context, parsed, ct);
             }
 
             if (command == Commands.Find)

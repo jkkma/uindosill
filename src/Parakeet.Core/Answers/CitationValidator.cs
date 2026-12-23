@@ -82,6 +82,16 @@ public sealed record ResolvedBullet
     /// <summary>A clock value in the prose did not occur in the cited transcript speech.</summary>
     public bool HasUnverifiedTime => UnverifiedTimes.Count > 0;
 
+    /// <summary>A specific, deterministic reason to treat the claim as unverified.</summary>
+    public string? SupportCaveat { get; init; }
+
+    public bool HasSupportCaveat => SupportCaveat is not null;
+
+    /// <summary>At least one ordinary quoted span lacks a match in anchored transcript speech.</summary>
+    public bool HasUnverifiedOrdinaryQuote { get; init; }
+    internal bool? AllExplicitQuotesFound { get; init; }
+    internal bool AnyQuoteDependsOnTidyReplacement { get; init; }
+
     internal IReadOnlySet<string> UnverifiedTimes { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
     public string Text => HideUnverifiedTimes(Bullet.Text);
@@ -93,20 +103,13 @@ public sealed record ResolvedBullet
         : text;
 
     /// <summary>
-    /// Whether the bullet's quote was found in at least one cited span. One quote cannot sit
-    /// inside every one of up to five cited spans at once, so this — not a per-span match — is
-    /// the check a multi-cite bullet honestly earns; each citation's own
-    /// <see cref="CitationCheck.QuoteMatches"/> stays the per-span truth a tooltip can state.
-    /// Null when there is no quote, or no resolved span to have checked it against.
+    /// Whether every explicit verbatim quote occurs in at least one eligible cited span.
+    /// Null when there is no explicit quote or no source speech to check.
     /// </summary>
-    public bool? QuoteFound =>
-        Citations.Any(c => c.Check.CanAnchor && c.Check.QuoteMatches == true) ? true
-        : Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteMatches == false) ? false
-        : null;
+    public bool? QuoteFound => AllExplicitQuotesFound;
 
-    /// <summary>There is an apparent match in cleaned text but no genuine match in the cited evidence.</summary>
-    public bool QuoteDependsOnTidyReplacement => QuoteFound == false
-        && Citations.Any(c => c.Check.ShownToModel != false && c.Check.QuoteUsesTidyReplacement);
+    /// <summary>At least one missing quote depends on wording changed by transcript cleanup.</summary>
+    public bool QuoteDependsOnTidyReplacement => AnyQuoteDependsOnTidyReplacement;
 }
 
 /// <summary>A whole answer against a transcript.</summary>
@@ -140,7 +143,7 @@ public sealed record AnswerValidation
 
     private static bool Passes(ResolvedBullet bullet) =>
         bullet.Citations.All(c => c.Citation.IsUncitedMarker || c.Check.CanAnchor)
-        && bullet.QuoteFound != false && !bullet.HasUnverifiedTime;
+        && bullet.QuoteFound != false && !bullet.HasUnverifiedTime && !bullet.HasSupportCaveat;
 }
 
 /// <summary>
@@ -156,6 +159,9 @@ public static class CitationValidator
     private const long DurationToleranceTicks = 25 * TimeSpan.TicksPerMillisecond;
 
     public static ResolvedCitation Resolve(Citation citation, TranscriptDocument transcript, string? quote = null)
+        => ResolveCitation(citation, transcript, quote is null ? [] : [quote]);
+
+    private static ResolvedCitation ResolveCitation(Citation citation, TranscriptDocument transcript, string[] quotes)
     {
         ArgumentNullException.ThrowIfNull(citation);
         ArgumentNullException.ThrowIfNull(transcript);
@@ -203,9 +209,11 @@ public static class CitationValidator
             spanEnd = segment.End > spanEnd ? segment.End : spanEnd;
         }
 
-        var (quoteMatches, quoteUsesTidyReplacement) = orderedTime && nonEmpty && withinDuration
-            ? CheckQuote(transcript, start, end, quote)
-            : (null, false);
+        var quoteChecks = orderedTime && nonEmpty && withinDuration
+            ? quotes.Select(quote => CheckQuote(transcript, start, end, quote)).ToArray()
+            : [];
+        bool? quoteMatches = quoteChecks.Length == 0 ? null : quoteChecks.Any(check => check.Matches);
+        var quoteUsesTidyReplacement = quoteChecks.Any(check => check.UsesTidyReplacement);
 
         return new ResolvedCitation
         {
@@ -224,14 +232,9 @@ public static class CitationValidator
         };
     }
 
-    private static (bool? Matches, bool UsesTidyReplacement) CheckQuote(
-        TranscriptDocument transcript, int start, int end, string? quote)
+    private static (bool Matches, bool UsesTidyReplacement) CheckQuote(
+        TranscriptDocument transcript, int start, int end, string quote)
     {
-        if (quote is null)
-        {
-            return (null, false);
-        }
-
         var hasReplacements = transcript.Segments.Skip(start - 1).Take(end - start + 1)
             .Any(segment => segment.Words.Any(word => word.IsReplacement));
         if (SpokenRuns(transcript, start, end, includeTidyReplacements: !hasReplacements)
@@ -250,11 +253,12 @@ public static class CitationValidator
     {
         ArgumentNullException.ThrowIfNull(bullet);
         ArgumentNullException.ThrowIfNull(transcript);
-        if (bullet.Bullet.Quote is not { } quote)
+        if (bullet.QuoteFound != true)
         {
             return null;
         }
 
+        var quotes = bullet.Bullet.VerbatimQuotes.ToArray();
         string? speaker = null;
         foreach (var citation in bullet.Citations)
         {
@@ -268,7 +272,7 @@ public static class CitationValidator
 
             foreach (var speech in SpokenRuns(transcript, first, last))
             {
-                if (!ContainsNormalized(speech.Text, quote))
+                if (!quotes.Any(quote => ContainsNormalized(speech.Text, quote)))
                 {
                     continue;
                 }
@@ -421,23 +425,20 @@ public static class CitationValidator
     }
 
     /// <summary>One bullet — or a lead, which is a bullet — with its citations resolved.</summary>
-    public static ResolvedBullet Resolve(AnswerBullet bullet, TranscriptDocument transcript)
+    public static ResolvedBullet Resolve(AnswerBullet bullet, TranscriptDocument transcript,
+        IReadOnlyDictionary<string, string>? speakerNames = null)
     {
         ArgumentNullException.ThrowIfNull(bullet);
         ArgumentNullException.ThrowIfNull(transcript);
 
-        var citations = bullet.Citations.Select(c => Resolve(c, transcript, bullet.Quote)).ToArray();
-        return new ResolvedBullet
-        {
-            Bullet = bullet,
-            Citations = citations,
-            UnverifiedTimes = FindUnverifiedTimes(bullet, citations, transcript),
-        };
+        var quotes = bullet.VerbatimQuotes.ToArray();
+        return CompleteBullet(bullet, bullet.Citations.Select(c => ResolveCitation(c, transcript, quotes)).ToArray(), transcript, speakerNames);
     }
 
     public static AnswerValidation Validate(
         AnswerDocument answer, TranscriptDocument transcript, bool expectChronological = false,
-        IReadOnlyList<TranscriptWindow>? shownEvidence = null, bool summaryNotesOnly = false)
+        IReadOnlyList<TranscriptWindow>? shownEvidence = null, bool summaryNotesOnly = false,
+        IReadOnlyDictionary<string, string>? speakerNames = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(transcript);
@@ -464,13 +465,13 @@ public static class CitationValidator
 
         ResolvedBullet ResolveForRequest(AnswerBullet bullet)
         {
-            var resolved = Resolve(bullet, transcript);
             if (shown is null)
             {
-                return resolved;
+                return Resolve(bullet, transcript, speakerNames);
             }
 
-            var citations = resolved.Citations.Select(citation =>
+            var quotes = bullet.VerbatimQuotes.ToArray();
+            var citations = bullet.Citations.Select(c => ResolveCitation(c, transcript, quotes)).Select(citation =>
             {
                 if (!citation.Check.Resolves)
                 {
@@ -497,11 +498,7 @@ public static class CitationValidator
                     ? checkedCitation with { FullPassage = FindFullPassage(first, last) }
                     : checkedCitation;
             }).ToArray();
-            return resolved with
-            {
-                Citations = citations,
-                UnverifiedTimes = FindUnverifiedTimes(bullet, citations, transcript),
-            };
+            return CompleteBullet(bullet, citations, transcript, speakerNames);
         }
 
         (TimeSpan Start, TimeSpan End)? FindFullPassage(int first, int last)
@@ -523,17 +520,35 @@ public static class CitationValidator
         }
     }
 
-    private static IReadOnlySet<string> FindUnverifiedTimes(AnswerBullet bullet, IReadOnlyList<ResolvedCitation> citations,
-        TranscriptDocument transcript)
+    private static ResolvedBullet CompleteBullet(AnswerBullet bullet, ResolvedCitation[] citations,
+        TranscriptDocument transcript, IReadOnlyDictionary<string, string>? speakerNames)
     {
-        var clockPattern = VerbatimText.Clock();
-        var clocks = clockPattern.Matches(bullet.Text)
-            .Concat(clockPattern.Matches(bullet.Label ?? string.Empty));
-        return clocks.Select(clock => clock.Value).Distinct(StringComparer.Ordinal)
-            .Where(clock => !citations.Any(citation => citation.Check.CanAnchor && SpokenRuns(transcript,
-                citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value)
-                .Any(run => ContainsNormalized(run.Text, clock))))
-            .ToHashSet(StringComparer.Ordinal);
+        var anchored = citations.Where(citation => citation.Check.CanAnchor).ToArray();
+        var speech = anchored.SelectMany(citation => SpokenRuns(transcript,
+            citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value)).ToArray();
+        var quotes = bullet.VerbatimQuotes.ToArray();
+        var missing = quotes.Where(quote => !speech.Any(run => ContainsNormalized(run.Text, quote))).ToArray();
+        var wordsWereChecked = anchored.Length > 0 || citations.Any(citation => citation.Check.QuoteMatches == false);
+        bool? quoteFound = quotes.Length > 0 && wordsWereChecked ? missing.Length == 0 : null;
+        var clocks = VerbatimText.Clock().Matches(bullet.Text)
+            .Concat(VerbatimText.Clock().Matches(bullet.Label ?? string.Empty));
+        var unverifiedTimes = clocks.Where(clock => !speech.Any(run => VerbatimText.ContainsTime(run.Text, clock)))
+            .Select(clock => clock.Value).ToHashSet(StringComparer.Ordinal);
+        return new ResolvedBullet
+        {
+            Bullet = bullet,
+            Citations = citations,
+            AllExplicitQuotesFound = quoteFound,
+            AnyQuoteDependsOnTidyReplacement = wordsWereChecked && missing.Length > 0
+                && citations.Any(citation => citation.Check.QuoteUsesTidyReplacement
+                    && missing.Any(quote => CheckQuote(transcript, citation.Citation.StartSegment!.Value,
+                        citation.Citation.EndSegment!.Value, quote).UsesTidyReplacement)),
+            HasUnverifiedOrdinaryQuote = bullet.HasUnpairedQuoteMark || (bullet.HasUncheckedQuotedText
+                && (bullet.OrdinaryQuotes.Count == 0
+                    || bullet.OrdinaryQuotes.Any(quote => !speech.Any(run => ContainsNormalized(run.Text, quote))))),
+            UnverifiedTimes = unverifiedTimes,
+            SupportCaveat = ClaimSupport.FindCaveat(bullet, speech, speakerNames),
+        };
     }
 
     private static bool Covers(int first, int last, IEnumerable<TranscriptWindow> shown)

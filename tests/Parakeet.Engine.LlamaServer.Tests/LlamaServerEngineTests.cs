@@ -630,19 +630,20 @@ public class AnswerPromptBuilderTests
             },
         };
 
-        var (instruction, _) = AnswerPromptBuilder.BuildMessages(named, requireQuote: false);
-        Assert.Contains("\"Castle Super Beast 287\"", instruction, StringComparison.Ordinal);
+        var (instruction, content) = AnswerPromptBuilder.BuildMessages(named, requireQuote: false);
+        Assert.DoesNotContain("Castle Super Beast 287", instruction, StringComparison.Ordinal);
+        Assert.Contains("Recording title (metadata): \"Castle Super Beast 287\"", content, StringComparison.Ordinal);
         Assert.Contains("never as a fact about its contents", instruction, StringComparison.Ordinal);
-        Assert.DoesNotContain("someone", instruction, StringComparison.Ordinal);
-        Assert.DoesNotContain(".mp3", instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("someone", content, StringComparison.Ordinal);
+        Assert.DoesNotContain(".mp3", content, StringComparison.Ordinal);
 
         // Nameless recordings simply do not get the line, and retrieval never does.
-        var (nameless, _) = AnswerPromptBuilder.BuildMessages(
+        var (_, nameless) = AnswerPromptBuilder.BuildMessages(
             request with { Mode = AnswerMode.WholeTranscript }, requireQuote: false);
-        Assert.DoesNotContain("file is named", nameless, StringComparison.Ordinal);
+        Assert.DoesNotContain("Recording title (metadata)", nameless, StringComparison.Ordinal);
 
-        var (retrieval, _) = AnswerPromptBuilder.BuildMessages(named with { Mode = AnswerMode.Retrieval });
-        Assert.DoesNotContain("file is named", retrieval, StringComparison.Ordinal);
+        var (_, retrieval) = AnswerPromptBuilder.BuildMessages(named with { Mode = AnswerMode.Retrieval });
+        Assert.DoesNotContain("Recording title (metadata)", retrieval, StringComparison.Ordinal);
     }
 
     [Fact]

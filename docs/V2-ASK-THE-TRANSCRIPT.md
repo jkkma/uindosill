@@ -8,6 +8,53 @@ asking is not built"; as of 2026-08-24 the asking is built through to the chat p
 register remains what it was: the decisions, with their evidence, kept current where a decision
 moved and left as the record where it did not.
 
+## Current Ask behavior
+
+The chat uses one version of a transcript per question. It defaults to the English translation
+when available, then the tidied version and then the original. **Use original transcript** switches
+the evidence to the original and clears the chat, so old citation IDs cannot be applied to the new
+version. Matching-passages search runs locally. Try vocabulary from the selected transcript or use
+**Search the whole transcript** to repeat a question with wider coverage.
+
+Automatic mode searches matching passages for topic and speaker questions, including scoped
+summaries. Broad summaries, decisions and next-action requests read the transcript in one pass
+when it fits, or in consecutive sections. A follow-up shows the earlier question or speaker it is
+using. An unanswered question about a new named speaker clears the old reference, and a pronoun
+without a current speaker prompts for their name or label. Speaker names and answers still depend
+on the transcript and its speaker labels. When a question asks who acted, the answer distinguishes
+the person who acted from someone recounting the event later. Ask carries the person into a
+follow-up when checked passages support that identity. If the cited answer leaves the actor
+unclear, a follow-up about one person asks for their name or speaker label.
+
+The sectioned path retries a note that fails citation validation once using the same source ranges
+and the loaded engine. Previously validated notes remain available for the current summary.
+After an exhausted retry, **Continue with an incomplete summary** resumes on the same answer and
+reuses its checked notes. **Allow incomplete summaries in this session** skips that pause and is off
+when the app opens. In either case, omitted timestamps are visible before the summary streams and
+remain in copied text. Transport failures and cancellation keep unfinished text from becoming a
+copyable answer.
+
+Ask uses the same weighted text estimate for evidence selection, summary notes and context sizing.
+Latin-1 characters count as one unit. Greek, Cyrillic and Arabic letters in the calibrated blocks
+count as two, and Hebrew letters count as three. Greek and Cyrillic capitals, combining marks,
+Arabic-Indic digits, Latin Extended letters, CJK, Hangul and emoji keep a four-unit allowance.
+The weights were calibrated against Gemma 4 on synthetic text. Actual token counts vary with the
+model and wording. The engine checks the rendered prompt with that model's tokenizer before
+generation, and the existing context, retry and generation limits still apply.
+
+Citation chips locate passages in the recording. The app flags specific issues it can check, such
+as a conflicting decision or a mismatched quoted passage, and copies those caveats with the answer.
+Use the cited speech to check the remaining claims. Copied answers identify the evidence version
+and transcript hash, and give the date the question was asked.
+
+The standalone `uindosill retrieve` command defaults to lexical search. Set
+`UINDOSILL_EXPERIMENTAL_EMBEDDING_MODEL` to an absolute path to a local Qwen3-Embedding GGUF
+to compare hybrid retrieval in the lab. With a separately staged CPU server, also set
+`UINDOSILL_EXPERIMENTAL_EMBEDDING_SERVER` to its executable path. This runs a separate offline
+loopback process and does not change Ask settings. The JSON marks lexical fallback if the local
+embedding runtime fails. The default Ask hit list remains in transcript order, with a separate
+`relevanceRank` for evaluation.
+
 ## What it is
 
 **A chat panel beside a finished transcript.** You ask a question in your own words; you get an

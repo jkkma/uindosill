@@ -467,12 +467,8 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     public string PlayPauseLabel => IsPlaying ? "Pause" : "Play";
 
     /// <summary>
-    /// The four questions the panel opens with — an entry point for people who do not yet know
-    /// what to ask, which is the reference product's own shape. Each is a real command's
-    /// parameter: pressing one asks it. Every one is anchored on words people actually say,
-    /// because the panel's only mode is retrieval: a built-in question that structurally
-    /// abstains ("what are the main topics?" matches no window) would teach on first contact
-    /// that the panel is broken.
+    /// The questions that open the panel. Each uses the usual routing: topic questions
+    /// search for matching passages and decision and next-step questions read more broadly.
     /// </summary>
     public IReadOnlyList<string> Suggestions { get; } =
     [

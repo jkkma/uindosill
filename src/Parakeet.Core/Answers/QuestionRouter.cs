@@ -109,6 +109,10 @@ public static class QuestionRouter
         "faça um resumo", "resuma", "résume", "fais un résumé", "un résumé",
         "zusammenfassung", "fass zusammen", "fasse zusammen", "riassumi", "riassunto",
         "краткое содержание", "подведи итоги", "ملخص", "لخص", "özetle",
+        "samenvatting", "vat samen", "vat het samen",
+        "περίληψη", "κάνε μια περίληψη", "συνόψισε",
+        "podsumowanie", "podsumuj", "streść",
+        "tóm tắt", "tổng quan",
     ];
 
     private static readonly IReadOnlyList<string> EastAsianSummaryTerms =
@@ -119,7 +123,42 @@ public static class QuestionRouter
     [
         "what else", "anything else", "who else", "tell me more", "say more", "what happened next", "how so",
         "what about that", "what did they mean", "say why", "why is that", "does that mean",
+        "vertel meer", "hoezo", "πες περισσότερα", "πες μου περισσότερα",
+        "powiedz więcej", "dlaczego tak", "nói thêm", "giải thích thêm",
     ];
+
+    private static readonly string[] FurtherSpeakerRemarks =
+    [
+        "wat zei hij nog meer", "wat zei zij nog meer", "wat zei hij verder", "wat zei zij verder",
+        "τι άλλο είπε", "τι είπε στη συνέχεια",
+        "co jeszcze powiedział", "co jeszcze powiedziała",
+        "anh ấy còn nói gì", "cô ấy còn nói gì",
+    ];
+
+    private static readonly string[] ScopedFollowUpSummaries =
+    [
+        "vat samen wat hij zei", "vat samen wat zij zei",
+        "συνόψισε τι είπε", "σύνοψισε τι είπε",
+        "podsumuj co powiedział", "podsumuj co powiedziała",
+        "tóm tắt những gì anh ấy nói", "tóm tắt những gì cô ấy nói",
+    ];
+
+    private static readonly string[] ActionItemRequests =
+    [
+        "what are the next steps", "what are our next steps", "what should we do next", "list the action items", "what are the action items",
+        "wat zijn de volgende stappen", "ποια είναι τα επόμενα βήματα", "jakie są następne kroki",
+        "các bước tiếp theo là gì",
+    ];
+
+    private static readonly HashSet<string> UnscopedSummaryWords = new(StringComparer.Ordinal)
+    {
+        "a", "an", "the", "of", "for", "me", "this", "that", "it", "them", "all",
+        "briefly", "brief", "quickly", "quick", "please", "main", "key", "major", "important",
+        "full", "entire", "whole", "complete", "general", "overview", "summary",
+        "recording", "transcript", "meeting", "video", "audio", "discussion", "conversation",
+        "topics", "points", "takeaways", "decisions", "events", "highlights", "themes", "moments",
+        "covered", "discussed", "mentioned", "described",
+    };
 
     /// <summary>Recognizes questions whose subject is likely in the previous exchange.</summary>
     public static bool NeedsConversationContext(string question)
@@ -132,7 +171,9 @@ public static class QuestionRouter
             return false;
         }
 
-        if (tokens.Any(token => token is "he" or "she" or "him" or "her" or "his")
+        if (tokens.Any(token => token is "he" or "she" or "him" or "her" or "his" or "hij" or "zij" or "hem"
+            or "αυτός" or "αυτή" or "ona")
+            || IsKnownSpeakerContinuation(tokens)
             || (SpeechSubject(tokens) is { Subject: var related } && IsPossessiveSubject(related)))
         {
             return true;
@@ -158,18 +199,61 @@ public static class QuestionRouter
     public static bool NamesFollowUpTopic(string question) => NamesFollowUpTopic(SearchTokenizer.Tokenize(question));
 
     /// <summary>Recognizes a follow-up that asks for a person's identity.</summary>
-    public static bool AsksWho(string question)
+    public static bool AsksWho(string question) => WhoSubjectLength(SearchTokenizer.Tokenize(question)) > 0;
+
+    /// <summary>Distinguishes questions about an actor from questions about who spoke.</summary>
+    public static bool AsksWhoActed(string question) =>
+        ActorPredicate(SearchTokenizer.Tokenize(question)) is { Length: > 0 };
+
+    public static bool AsksWhoSpoke(string question)
     {
         var tokens = SearchTokenizer.Tokenize(question);
+        return WhoSubjectLength(tokens) > 0 && ActorPredicate(tokens) is null;
+    }
+
+    internal static string? ActorPredicate(IReadOnlyList<string> tokens)
+    {
+        var start = WhoSubjectLength(tokens);
+        if (start == 0)
+        {
+            return null;
+        }
+
+        var predicate = start < tokens.Count ? tokens[start] : "";
+        if (predicate is "is" or "are" or "was" or "were" or "did" or "do" or "does"
+            or "will" or "would" or "can" or "could" or "has" or "have" or "had")
+        {
+            return "";
+        }
+
+        return predicate is "say" or "says" or "said" or "speak" or "speaks" or "spoke"
+            or "mention" or "mentions" or "mentioned" or "announce" or "announces" or "announced"
+            or "report" or "reports" or "reported" or "tell" or "tells" or "told"
+            or "ask" or "asks" or "asked" or "state" or "states" or "stated"
+            or "confirm" or "confirms" or "confirmed" or "explain" or "explains" or "explained"
+            or "describe" or "describes" or "described" or "write" or "writes" or "wrote"
+            or "reply" or "replies" or "replied" or "recall" or "recalls" or "recalled"
+            ? null : predicate;
+    }
+
+    private static int WhoSubjectLength(IReadOnlyList<string> tokens)
+    {
         var start = tokens.Count > 0 && tokens[0] == "and" ? 1 : 0;
-        return tokens.Count > start && (tokens[start] is "who" or "whom"
-            || (tokens.Count > start + 1 && tokens[start] == "which" && tokens[start + 1] is "person" or "speaker"));
+        if (tokens.Count > start && tokens[start] is "who" or "whom")
+        {
+            return start + 1;
+        }
+
+        return tokens.Count > start + 1 && tokens[start] == "which" && tokens[start + 1] is "person" or "speaker"
+            ? start + 2 : 0;
     }
 
     /// <summary>Finds the direct subject of an English question such as "What did Maria say?".</summary>
     public static string? RequestedSpeaker(string question)
     {
-        if (SpeechSubject(SearchTokenizer.Tokenize(question)) is not { Subject: var subject }
+        var tokens = SearchTokenizer.Tokenize(question);
+        var subject = SpeechSubject(tokens)?.Subject ?? ScopedSummarySubject(tokens);
+        if (subject is null
             || subject is "i" or "you" or "he" or "she" or "it" or "we" or "they" or "the speaker" or "the speakers"
             || IsPossessiveSubject(subject))
         {
@@ -182,9 +266,10 @@ public static class QuestionRouter
     /// <summary>Distinguishes a direct pronoun from a new subject such as "her manager".</summary>
     public static FollowUpSpeakerReference SpeakerReference(string question)
     {
-        var speech = SpeechSubject(SearchTokenizer.Tokenize(question));
-        var subject = speech?.Subject;
-        if (subject is "he" or "she")
+        var tokens = SearchTokenizer.Tokenize(question);
+        var speech = SpeechSubject(tokens);
+        var subject = speech?.Subject ?? ScopedSummarySubject(tokens);
+        if (subject is "he" or "she" || IsKnownSpeakerContinuation(tokens))
         {
             return FollowUpSpeakerReference.SameSpeaker;
         }
@@ -221,7 +306,8 @@ public static class QuestionRouter
         var subjectStart = index + 1;
         for (var verb = subjectStart + 1; verb < tokens.Count; verb++)
         {
-            if (tokens[verb] is not ("say" or "mention" or "tell" or "think" or "add" or "explain"))
+            if (tokens[verb] is not ("say" or "mention" or "tell" or "think" or "add" or "explain" or "react" or "respond"
+                or "announce" or "present" or "reject" or "support"))
             {
                 continue;
             }
@@ -270,8 +356,15 @@ public static class QuestionRouter
     public static bool AsksForMoreFromSpeaker(string question)
     {
         var tokens = SearchTokenizer.Tokenize(question);
-        return !NamesFollowUpTopic(tokens) && SpeechSubject(tokens) is { Subject: "he" or "she" or "they", AsksForMore: true };
+        return !NamesFollowUpTopic(tokens)
+            && (SpeechSubject(tokens) is { Subject: "he" or "she" or "they", AsksForMore: true }
+                || ScopedSummarySubject(tokens) is "he" or "she"
+                || IsKnownSpeakerContinuation(tokens));
     }
+
+    /// <summary>Recognizes a recording-wide request for assigned actions and follow-up commitments.</summary>
+    public static bool AsksForActionItems(string question) =>
+        ActionItemRequests.Contains(WithoutLeadingAnd(SearchTokenizer.Normalize(question)), StringComparer.Ordinal);
 
     /// <summary>Recognizes the recording-wide decision question offered by the Ask tab.</summary>
     public static bool AsksAboutDecisions(string question) => IsDecisionQuestion(WithoutLeadingAnd(SearchTokenizer.Normalize(question)));
@@ -356,7 +449,13 @@ public static class QuestionRouter
         }
 
         var padded = " " + normalised + " ";
+        if (HasContextDependentScope(tokens) || IsScopedSummary(tokens))
+        {
+            return false;
+        }
+
         if (IsDecisionQuestion(normalised)
+            || ActionItemRequests.Contains(normalised, StringComparer.Ordinal)
             || EastAsianSummaryTerms.Any(ContainsPhrase)
             || SummaryPhrases.Any(ContainsPhrase))
         {
@@ -369,18 +468,105 @@ public static class QuestionRouter
             return true;
         }
 
-        // A summary of a conversational reference ("key points about that") is a follow-up.
-        if (HasContextDependentScope(tokens))
-        {
-            return false;
-        }
-
         return GlobalPhrases.Any(ContainsPhrase)
             || tokens.Any(token => GlobalStems.Any(stem => token.StartsWith(stem, StringComparison.Ordinal)));
 
         bool ContainsPhrase(string phrase) => padded.Contains(" " + phrase + " ", StringComparison.Ordinal);
     }
 
+    private static bool IsScopedSummary(IReadOnlyList<string> tokens) =>
+        ScopedSummarySubject(tokens) is not null
+        || ScopedFollowUpSummaries.Contains(string.Join(' ', tokens), StringComparer.Ordinal)
+        || (ContainsSummaryStem(tokens) && HasSummaryTopic(tokens));
+
+    private static bool HasSummaryTopic(IReadOnlyList<string> tokens)
+    {
+        // A trailing recording reference describes where to read, so it cannot introduce
+        // a topic. A topic before it still limits the answer to the requested subject.
+        var end = SummaryTopicEnd(tokens);
+        for (var i = 1; i + 1 < end; i++)
+        {
+            if (tokens[i] is "about" or "regarding" or "concerning")
+            {
+                return tokens.Skip(i + 1).Take(end - i - 1).Any(token => !UnscopedSummaryWords.Contains(token));
+            }
+        }
+
+        var first = 0;
+        while (first < end && tokens[first] is "and" or "please" or "briefly" or "quickly")
+        {
+            first++;
+        }
+
+        return end > first + 1 && tokens[first].StartsWith("summar", StringComparison.Ordinal)
+            && tokens[first + 1] != "what"
+            && tokens.Skip(first + 1).Take(end - first - 1).Any(token => !UnscopedSummaryWords.Contains(token));
+    }
+
+    private static int SummaryTopicEnd(IReadOnlyList<string> tokens)
+    {
+        if (tokens[^1] is not ("recording" or "transcript" or "meeting" or "video" or "audio" or "discussion" or "conversation"))
+        {
+            return tokens.Count;
+        }
+
+        var start = tokens.Count - 2;
+        while (start > 0 && tokens[start] is "a" or "the" or "this" or "that" or "all" or "whole" or "full" or "entire" or "complete")
+        {
+            start--;
+        }
+
+        return start > 0 && tokens[start] is "across" or "throughout" or "through" or "over" or "in" or "from" or "during"
+            ? start
+            : tokens.Count;
+    }
+
+    private static bool IsKnownSpeakerContinuation(IReadOnlyList<string> tokens)
+    {
+        var normalized = WithoutLeadingAnd(string.Join(' ', tokens));
+        return FurtherSpeakerRemarks.Contains(normalized, StringComparer.Ordinal)
+            || ScopedFollowUpSummaries.Contains(normalized, StringComparer.Ordinal);
+    }
+
+    private static bool ContainsSummaryStem(IReadOnlyList<string> tokens) =>
+        tokens.Any(token => GlobalStems.Any(stem => token.StartsWith(stem, StringComparison.Ordinal)));
+
+    private static string? ScopedSummarySubject(IReadOnlyList<string> tokens)
+    {
+        if (!ContainsSummaryStem(tokens))
+        {
+            return null;
+        }
+
+        if (tokens.Count > 2 && tokens[0].StartsWith("summar", StringComparison.Ordinal)
+            && tokens[1] is "his" or "her")
+        {
+            return tokens[1] == "his" ? "he" : "she";
+        }
+
+        for (var start = 1; start + 2 < tokens.Count; start++)
+        {
+            if (tokens[start] != "what")
+            {
+                continue;
+            }
+
+            for (var end = start + 2; end < tokens.Count; end++)
+            {
+                if (tokens[end] is "said" or "mentioned" or "explained" or "thought" or "added" or "talked" or "discussed")
+                {
+                    var subject = string.Join(' ', tokens.Skip(start + 1).Take(end - start - 1));
+                    return subject is "they" or "everyone" or "everybody" or "people" or "the speakers" or "the hosts"
+                        or "was" or "were" or "is" or "are" or "had been" or "has been" or "have been"
+                        ? null : subject;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private static bool HasContextDependentScope(IReadOnlyList<string> tokens) => tokens.Count >= 2
-        && tokens[^2] is "about" or "of" or "on" && tokens[^1] is "that" or "it" or "them";
+        && tokens[^1] is "that" or "it" or "them"
+        && (tokens[^2] is "about" or "of" or "on" || tokens.Count == 2 && ContainsSummaryStem(tokens));
 }

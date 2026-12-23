@@ -291,10 +291,8 @@ public class AnswerParserTests
     }
 
     [Fact]
-    public void ASecondGuillemetPairIsReMarkedAsPlainQuotes()
+    public void ASecondGuillemetPairIsRecordedAndReMarkedAsPlainQuotes()
     {
-        // Guillemets are the answer's reserved quote marks; only the extracted quote may ever
-        // render wearing them, or a second pair reads as a verified quote it is not.
         var answer = AnswerParser.Parse("- One «real quote» and another «impostor» beside it [S1]\n");
 
         var bullet = Assert.Single(answer.Bullets);
@@ -302,11 +300,12 @@ public class AnswerParserTests
         Assert.DoesNotContain('«', bullet.Text);
         Assert.DoesNotContain('»', bullet.Text);
         Assert.Contains("“impostor”", bullet.Text, StringComparison.Ordinal);
-        Assert.True(bullet.HasUncheckedQuotedText);
+        Assert.Equal("impostor", Assert.Single(bullet.AdditionalQuotes));
+        Assert.False(bullet.HasUncheckedQuotedText);
 
         var labeled = AnswerParser.Parse("- Claim:   One «real quote» and another «impostor» [S1]\n");
         Assert.Equal("Claim", labeled.Bullets[0].Label);
-        Assert.True(labeled.Bullets[0].HasUncheckedQuotedText);
+        Assert.False(labeled.Bullets[0].HasUncheckedQuotedText);
         var labeledPrimary = AnswerParser.Parse("- Claim:   They said «the budget was “approved”» [S1]\n");
         Assert.False(labeledPrimary.Bullets[0].HasUncheckedQuotedText);
 
@@ -392,8 +391,9 @@ public class AnswerParserTests
             + "- 予算、 [S1]。\n- 結論 [S3]！", allowLead: true);
         Assert.Equal("会議は金曜日です。", japanese.Lead!.Text);
         Assert.Equal("S1", Assert.Single(japanese.Lead.Citations).Raw);
-        Assert.Equal(["まず、次に？", "誰かが「決まりです」と言った。", "予算。", "結論！"],
+        Assert.Equal(["まず、次に？", "誰かが「決まりです [S1]」と言った。", "予算。", "結論！"],
             japanese.Bullets.Select(bullet => bullet.Text).ToArray());
+        Assert.Empty(japanese.Bullets[1].Citations);
     }
 
     [Fact]
@@ -924,6 +924,150 @@ public class CitationValidatorTests
         };
         Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "ship Friday").Check.QuoteUsesTidyReplacement);
         Assert.True(CitationValidator.Resolve(Citation.Parse("S1"), tidied, "ship").Check.QuoteMatches);
+    }
+
+    [Theory]
+    [InlineData("3人が参加した")]
+    [InlineData("３人が参加した")]
+    public void JapaneseQuotesCanStartAfterATightlySpacedNumber(string speech)
+    {
+        Assert.True(CitationValidator.ContainsNormalized(speech, "参加した"));
+        Assert.False(CitationValidator.ContainsNormalized(speech, "3"));
+        Assert.False(CitationValidator.ContainsNormalized(speech, "2人"));
+        Assert.False(CitationValidator.ContainsNormalized("3万円", "3万"));
+    }
+
+    [Fact]
+    public void QuotedBracketTextCannotCreateCitationsAndEachQuoteMustMatch()
+    {
+        var transcript = Transcript("the [S2] option", "another option");
+        var good = AnswerParser.Parse("- Pick «the [S2] option» or «another option» [S1, S2]");
+        Assert.Equal(2, Assert.Single(good.Bullets).Citations.Count);
+        Assert.True(Assert.Single(CitationValidator.Validate(good, transcript).Bullets).QuoteFound);
+
+        var bad = AnswerParser.Parse("- Pick «the [S2] option» or «another option» [S1]");
+        var resolved = Assert.Single(CitationValidator.Validate(bad, transcript).Bullets);
+        Assert.True(Assert.Single(resolved.Citations).Check.CanAnchor);
+        Assert.False(resolved.QuoteFound);
+    }
+
+    [Fact]
+    public void InchesAndApostrophesDoNotCountAsQuotationMarks()
+    {
+        var answer = AnswerParser.Parse("- A 5\" by 8\" print wasn't listed in the readers' notes [S1]");
+        Assert.False(Assert.Single(answer.Bullets).HasUncheckedQuotedText);
+    }
+
+    [Theory]
+    [InlineData("The budget was approved unanimously despite saying «the budget was rejected unanimously»", "The budget was rejected unanimously.")]
+    [InlineData("We will ship Friday.", "We will not ship Friday.")]
+    [InlineData("The adjustment was +15%.", "The adjustment was −15%.")]
+    [InlineData("The verdict arrived on July 19.", "The verdict arrived on July 12.")]
+    [InlineData("The verdict arrived on July 19.", "The verdict has arrived.")]
+    [InlineData("There were 58 attendees.", "There were 35 attendees.")]
+    public void SpecificMismatchesFlagAClaimWithoutChangingThePlaybackAnchor(string claim, string speech)
+    {
+        var bullet = Assert.Single(AnswerParser.Parse($"- {claim} [S1]").Bullets);
+        var resolved = CitationValidator.Resolve(bullet, Transcript(speech));
+        Assert.True(resolved.HasSupportCaveat);
+        Assert.True(Assert.Single(resolved.Citations).Check.CanAnchor);
+    }
+
+    [Theory]
+    [InlineData("The verdict arrived July 19.")]
+    [InlineData("The verdict arrived on 19 July.")]
+    [InlineData("The verdict arrived on 2026-07-19.")]
+    [InlineData("The verdict arrived on July nineteenth.")]
+    public void RecognizableDateParaphrasesDoNotTriggerACaveat(string speech)
+    {
+        var claim = Assert.Single(AnswerParser.Parse("- The verdict arrived on July 19. [S1]").Bullets);
+        Assert.False(CitationValidator.Resolve(claim, Transcript(speech)).HasSupportCaveat);
+    }
+
+    [Theory]
+    [InlineData("Speaker 1 said the budget was approved.")]
+    [InlineData("Speaker 1: The budget was approved.")]
+    [InlineData("Maria said the budget was approved.")]
+    [InlineData("Team 2 explained that the budget was approved.")]
+    public void AttributionUsesOriginalLabelsAndConfiguredDisplayNames(string claim)
+    {
+        var document = Transcript("The budget was approved.");
+        document = document with { Segments = [document.Segments[0] with { Speaker = "Speaker 1" }] };
+        var name = claim.StartsWith("Team 2", StringComparison.Ordinal) ? "Team 2" : "Maria";
+        var names = new Dictionary<string, string> { ["Speaker 1"] = name };
+        var answer = AnswerParser.Parse($"- {claim} [S1]");
+
+        var resolved = Assert.Single(CitationValidator.Validate(answer, document, speakerNames: names).Bullets);
+        Assert.False(resolved.HasSupportCaveat);
+        Assert.True(Assert.Single(resolved.Citations).Check.CanAnchor);
+    }
+
+    [Fact]
+    public void DisplayNameCollisionsDoNotMergeTheSpeechOfDifferentOriginalSpeakers()
+    {
+        var transcript = Transcript("We will not", "ship on Friday.");
+        transcript = transcript with
+        {
+            Segments = [
+                transcript.Segments[0] with { Speaker = "Speaker 1" },
+                transcript.Segments[1] with { Speaker = "Speaker 2" },
+            ],
+        };
+        var names = new Dictionary<string, string> { ["Speaker 1"] = "Maria", ["Speaker 2"] = "Maria" };
+        var crossSpeaker = AnswerParser.Parse("- Maria said «not ship on Friday» [S1-S2]");
+        Assert.False(Assert.Single(CitationValidator.Validate(crossSpeaker, transcript, speakerNames: names).Bullets).QuoteFound);
+        var wrongSpeaker = AnswerParser.Parse("- Speaker 1 said «ship on Friday» [S2]");
+        var resolved = Assert.Single(CitationValidator.Validate(wrongSpeaker, transcript, speakerNames: names).Bullets);
+        Assert.True(resolved.QuoteFound);
+        Assert.True(resolved.HasSupportCaveat);
+        Assert.Equal("Speaker 2", CitationValidator.FindQuoteSpeaker(resolved, transcript));
+    }
+
+    [Theory]
+    [InlineData("20 percent", "20%", false)]
+    [InlineData("20 per cent", "20%", false)]
+    [InlineData("20 percent", "21%", true)]
+    [InlineData("1000", "1,000", false)]
+    [InlineData("1000", "1,001", true)]
+    [InlineData("1,200.50", "1200.5", false)]
+    [InlineData("5 million dollars", "$5 million", false)]
+    [InlineData("2.5 million dollars", "$2,500,000", false)]
+    [InlineData("5 million dollars", "5 million euros", true)]
+    [InlineData("5 million dollars", "$5 billion", true)]
+    [InlineData("5 million dollars", "−$5 million", true)]
+    public void AmountParaphrasesKeepValuesSignsAndUnits(string claim, string speech, bool mismatch)
+    {
+        var answer = AnswerParser.Parse($"- The total was {claim}. [S1]");
+        var resolved = Assert.Single(CitationValidator.Validate(answer, Transcript($"The total was {speech}.")).Bullets);
+        Assert.Equal(mismatch, resolved.HasSupportCaveat);
+    }
+
+    [Fact]
+    public void QuoteMatchingStillFlagsAMisattributedNamedSpeaker()
+    {
+        var transcript = Transcript("We did not change it.");
+        transcript = transcript with { Segments = [transcript.Segments[0] with { Speaker = "Alice" }] };
+        var claim = Assert.Single(AnswerParser.Parse("- Bob said «we did not change it» [S1]").Bullets);
+        var resolved = CitationValidator.Resolve(claim, transcript);
+        Assert.True(resolved.QuoteFound);
+        Assert.True(resolved.HasSupportCaveat);
+    }
+
+    [Theory]
+    [InlineData("At ~45m 05s", "We started the discussion.", false)]
+    [InlineData("At 45 minutes and 5 seconds", "We started the discussion.", false)]
+    [InlineData("At 1h 45m 05s", "We started the discussion.", false)]
+    [InlineData("It took 45m 05s", "It took 45 minutes and 5 seconds.", true)]
+    [InlineData("At 8:30am", "It starts at 08:30 a.m.", true)]
+    [InlineData("At 8:30 a.m.", "It starts at 08:30.", true)]
+    [InlineData("At 8:30pm", "It starts at 08:30.", false)]
+    public void SpokenTimesAndDurationsAreRetainedButInventedOnesAreRedacted(string claim, string speech, bool verified)
+    {
+        var bullet = Assert.Single(AnswerParser.Parse($"- {claim} [S1]").Bullets);
+        var resolved = CitationValidator.Resolve(bullet, Transcript(speech));
+        Assert.Equal(!verified, resolved.HasUnverifiedTime);
+        Assert.Equal(verified ? claim : claim[..claim.IndexOf(' ')] + (claim.Contains('~') ? " ~" : " ") + "[unverified time]", resolved.Text);
+        Assert.True(Assert.Single(resolved.Citations).Check.CanAnchor);
     }
 
     [Fact]

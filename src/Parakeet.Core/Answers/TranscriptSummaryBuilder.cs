@@ -83,12 +83,14 @@ public static class TranscriptSummaryBuilder
     /// <param name="budgetChars">The maximum size of the validated note.</param>
     /// <param name="citationTranscript">The same transcript before renaming speakers, if applicable.</param>
     /// <param name="summaryNotesOnly">This pass received prior notes with source labels, rather than raw speech.</param>
+    /// <param name="speakerNames">Display names keyed by their original speaker labels.</param>
     public static TranscriptSummaryNote CreateNote(
         string raw,
         TranscriptDocument document,
         IReadOnlyList<TranscriptWindow> shownEvidence,
         int budgetChars = DefaultNoteBudgetChars,
-        TranscriptDocument? citationTranscript = null, bool summaryNotesOnly = false)
+        TranscriptDocument? citationTranscript = null, bool summaryNotesOnly = false,
+        IReadOnlyDictionary<string, string>? speakerNames = null)
     {
         ArgumentNullException.ThrowIfNull(raw);
         ArgumentNullException.ThrowIfNull(document);
@@ -110,15 +112,15 @@ public static class TranscriptSummaryBuilder
             }
         }
 
-        var answer = AnswerParser.Parse(raw, allowLead: true, preserveQuoteMarks: true);
+        var answer = AnswerParser.Parse(raw, allowLead: true, preserveQuoteMarks: true, strictNotes: true);
         if (answer.Abstained || answer.IsEmpty)
         {
-            throw new InvalidOperationException("A summary pass returned no usable cited notes. The complete summary cannot continue.");
+            throw new SummaryNoteValidationException("A summary pass returned no usable cited notes. The complete summary cannot continue.");
         }
 
         ValidateReservedMarks(raw);
         var validation = CitationValidator.Validate(answer, citationTranscript ?? document,
-            shownEvidence: allowed, summaryNotesOnly: summaryNotesOnly);
+            shownEvidence: allowed, summaryNotesOnly: summaryNotesOnly, speakerNames: speakerNames);
         var claims = validation.Lead is { } lead
             ? validation.Bullets.Prepend(lead)
             : validation.Bullets;
@@ -130,18 +132,23 @@ public static class TranscriptSummaryBuilder
             var claim = resolved.Bullet;
             if (claim.Citations.Count == 0 || claim.Citations.Any(c => c.IsUncitedMarker))
             {
-                throw new InvalidOperationException("A summary pass returned an empty or uncited claim. Its notes cannot be used as evidence.");
+                throw new SummaryNoteValidationException("A summary pass returned an empty or uncited claim. Its notes cannot be used as evidence.");
             }
 
-            if (claim.HasUncheckedQuotedText || resolved.HasUnverifiedTime)
+            if (resolved.HasUnverifiedOrdinaryQuote || resolved.HasUnverifiedTime)
             {
-                throw new InvalidOperationException(
+                throw new SummaryNoteValidationException(
                     "A summary pass returned unchecked quotations or times. Use paraphrases or verified quotations in «».");
+            }
+
+            if (resolved.SupportCaveat is { } caveat)
+            {
+                throw new SummaryNoteValidationException(caveat);
             }
 
             if (resolved.QuoteDependsOnTidyReplacement)
             {
-                throw new InvalidOperationException("A summary pass quoted wording changed by transcript cleanup. It could not be verified as spoken words.");
+                throw new SummaryNoteValidationException("A summary pass quoted wording changed by transcript cleanup. It could not be verified as spoken words.");
             }
 
             var labels = new List<string>();
@@ -150,7 +157,7 @@ public static class TranscriptSummaryBuilder
                 if (!citation.Check.Resolves || !citation.Check.NonEmpty
                     || !citation.Check.WithinDuration || !citation.Check.OrderedTime)
                 {
-                    throw new InvalidOperationException("A summary pass returned a citation that does not match the original transcript.");
+                    throw new SummaryNoteValidationException("A summary pass returned a citation that does not match the original transcript.");
                 }
 
                 var first = citation.Citation.StartSegment!.Value;
@@ -165,7 +172,7 @@ public static class TranscriptSummaryBuilder
                 }
                 else if (citation.Check.ShownToModel != true || !citation.Check.MatchesEvidenceLabel)
                 {
-                    throw new InvalidOperationException(
+                    throw new SummaryNoteValidationException(
                         $"Summary citation [{citation.Citation.Raw}] includes source segments not shown to this pass as a complete label.");
                 }
 
@@ -179,7 +186,7 @@ public static class TranscriptSummaryBuilder
 
             if (claim.Quote is not null && resolved.QuoteFound != true)
             {
-                throw new InvalidOperationException("A summary pass returned a quotation that does not match the original transcript.");
+                throw new SummaryNoteValidationException("A summary pass returned a quotation that does not match the original transcript.");
             }
 
             var line = new StringBuilder("- ");
@@ -197,10 +204,10 @@ public static class TranscriptSummaryBuilder
         }
 
         var text = string.Join('\n', lines);
-        if (text.Length > budgetChars)
+        if (AnswerPromptSize.MeasureText(text) > budgetChars)
         {
-            throw new InvalidOperationException(
-                $"A summary pass returned more than {budgetChars} characters of notes. Its claims cannot be silently truncated.");
+            throw new SummaryNoteValidationException(
+                $"A summary pass returned more than {budgetChars} weighted characters of notes. Its claims cannot be silently truncated.");
         }
 
         return new TranscriptSummaryNote(text, sources.ToArray());
@@ -215,12 +222,14 @@ public static class TranscriptSummaryBuilder
     public static void ValidateFinalAnswer(
         AnswerDocument answer,
         TranscriptDocument document,
-        IReadOnlyList<TranscriptWindow> shownEvidence)
+        IReadOnlyList<TranscriptWindow> shownEvidence,
+        IReadOnlyDictionary<string, string>? speakerNames = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(shownEvidence);
-        var validation = CitationValidator.Validate(answer, document, shownEvidence: shownEvidence, summaryNotesOnly: true);
+        var validation = CitationValidator.Validate(answer, document, shownEvidence: shownEvidence,
+            summaryNotesOnly: true, speakerNames: speakerNames);
         var claims = validation.Lead is { } lead
             ? validation.Bullets.Prepend(lead)
             : validation.Bullets;
@@ -322,10 +331,13 @@ public static class TranscriptSummaryBuilder
     {
         foreach (var line in raw.Split('\n'))
         {
-            var quoteStarts = line.Count(c => c == '«');
-            if (quoteStarts != line.Count(c => c == '»') || quoteStarts > 1)
+            var quotes = AnswerParser.FindQuoteSpans(line).ToArray();
+            for (var i = 0; i < line.Length; i++)
             {
-                throw new InvalidOperationException("A summary pass returned malformed or multiple verbatim quotations on one claim.");
+                if (line[i] is '«' or '»' && !quotes.Any(quote => quote.Start <= i && quote.End >= i))
+                {
+                    throw new SummaryNoteValidationException("A summary pass returned a malformed verbatim quotation.");
+                }
             }
 
             // The forgiving display parser leaves malformed citation-like brackets as prose.
@@ -333,12 +345,20 @@ public static class TranscriptSummaryBuilder
             var start = 0;
             while ((start = line.IndexOf('[', start)) >= 0)
             {
+                var quoted = quotes.FirstOrDefault(quote => quote.Start < start && quote.End > start);
+                if (quoted.End > start)
+                {
+                    start = quoted.End + 1;
+                    continue;
+                }
+
                 var end = line.IndexOf(']', start + 1);
                 var inner = end < 0 ? line[(start + 1)..] : line[(start + 1)..end];
-                if (inner.TrimStart().StartsWith('S')
-                    && (end < 0 || !inner.Split(',').All(Citation.LooksLikeCitation)))
+                var parts = inner.Split(',');
+                if ((parts.Any(LooksLikeReservedCitation) || inner.Contains('['))
+                    && (end < 0 || !parts.All(Citation.LooksLikeCitation)))
                 {
-                    throw new InvalidOperationException("A summary pass returned a malformed source citation.");
+                    throw new SummaryNoteValidationException("A summary pass returned a malformed source citation.");
                 }
 
                 if (end < 0)
@@ -350,4 +370,12 @@ public static class TranscriptSummaryBuilder
             }
         }
     }
+
+    private static bool LooksLikeReservedCitation(string inner)
+    {
+        var text = inner.TrimStart();
+        return (text.StartsWith('?') && text != "?") || (text.StartsWith('S')
+            && (text.Length == 1 || char.IsDigit(text[1]) || !text.Any(char.IsWhiteSpace)));
+    }
+
 }

@@ -22,9 +22,10 @@
     What it deliberately does not do:
 
       - **recall@k runs through `uindosill retrieve`.** It measures Ask's evidence selector
-        for standalone questions forced to retrieval mode. The labelled pointed, paraphrase
-        and who-said questions carry the gold ranges. The model check above uses a separate
-        whole-transcript prompt with the lab grammar. Use -RecallOnly to print the recall JSON
+        for standalone questions forced to retrieval mode. Labelled questions carry gold ranges
+        or required fact groups with alternative spans. Default evidence depths are 4, 6 and 8.
+        The model check above uses a separate whole-transcript prompt with the lab grammar.
+        Use -RecallOnly to print the recall JSON
         to stdout without a model, server or output directory.
       - **Citation precision is not scored.** Whether a resolving citation actually supports the
         claim is a person's judgement; the summary carries an empty column for it.
@@ -74,6 +75,15 @@ param(
 
     # Compute standalone retrieval recall and print JSON. Needs the built CLI.
     [switch] $RecallOnly,
+
+    [string] $CliPath,
+
+    [ValidateNotNullOrEmpty()]
+    [ValidateRange(1, 1000)]
+    [int[]] $RecallDepths = @(4, 6, 8),
+
+    [ValidateSet('ask', 'bm25')]
+    [string] $Retrieval = 'ask',
 
     [string] $ModelPath,
 
@@ -205,72 +215,13 @@ if (-not $RecallOnly) {
 }
 
 # ── recall@k for standalone retrieval-mode Ask ────────────────────────────────────────────────
-# Use the shipping selector at Ask's default evidence depth. Global intent and chat follow-ups
-# need their own evaluation. The needle's measured outcome below is whether the model cites it.
-$recallK = 8
-$recall = $null
-$recallKinds = @('pointed', 'paraphrase', 'who-said')
-$recallQuestions = @($questions | Where-Object {
-    $recallKinds -contains [string]$_.kind -and @(Get-Prop $_.gold 'segments' @()).Count -gt 0
-})
-$cli = Join-Path $repo 'src/Parakeet.Cli/bin/Release/net10.0/uindosill.exe'
-if (-not (Test-Path -LiteralPath $cli)) { $cli = Join-Path $repo 'src/Parakeet.Cli/bin/Release/net10.0/uindosill' }
-if ($recallQuestions.Count -gt 0 -and (Test-Path -LiteralPath $cli)) {
-    $retrieveArgs = @('retrieve', $TranscriptPath, '--json', '-k', "$recallK")
-    foreach ($q in $recallQuestions) { $retrieveArgs += @('-q', [string]$q.question) }
-    $retrieved = (& $cli @retrieveArgs) -join "`n"
-    if ($LASTEXITCODE -ne 0) { throw "uindosill retrieve exited $LASTEXITCODE; recall cannot be scored. Its stderr is above." }
-    $retrievedDoc = $retrieved | ConvertFrom-Json
-    if ((Get-Prop $retrievedDoc 'selection') -ne 'ask' -or [int]$retrievedDoc.top -ne $recallK) {
-        throw 'uindosill retrieve did not report the Ask evidence selector at the requested depth. Rebuild the CLI in Release.'
-    }
-
-    $perQuestion = [System.Collections.Generic.List[object]]::new()
-    for ($i = 0; $i -lt $recallQuestions.Count; $i++) {
-        $q = $recallQuestions[$i]
-        $ranges = @(Get-Prop $q.gold 'segments' @() | ForEach-Object { [pscustomobject]@{ From = [int]$_[0]; To = [int]$_[1] } })
-        $firstHitPosition = $null
-        foreach ($hit in @($retrievedDoc.results[$i].hits)) {
-            foreach ($g in $ranges) {
-                if ([int]$hit.firstSegment -le $g.To -and $g.From -le [int]$hit.lastSegment -and $null -eq $firstHitPosition) {
-                    $firstHitPosition = [int]$hit.rank
-                }
-            }
-        }
-        $perQuestion.Add([pscustomobject]@{
-            id = [string]$q.id; kind = [string]$q.kind
-            hit = ($null -ne $firstHitPosition); firstHitRank = $firstHitPosition
-            top = @($retrievedDoc.results[$i].hits | ForEach-Object { [string]$_.citation })
-        })
-    }
-
-    $recall = [ordered]@{
-        selection = [string]$retrievedDoc.selection
-        scope = 'standalone-retrieval-mode'
-        k = $recallK
-        windows = [int]$retrievedDoc.windows
-        byKind = [ordered]@{}
-        overallHits = @($perQuestion | Where-Object hit).Count
-        overallOf = $perQuestion.Count
-        questions = $perQuestion
-    }
-    foreach ($kind in $recallKinds) {
-        $ofKind = @($perQuestion | Where-Object { $_.kind -eq $kind })
-        if ($ofKind.Count -gt 0) {
-            $recall.byKind[$kind] = [ordered]@{ hits = @($ofKind | Where-Object hit).Count; of = $ofKind.Count }
-        }
-    }
-    if (-not $RecallOnly) {
-        Write-Host ("recall@{0}: {1}/{2} over {3} windows (standalone retrieval-mode Ask)" -f $recallK, $recall.overallHits, $recall.overallOf, $recall.windows)
-    }
-}
-elseif ($recallQuestions.Count -gt 0 -and -not $RecallOnly) {
-    Write-Host "recall@${recallK}: skipped — no uindosill CLI at $cli; build first (dotnet build -c Release)." -ForegroundColor Yellow
-}
-
+. (Join-Path $PSScriptRoot 'measure-answer-recall.ps1')
+$depths = @($RecallDepths | Sort-Object -Unique)
+$recallK = if ($depths -contains 8) { 8 } else { $depths[-1] }
+$recall = Measure-AnswerRecall -Depths $depths -PrimaryDepth $recallK -Selection $Retrieval -Executable $CliPath
 if ($RecallOnly) {
     if ($null -eq $recall) { throw 'Recall needs labelled gold ranges and a Release build of the uindosill CLI.' }
-    $recall | ConvertTo-Json -Depth 8
+    $recall | ConvertTo-Json -Depth 12
     return
 }
 
@@ -558,7 +509,7 @@ $summary = [ordered]@{
     grammarCost = $grammarCost
     recall = $recall
 }
-$summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'answers.json') -Encoding utf8
+$summary | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'answers.json') -Encoding utf8
 
 $md = [System.Text.StringBuilder]::new()
 $null = $md.AppendLine("### measure-answers — $($summary.date), backend $Backend, release $Release")
@@ -589,7 +540,7 @@ foreach ($r in $results) {
 $null = $md.AppendLine('')
 if ($null -ne $recall) {
     $kindParts = @($recall.byKind.Keys | ForEach-Object { "{0} {1}/{2}" -f $_, $recall.byKind[$_].hits, $recall.byKind[$_].of })
-    $null = $md.AppendLine(("recall@{0} (standalone retrieval-mode Ask via ``uindosill retrieve``, {1} source windows): **{2}/{3}** — {4}. A hit is a selected window overlapping a gold range." -f $recall.k, $recall.windows, $recall.overallHits, $recall.overallOf, ($kindParts -join ', ')))
+    $null = $md.AppendLine(("recall@{0} (``{1}`` selection, {2} source windows): **{3}/{4}** with any overlap and **{5}/{4}** with every required fact. Any-overlap counts by kind: {6}." -f $recall.k, $recall.selection, $recall.windows, $recall.overallHits, $recall.overallOf, $recall.allRequiredHits, ($kindParts -join ', ')))
 }
 else {
     $null = $md.AppendLine("recall@${recallK}: **not scored this run** — no labelled gold ranges or Release CLI for ``uindosill retrieve``.")

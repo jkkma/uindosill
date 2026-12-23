@@ -1676,7 +1676,14 @@
           <Border Grid.Column="1" Classes="panel">
             <Panel>
               <DockPanel Name="AskPanel" IsEnabled="{Binding Chat.IsPanelEnabled}" Margin="15,14">
-                <TextBlock DockPanel.Dock="Top" Text="Ask this transcript" Classes="section" />
+                <StackPanel DockPanel.Dock="Top" Spacing="4">
+                  <TextBlock Text="Ask this transcript" Classes="section" />
+                  <TextBlock Classes="fine meta" Text="{Binding Chat.EvidenceNotice}" TextWrapping="Wrap" />
+                  <CheckBox Content="Use original transcript" IsChecked="{Binding Chat.UseOriginalTranscript}"
+                            IsVisible="{Binding Chat.CanChooseEvidence}" IsEnabled="{Binding !Chat.IsAsking}" />
+                  <TextBlock Classes="fine secondary" Text="{Binding Chat.ConversationNotice}" TextWrapping="Wrap"
+                             IsVisible="{Binding Chat.ConversationNotice, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                </StackPanel>
 
                 <!-- The input, and the one line that explains what just happened to the models. -->
                 <StackPanel DockPanel.Dock="Bottom" Spacing="7" Margin="0,12,0,0">
@@ -1709,9 +1716,9 @@
                        sentence that said so left on 2026-09-06, when every description the window
                        draws was cut to two lines; tools/measure-lines is the ruler. -->
                   <TextBlock Classes="fine secondary" TextWrapping="Wrap"
-                             Text="Ask a question or request a summary. Use timestamps to check answers." />
+                             Text="Ask a question or request a summary. Open a timestamp to compare an answer with the recording." />
                   <TextBlock Classes="fine meta" TextWrapping="Wrap"
-                             Text="Chat clears when you switch recordings or close Uindosill. Copy answers to keep them." />
+                             Text="Chat clears when you switch recordings, change the evidence transcript, or close Uindosill. Copy answers to keep them." />
                   <ItemsControl ItemsSource="{Binding Suggestions}">
                     <ItemsControl.ItemsPanel>
                       <ItemsPanelTemplate>
@@ -1739,6 +1746,12 @@
                           <Border Classes="chip" HorizontalAlignment="Right" MaxWidth="260">
                             <TextBlock Text="{Binding Question}" TextWrapping="Wrap" />
                           </Border>
+
+                          <TextBlock Classes="fine secondary" TextWrapping="Wrap" Text="{Binding ReferenceNotice}"
+                                     IsVisible="{Binding ReferenceNotice, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+                          <TextBlock Classes="fine warning" TextWrapping="Wrap" Text="{Binding CoverageNotice}"
+                                     IsVisible="{Binding CoverageNotice, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
                           <TextBlock Classes="fine secondary" Text="{Binding Status}"
                                      IsVisible="{Binding Status, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -1847,7 +1860,7 @@
                                   <TextBlock Classes="fine secondary"
                                              Text="{x:Static vm:ChatEntryViewModel.LeadUncitedNotice}"
                                              IsVisible="{Binding IsUncited}" />
-                                  <TextBlock Classes="fine secondary" Text="{Binding QuoteCaveat}"
+                                  <TextBlock Classes="fine secondary" Text="{Binding QuoteCaveat}" TextWrapping="Wrap"
                                              IsVisible="{Binding QuoteCaveat, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                   <ItemsControl ItemsSource="{Binding Citations}"
                                                 IsEnabled="{Binding $parent[DockPanel].((vm:AskViewModel)DataContext).CanPlay}">
@@ -1885,7 +1898,7 @@
                                   <!-- No separate quote line: the quoted words sit inside the
                                        claim above, in quotation marks, where the model wrote
                                        them. Only the caveat is still owed. -->
-                                  <TextBlock Classes="fine secondary" Text="{Binding QuoteCaveat}"
+                                  <TextBlock Classes="fine secondary" Text="{Binding QuoteCaveat}" TextWrapping="Wrap"
                                              IsVisible="{Binding QuoteCaveat, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                   <!-- Disabled with the transport, exactly as the cue rows are: a
                                        chip that silently does nothing reads as broken. -->
@@ -1913,6 +1926,11 @@
                           <TextBlock Classes="fine secondary" TextWrapping="Wrap"
                                      Text="{Binding ModelLine}"
                                      IsVisible="{Binding ModelLine, Converter={x:Static ObjectConverters.IsNotNull}}" />
+
+                          <Button Classes="chip" HorizontalAlignment="Left" Content="Search the whole transcript"
+                                  Command="{Binding SearchMoreCommand}" IsVisible="{Binding OffersBroaderSearch}" />
+                          <Button Classes="chip" HorizontalAlignment="Left" Content="Continue with an incomplete summary"
+                                  Command="{Binding ContinueSummaryCommand}" IsVisible="{Binding OffersSummaryContinuation}" />
 
                           <!-- The evidence the answer was built from, folded under a disclosure
                                line rather than an Expander — see ToggleButton.disclosure in
@@ -2188,6 +2206,10 @@
               </StackPanel>
               <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
                          Text="{Binding AskModelExplanation}" />
+              <CheckBox Content="Allow incomplete summaries in this session"
+                        IsChecked="{Binding Ask.Chat.AllowIncompleteSummary}" />
+              <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
+                         Text="If a section still fails after a retry, continue with the other sections and list the missing intervals." />
 
             </StackPanel>
 

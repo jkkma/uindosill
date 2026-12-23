@@ -697,8 +697,8 @@ public partial class AskChatTests
 
     [Theory]
     [InlineData("They said «the budget was rejected» [S1]", false, "the quoted words are not at the time cited")]
-    [InlineData("They said «the budget was rejected» and “impostor” [S1]", false, "the quoted words are not at the time cited; other quoted words here were not checked")]
-    [InlineData("They said \"the budget was approved\" [S1]", false, "the quoted words here were not checked")]
+    [InlineData("They said «the budget was rejected» and “impostor” [S1]", false, "the quoted words are not at the time cited; other ordinary quoted words could not be verified")]
+    [InlineData("They said \"ship Friday\" [S1]", false, "the ordinary quoted words could not be verified")]
     [InlineData("They said «the budget was approved» [?]", false, "quote not checked: no place in the recording to check it against")]
     [InlineData("They said «the budget was approved» [S1]", true, "quote not checked: cited part was not shown to the model")]
     public async Task ALeadsQuoteCaveatTravelsIntoTheCopiedAnswer(string lead, bool unshown, string caveat)
@@ -774,13 +774,15 @@ public partial class AskChatTests
         Assert.Equal(AnswerMode.WholeTranscript, provider.LastCreated!.LastRequest!.Mode);
     }
 
-    [Fact]
-    public async Task ASectionSummaryNamesItsCoverageOnScreenAndInTheCopiedAnswer()
+    [Theory]
+    [InlineData("give me a summary")]
+    [InlineData("Summarize the main events across the complete recording.")]
+    public async Task ASectionSummaryNamesItsCoverageOnScreenAndInTheCopiedAnswer(string question)
     {
         var (chat, provider) = SectionChat();
         string? copied = null;
         chat.CopyToClipboard = text => { copied = text; return Task.CompletedTask; };
-        await AskAsync(chat, "give me a summary");
+        await AskAsync(chat, question);
 
         Assert.Equal(AnswerMode.MapReduce, provider.Requests[^1].Mode);
 
@@ -1052,8 +1054,110 @@ public partial class AskChatTests
         Assert.Empty(entry.Bullets);
         Assert.Null(entry.Lead);
         Assert.False(entry.CanCopy);
-        Assert.Single(provider.Requests);
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.False(provider.Requests[0].CorrectingSummaryNote);
+        Assert.True(provider.Requests[1].CorrectingSummaryNote);
+        Assert.Equal(0, provider.Disposed);
         Assert.DoesNotContain(provider.Requests, r => r.SummaryStage == SummaryStage.Synthesis);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SectionNoteRepairReusesTheEngineAndKeepsEarlierValidatedNotes(bool exhaustRetry)
+    {
+        int? failedSection = null;
+        var (chat, provider) = SectionChat((request, ordinal, _) =>
+        {
+            if (request.SummaryStage == SummaryStage.Section && ordinal == 2)
+            {
+                failedSection = request.Evidence[0].FirstSegment;
+            }
+
+            return Task.FromResult(request.SummaryStage == SummaryStage.Section
+                && request.Evidence[0].FirstSegment == failedSection && (!request.CorrectingSummaryNote || exhaustRetry)
+                    ? "- Unsupported note [S9999]"
+                    : SectionAnswer(request));
+        });
+        chat.AllowIncompleteSummary = exhaustRetry;
+        string? copy = null;
+        chat.CopyToClipboard = text => { copy = text; return Task.CompletedTask; };
+
+        await AskAsync(chat, "Summarize the video");
+
+        var entry = Assert.Single(chat.Entries);
+        Assert.Null(entry.Failure);
+        Assert.Equal(1, provider.Created);
+        Assert.Equal(0, provider.Disposed);
+        Assert.False(provider.Requests[1].CorrectingSummaryNote);
+        Assert.True(provider.Requests[2].CorrectingSummaryNote);
+        Assert.Equal(provider.Requests[1].Evidence, provider.Requests[2].Evidence);
+        var synthesis = Assert.Single(provider.Requests, request => request.SummaryStage == SummaryStage.Synthesis);
+        Assert.Contains(synthesis.Evidence, window => window.FirstSegment == 1);
+
+        await entry.CopyCommand.ExecuteAsync(null);
+        if (exhaustRetry)
+        {
+            var missing = Assert.Single(synthesis.OmittedSummaryRanges);
+            Assert.Equal(provider.Requests[1].Evidence[0].Start, missing.Start);
+            Assert.Contains("Incomplete summary.", entry.CoverageNotice, StringComparison.Ordinal);
+            Assert.Contains("Incomplete summary.", copy, StringComparison.Ordinal);
+            Assert.Contains(entry.CoverageNotice!, copy, StringComparison.Ordinal);
+            Assert.DoesNotContain("every transcript section", entry.ModelLine, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(synthesis.OmittedSummaryRanges);
+            Assert.Null(entry.CoverageNotice);
+        }
+    }
+
+    [Fact]
+    public async Task ContinueIncompleteSummaryResumesTheSameEntryWithoutRereadingCheckedSections()
+    {
+        AskChatViewModel? active = null;
+        int? rejected = null;
+        var (chat, provider) = SectionChat((request, ordinal, _) =>
+        {
+            if (request.SummaryStage == SummaryStage.Section && ordinal == 2)
+            {
+                rejected = request.Evidence[0].FirstSegment;
+            }
+
+            if (request.SummaryStage == SummaryStage.Section && request.Evidence[0].FirstSegment == rejected)
+            {
+                return Task.FromResult("- Invalid note [S9999]");
+            }
+
+            if (request.SummaryStage == SummaryStage.Synthesis)
+            {
+                Assert.Contains("Incomplete summary.", Assert.Single(active!.Entries).CoverageNotice, StringComparison.Ordinal);
+            }
+
+            return Task.FromResult(SectionAnswer(request));
+        });
+        active = chat;
+
+        await AskAsync(chat, "Summarize the video");
+        var entry = Assert.Single(chat.Entries);
+        Assert.NotNull(entry.Failure);
+        Assert.False(entry.CanCopy);
+        Assert.True(entry.ContinueSummaryCommand.CanExecute(null));
+        Assert.Equal(3, provider.Requests.Count);
+
+        await entry.ContinueSummaryCommand.ExecuteAsync(null);
+
+        Assert.Same(entry, Assert.Single(chat.Entries));
+        Assert.Null(entry.Failure);
+        Assert.False(entry.OffersSummaryContinuation);
+        Assert.True(entry.CanCopy);
+        Assert.Equal(1, provider.Created);
+        Assert.Equal(0, provider.Disposed);
+        Assert.Single(provider.Requests, request => request.SummaryStage == SummaryStage.Section
+            && request.Evidence[0].FirstSegment == 1);
+        var synthesis = Assert.Single(provider.Requests, request => request.SummaryStage == SummaryStage.Synthesis);
+        Assert.Single(synthesis.OmittedSummaryRanges);
+        Assert.Contains(synthesis.Evidence, window => window.FirstSegment == 1);
     }
 
     [Fact]
@@ -1454,7 +1558,10 @@ public partial class AskChatTests
         await AskAsync(chat, named);
         await AskAsync(chat, "Who approved it?");
         Assert.Null(provider.Requests[^1].PreviousTurn!.Speaker);
-        await CheckFollowUp("Bob", "S1", "S3");
+        var beforeClarification = provider.Requests.Count;
+        await AskAsync(chat, followUp);
+        Assert.Equal(beforeClarification, provider.Requests.Count);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
 
         await AskAsync(chat, named);
         await AskAsync(chat, contradiction);
@@ -2008,23 +2115,17 @@ public partial class AskChatTests
         // A failed primary quote keeps that specific warning even when another quoted span was
         // never checked at all. One caveat must not overwrite the other.
         var wrongAndUnchecked = AnswerParser.Parse(
-            "- A wrong quote «entirely different words» and another «impostor» [S1]\n");
+            "- A wrong quote «entirely different words» and another “impostor” [S1]\n");
         var wrongAndUncheckedBullet = new AnswerBulletViewModel(
             CitationValidator.Validate(wrongAndUnchecked, transcript).Bullets[0], _ => { });
         Assert.True(wrongAndUncheckedBullet.HasUncheckedQuotedText);
         Assert.Contains("at the time cited", wrongAndUncheckedBullet.QuoteCaveat, StringComparison.Ordinal);
-        Assert.Contains("other quoted words here were not checked", wrongAndUncheckedBullet.QuoteCaveat, StringComparison.Ordinal);
+        Assert.Contains("other ordinary quoted words could not be verified", wrongAndUncheckedBullet.QuoteCaveat, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void QuotedWordsOutsideTheConventionAreSaidToBeUnchecked()
+    public void OrdinaryQuotesMatchedInTheCitedWordsDoNotClaimVerbatimVerification()
     {
-        // The 9B quoted the transcript in ordinary marks on seven of ten bullets (2026-08-25),
-        // which this parser does not lift and this check therefore never saw. Left alone, such
-        // a bullet showed quoted words beside a citation chip with nothing saying they were
-        // unchecked — the "unverified text dressed as transcript" the panel promises never to
-        // show. The maintainer's decision: say so, rather than guess the words were meant as a
-        // transcript quote and risk accusing a title of not being at its cited time.
         var transcript = new TranscriptDocument
         {
             AudioDuration = TimeSpan.FromSeconds(10),
@@ -2036,8 +2137,9 @@ public partial class AskChatTests
             CitationValidator.Validate(straight, transcript).Bullets[0], _ => { });
 
         Assert.Null(bullet.Quote);
-        Assert.True(bullet.HasUncheckedQuotedText);
-        Assert.Equal("the quoted words here were not checked", bullet.QuoteCaveat);
+        Assert.False(bullet.HasUncheckedQuotedText);
+        Assert.False(bullet.QuoteVerified);
+        Assert.Null(bullet.QuoteCaveat);
 
         // A bullet with no quotation of any kind says nothing — the caveat is for quoted words,
         // not for every uncited sentence.
@@ -2066,7 +2168,7 @@ public partial class AskChatTests
         Assert.StartsWith("One ", mixedBullet.Text, StringComparison.Ordinal);
         Assert.True(mixedBullet.QuoteVerified);
         Assert.True(mixedBullet.HasUncheckedQuotedText);
-        Assert.Equal("other quoted words here were not checked", mixedBullet.QuoteCaveat);
+        Assert.Equal("other ordinary quoted words could not be verified", mixedBullet.QuoteCaveat);
     }
 
     [Fact]
@@ -2074,7 +2176,8 @@ public partial class AskChatTests
     {
         // A claim must not read more confident away from the application than inside it, and an
         // email carries no tooltip.
-        var (chat, _, _) = Chat(options: new FakeAnswerOptions { StraightQuotes = true });
+        var chat = OpenFixture(GroundingTranscript("Maria presented the axolotl project."),
+            new SectionAnswerProvider((_, _, _) => Task.FromResult("Maria presented \"the bottlenose project\" [S1]")));
 
         string? copied = null;
         chat.CopyToClipboard = text =>
@@ -2088,7 +2191,7 @@ public partial class AskChatTests
         await entry.CopyCommand.ExecuteAsync(null);
 
         Assert.NotNull(copied);
-        Assert.Contains("[the quoted words here were not checked]", copied, StringComparison.Ordinal);
+        Assert.Contains("[the ordinary quoted words could not be verified]", copied, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2110,7 +2213,7 @@ public partial class AskChatTests
             return Task.CompletedTask;
         });
         var answer = AnswerParser.Parse(
-            "- One «real quote» and another «body impostor» beside it [S1]\n"
+            "- One «real quote» and another “body impostor” beside it [S1]\n"
             + "- “label impostor”:   One «real quote» [S1]\n"
             + "- 『別の発言』:   One «real quote» [S1]\n");
 
@@ -2122,13 +2225,13 @@ public partial class AskChatTests
         Assert.All(entry.Bullets, bullet =>
         {
             Assert.True(bullet.QuoteVerified);
-            Assert.Equal("other quoted words here were not checked", bullet.QuoteCaveat);
+            Assert.Equal("other ordinary quoted words could not be verified", bullet.QuoteCaveat);
         });
         Assert.NotNull(copied);
         foreach (var quote in new[] { "“body impostor”", "“label impostor”", "『別の発言』" })
         {
             var line = Assert.Single(copied.Split('\n'), line => line.Contains(quote, StringComparison.Ordinal));
-            Assert.Contains("[other quoted words here were not checked]", line, StringComparison.Ordinal);
+            Assert.Contains("[other ordinary quoted words could not be verified]", line, StringComparison.Ordinal);
         }
     }
 
@@ -2422,6 +2525,18 @@ public class AnswerContextBudgetTests
         Assert.Equal(AnswerContextBudget.Maximum, AnswerContextBudget.ContextTokensFor(int.MaxValue));
         Assert.Equal(AnswerContextBudget.Maximum, AnswerContextBudget.ContextTokensForCount(long.MaxValue));
     }
+
+    [Theory]
+    [InlineData('ω', 'Ω')]
+    [InlineData('я', 'Я')]
+    public void CalibratedScriptsUseTheHigherContextEstimateForCapitals(char lower, char upper)
+    {
+        var lowercaseContext = AnswerContextBudget.ContextTokensFor(AnswerPromptSize.MeasureText(new string(lower, 16_000)));
+        var uppercaseContext = AnswerContextBudget.ContextTokensFor(AnswerPromptSize.MeasureText(new string(upper, 16_000)));
+
+        Assert.Equal(AnswerContextBudget.Minimum, lowercaseContext);
+        Assert.Equal(24_576, uppercaseContext);
+    }
 }
 
 /// <summary>The same panel through the real window: layout, bindings, the keyboard.</summary>
@@ -2503,9 +2618,9 @@ public class AskChatWindowTests
             ("They said «the budget was rejected» [S1]", "They said “the budget was rejected”",
                 "the quoted words are not at the time cited"),
             ("They ruled out one option: \"ship Friday\" [S1]", "They ruled out one option: \"ship Friday\"",
-                "the quoted words here were not checked"),
+                "the ordinary quoted words could not be verified"),
             ("担当者は「計画は中止です」と述べた [S1]。", "担当者は「計画は中止です」と述べた。",
-                "the quoted words here were not checked"),
+                "the ordinary quoted words could not be verified"),
             ("They said «the budget was approved» [S1]", "They said “the budget was approved”", changedQuote),
         })
         {
@@ -2528,6 +2643,7 @@ public class AskChatWindowTests
                 block => ReferenceEquals(block.DataContext, entry.Lead)
                     && block.Text == entry.Lead.QuoteCaveat);
             Assert.True(rendered.IsVisible);
+            Assert.Equal(Avalonia.Media.TextWrapping.Wrap, rendered.TextWrapping);
             Assert.All(rendered.GetVisualAncestors().OfType<Control>(), control => Assert.True(control.IsVisible));
             Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
                 block => ReferenceEquals(block.DataContext, entry.Lead) && block.Text == expectedText && block.IsVisible);

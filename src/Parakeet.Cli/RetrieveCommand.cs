@@ -1,9 +1,11 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Parakeet.Core.Answers;
 using Parakeet.Core.Formatting;
 using Parakeet.Core.Retrieval;
+using Parakeet.Engine.LlamaServer;
 
 namespace Parakeet.Cli;
 
@@ -13,7 +15,9 @@ namespace Parakeet.Cli;
 /// </summary>
 internal static class RetrieveCommand
 {
-    public static int Run(CliContext context, ParsedCommandLine parsed)
+    public static async Task<int> RunAsync(
+        CliContext context, ParsedCommandLine parsed, CancellationToken ct,
+        Func<string, string?>? readEnvironment = null)
     {
         if (parsed.Positionals.Count != 1)
         {
@@ -67,15 +71,59 @@ internal static class RetrieveCommand
         var windows = TranscriptWindowBuilder.Build(document, options);
         var retriever = baseline ? new Bm25Retriever(windows) : null;
 
-        // An empty hit list is a real answer — it is what the abstain path is made of — so a
-        // question nothing matches still succeeds; the caller reads the empty array.
-        var results = new List<(string Question, IReadOnlyList<EvidenceHit> Hits)>();
-        foreach (var question in questions)
+        var retrieval = baseline ? "bm25" : "lexical";
+        IReadOnlyList<TranscriptWindow>[]? semantic = null;
+        readEnvironment ??= Environment.GetEnvironmentVariable;
+        if (!baseline && windows.Count > 0
+            && readEnvironment("UINDOSILL_EXPERIMENTAL_EMBEDDING_MODEL") is { Length: > 0 } model)
         {
-            var hits = retriever is not null
-                ? retriever.Retrieve(question, top).Select(hit => new EvidenceHit(hit.Window, hit.Score)).ToArray()
-                : AskEvidenceSelector.Select(windows, question, top).Select(window => new EvidenceHit(window)).ToArray();
-            results.Add((question, hits));
+            // Build once per transcript. If anything fails, compare all questions against the
+            // same lexical baseline. Never print a server log, path, or transcript on failure.
+            try
+            {
+                await using var provider = await LlamaServerEmbeddingProvider.StartAsync(model,
+                    readEnvironment("UINDOSILL_EXPERIMENTAL_EMBEDDING_SERVER"), ct).ConfigureAwait(false);
+                var index = await SemanticWindowIndex.CreateAsync(provider, windows, ct).ConfigureAwait(false);
+                semantic = new IReadOnlyList<TranscriptWindow>[questions.Count];
+                for (var i = 0; i < questions.Count; i++)
+                {
+                    semantic[i] = await index.RetrieveAsync(questions[i], top, ct).ConfigureAwait(false);
+                }
+                retrieval = "hybrid";
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested
+                && ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException
+                    or HttpRequestException or JsonException or ArgumentException or Win32Exception
+                    or TimeoutException or OperationCanceledException or NotSupportedException)
+            {
+                semantic = null;
+                retrieval = "lexical-fallback";
+                context.WriteError($"Local embeddings unavailable ({ex.GetType().Name}). Using lexical retrieval.");
+            }
+        }
+
+        // The emitted array remains in prompt order. Retain selection priority separately
+        // so rank metrics do not mistake an early contextual neighbour for the best match.
+        var results = new List<Result>();
+        for (var i = 0; i < questions.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var question = questions[i];
+            try
+            {
+                var hits = retriever is not null
+                    ? retriever.Retrieve(question, top)
+                        .Select((hit, rank) => new EvidenceHit(hit.Window, rank + 1, hit.Score)).ToArray()
+                    : AskEvidenceSelector.SelectRanked(windows, question, top, semanticMatches: semantic?[i])
+                        .Select((window, rank) => new EvidenceHit(window, rank + 1))
+                        .OrderBy(hit => hit.Window.Start).ThenBy(hit => hit.Window.FirstSegment).ToArray();
+                results.Add(new Result(question, hits, retrieval));
+            }
+            catch (InvalidOperationException ex)
+            {
+                context.WriteError(ex.Message);
+                return ExitCodes.RuntimeError;
+            }
         }
 
         if (parsed.HasFlag("json"))
@@ -98,7 +146,7 @@ internal static class RetrieveCommand
         TranscriptWindowOptions options,
         string selection,
         int top,
-        List<(string Question, IReadOnlyList<EvidenceHit> Hits)> results)
+        IReadOnlyList<Result> results)
     {
         var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -112,16 +160,19 @@ internal static class RetrieveCommand
             writer.WriteNumber("strideSeconds", options.Stride.TotalSeconds);
             writer.WriteNumber("top", top);
             writer.WriteStartArray("results");
-            foreach (var (question, hits) in results)
+            foreach (var (question, hits, retrieval) in results)
             {
                 writer.WriteStartObject();
                 writer.WriteString("question", question);
+                writer.WriteString("retrieval", retrieval);
                 writer.WriteStartArray("hits");
                 for (var rank = 0; rank < hits.Count; rank++)
                 {
                     var hit = hits[rank];
                     writer.WriteStartObject();
                     writer.WriteNumber("rank", rank + 1);
+                    writer.WriteNumber("promptOrder", rank + 1);
+                    writer.WriteNumber("relevanceRank", hit.RelevanceRank);
                     writer.WriteString("citation", hit.Window.CitationId);
                     writer.WriteNumber("firstSegment", hit.Window.FirstSegment);
                     writer.WriteNumber("lastSegment", hit.Window.LastSegment);
@@ -155,14 +206,14 @@ internal static class RetrieveCommand
         int windowCount,
         TranscriptWindowOptions options,
         string selection,
-        List<(string Question, IReadOnlyList<EvidenceHit> Hits)> results)
+        IReadOnlyList<Result> results)
     {
         context.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"{selection}: {segmentCount} segments in {windowCount} windows of ~{options.WindowLength.TotalSeconds:0} s at {options.Stride.TotalSeconds:0} s stride"));
-        foreach (var (question, hits) in results)
+        foreach (var (question, hits, retrieval) in results)
         {
             context.WriteLine();
-            context.WriteLine($"? {question}");
+            context.WriteLine($"? {question} ({retrieval})");
             if (hits.Count == 0)
             {
                 context.WriteLine("  no window matches: the abstain path's input, not an error");
@@ -175,10 +226,12 @@ internal static class RetrieveCommand
                 var preview = hit.Window.Preview(80);
                 var score = hit.Score is { } value ? string.Create(CultureInfo.InvariantCulture, $"  {value,8:F3}") : "";
                 context.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"  {rank + 1,2}. {hit.Window.CitationId,-12} [{Timecode.ToClock(hit.Window.Start)}–{Timecode.ToClock(hit.Window.End)}]{score}  {preview}"));
+                    $"  {rank + 1,2}. (relevance {hit.RelevanceRank}) {hit.Window.CitationId,-12} [{Timecode.ToClock(hit.Window.Start)}–{Timecode.ToClock(hit.Window.End)}]{score}  {preview}"));
             }
         }
     }
 
-    private sealed record EvidenceHit(TranscriptWindow Window, double? Score = null);
+    private sealed record Result(string Question, IReadOnlyList<EvidenceHit> Hits, string Retrieval);
+
+    private sealed record EvidenceHit(TranscriptWindow Window, int RelevanceRank, double? Score = null);
 }

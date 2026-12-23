@@ -33,7 +33,7 @@ public static class AnswerParser
     public static AnswerDocument Parse(string modelOutput, bool allowLead = false) =>
         Parse(modelOutput, allowLead, preserveQuoteMarks: false);
 
-    internal static AnswerDocument Parse(string modelOutput, bool allowLead, bool preserveQuoteMarks)
+    internal static AnswerDocument Parse(string modelOutput, bool allowLead, bool preserveQuoteMarks, bool strictNotes = false)
     {
         ArgumentNullException.ThrowIfNull(modelOutput);
 
@@ -64,6 +64,11 @@ public static class AnswerParser
             var bullet = ParseBullet(body, allowLabel: !isLead, preserveQuoteMarks);
             if (bullet is null)
             {
+                if (strictNotes)
+                {
+                    throw new SummaryNoteValidationException("A summary pass returned a line without claim text.");
+                }
+
                 continue;
             }
 
@@ -90,6 +95,11 @@ public static class AnswerParser
             }
 
             bullets.Add(bullet);
+        }
+
+        if (strictNotes && abstained && (bullets.Count > 0 || lead is not null))
+        {
+            throw new SummaryNoteValidationException("A summary pass returned an abstention alongside claims.");
         }
 
         // A sentinel beside claims is a contradiction no renderer should repeat: the claims are
@@ -178,22 +188,15 @@ public static class AnswerParser
     private static AnswerBullet? ParseBullet(string body, bool allowLabel, bool preserveQuoteMarks)
     {
         var (text, citations) = ExtractCitations(body);
-        var (remaining, quote, quoteStart, quoteEnd) = ExtractQuote(text);
-
-        // Guillemets are the answer's reserved quote marks — the grammar excludes them from free
-        // text — so any left in the prose after the one quote was lifted are re-marked as plain
-        // quotes rather than rendering dressed as the verified one. A char-for-char swap: the
-        // quote's position, which the label search below stops at, survives it.
-        remaining = remaining.Replace('«', '“').Replace('»', '”');
-        var hasUncheckedQuotedText = ContainsQuoteMarkOutside(remaining, quoteStart, quoteEnd);
-        if (preserveQuoteMarks && quoteStart >= 0)
-        {
-            remaining = remaining[..quoteStart] + text[quoteStart..(quoteEnd + 1)] + remaining[(quoteEnd + 1)..];
-        }
-
-        // The lead is one sentence, so a colon belongs to its prose. Check the entire line for
-        // unchecked quotation marks because a bullet's label is also visible and copyable.
-        var (finalText, label) = allowLabel ? ExtractLabel(remaining, quoteStart) : (remaining, null);
+        var spans = FindQuoteSpans(text).ToArray();
+        var verbatim = spans.Where(span => span.Verbatim)
+            .Select(span => text[(span.Start + 1)..span.End].Trim()).ToArray();
+        var quote = verbatim.FirstOrDefault();
+        var ordinary = spans.Where(span => !span.Verbatim)
+            .Select(span => text[(span.Start + 1)..span.End].Trim()).ToArray();
+        var remaining = preserveQuoteMarks ? text : text.Replace('«', '“').Replace('»', '”');
+        var hasUnpaired = HasUnpairedQuoteMark(text, spans);
+        var (finalText, label) = allowLabel ? ExtractLabel(remaining, spans) : (remaining, null);
 
         if (quote is null && (string.IsNullOrWhiteSpace(finalText)
             || (label is null && citations.Count > 0 && !finalText.Any(char.IsLetterOrDigit))))
@@ -206,7 +209,10 @@ public static class AnswerParser
             Label = label,
             Text = finalText,
             Quote = quote,
-            HasUncheckedQuotedText = hasUncheckedQuotedText,
+            AdditionalQuotes = verbatim.Skip(1).ToArray(),
+            OrdinaryQuotes = ordinary,
+            HasUnpairedQuoteMark = hasUnpaired,
+            HasUncheckedQuotedText = hasUnpaired || ordinary.Length > 0,
             Citations = citations,
         };
     }
@@ -224,6 +230,7 @@ public static class AnswerParser
         var citations = new List<Citation>();
         var text = new StringBuilder(body.Length);
         var i = 0;
+        var quotes = FindQuoteSpans(body).ToArray();
 
         while (i < body.Length)
         {
@@ -232,6 +239,14 @@ public static class AnswerParser
             {
                 text.Append(body, i, body.Length - i);
                 break;
+            }
+
+            var quoted = quotes.FirstOrDefault(span => span.Start < open && span.End > open);
+            if (quoted.End > open)
+            {
+                text.Append(body, i, quoted.End + 1 - i);
+                i = quoted.End + 1;
+                continue;
             }
 
             var close = body.IndexOf(']', open + 1);
@@ -265,38 +280,7 @@ public static class AnswerParser
         return (Collapse(text.ToString()), citations);
     }
 
-    /// <summary>
-    /// Reads the quote for the validator to check, and leaves it exactly where the model put it.
-    /// </summary>
-    /// <remarks>
-    /// Lifting it out was right while the grammar shaped every bullet — <c>text " " quote " "
-    /// cites</c> puts the quote last, so removing it left a whole sentence behind. Ungrammared,
-    /// which is the shipped decode since 2026-08-25, a model writes the quote into the sentence
-    /// where it reads naturally, and cutting it out left holes: "The budget was allegedly." was a
-    /// real bullet, its subject removed by this method (observed 2026-08-25). The quote is
-    /// re-marked with ordinary quotation marks by the caller, so it still reads as quoted rather
-    /// than as the model's own words, and <see cref="CitationValidator"/> still checks it against
-    /// the cited span — what changes is only that the sentence survives.
-    /// </remarks>
-    private static (string Text, string? Quote, int QuoteStart, int QuoteEnd) ExtractQuote(string text)
-    {
-        var open = text.IndexOf('«', StringComparison.Ordinal);
-        if (open < 0)
-        {
-            return (text, null, -1, -1);
-        }
-
-        var close = text.IndexOf('»', open + 1);
-        if (close < 0)
-        {
-            return (text, null, -1, -1);
-        }
-
-        var quote = text[(open + 1)..close].Trim();
-        return quote.Length == 0 ? (text, null, -1, -1) : (text, quote, open, close);
-    }
-
-    private static (string Text, string? Label) ExtractLabel(string text, int quoteStart)
+    private static (string Text, string? Label) ExtractLabel(string text, QuoteSpan[] quotes)
     {
         // The grammar's label: up to forty characters before ": ", with brackets and colons
         // excluded by construction. The quote is transcript speech and says what it likes —
@@ -304,7 +288,8 @@ public static class AnswerParser
         // the quote across the label chip and the claim (found 2026-08-30) — so the search stops
         // where the quote starts.
         var separator = text.IndexOf(": ", StringComparison.Ordinal);
-        if (separator is <= 0 or > 40 || (quoteStart >= 0 && separator >= quoteStart))
+        if (separator is <= 0 or > 40
+            || quotes.Any(quote => separator >= quote.Start && (quote.Verbatim || separator <= quote.End)))
         {
             return (text, null);
         }
@@ -318,41 +303,77 @@ public static class AnswerParser
         return (text[(separator + 2)..].Trim(), candidate.Trim());
     }
 
-    /// <summary>
-    /// Finds quotation marks that were not inside the one guillemet span lifted for validation.
-    /// The parser re-marks that span and any later guillemets as ordinary curly quotes, so position
-    /// is what distinguishes the checked pair from quoted words the validator never saw. Ordinary
-    /// marks nested inside the checked span are part of that same verified text and do not create a
-    /// second warning.
-    /// </summary>
-    private static bool ContainsQuoteMarkOutside(string text, int primaryStart, int primaryEnd)
+    internal readonly record struct QuoteSpan(int Start, int End, bool Verbatim);
+
+    internal static IEnumerable<QuoteSpan> FindQuoteSpans(string text)
     {
-        var singleOpening = '\0';
         for (var i = 0; i < text.Length; i++)
         {
-            if (primaryStart >= 0 && i >= primaryStart && i <= primaryEnd)
+            var opening = text[i];
+            var closing = opening switch
+            {
+                '«' => '»',
+                '“' => '”',
+                '„' => '“',
+                '‟' => '”',
+                '「' => '」',
+                '『' => '』',
+                '｢' => '｣',
+                '〝' => '〞',
+                '‘' => '’',
+                '"' or '\'' or '＂' => opening,
+                _ => '\0',
+            };
+            if (closing == '\0' || (opening is '"' or '\'' or '‘' && HasWordBefore(text, i)))
             {
                 continue;
             }
 
-            // Use specific delimiters so apostrophes in contractions stay ordinary text.
-            if (text[i] is '"' or '“' or '”' or '„' or '‟' or '＂'
-                or '「' or '」' or '『' or '』' or '｢' or '｣' or '〝' or '〞' or '〟')
+            for (var end = i + 1; end < text.Length; end++)
             {
-                return true;
+                if (opening == '«' && text[end] == '«')
+                {
+                    break;
+                }
+
+                if (text[end] != closing && !(opening == '〝' && text[end] == '〟'))
+                {
+                    continue;
+                }
+
+                if (opening is '\'' or '‘' && end + 1 < text.Length && char.IsLetterOrDigit(text[end + 1]))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(text[(i + 1)..end]))
+                {
+                    yield return new QuoteSpan(i, end, opening == '«');
+                    i = end;
+                }
+
+                break;
+            }
+        }
+    }
+
+    private static bool HasWordBefore(string text, int index) =>
+        index > 0 && char.IsLetterOrDigit(text[index - 1]);
+
+    private static bool HasUnpairedQuoteMark(string text, QuoteSpan[] spans)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (spans.Any(span => i >= span.Start && i <= span.End))
+            {
+                continue;
             }
 
-            if ((singleOpening == '\'' && text[i] == '\'' || singleOpening == '‘' && text[i] == '’')
-                && i > 0 && !char.IsWhiteSpace(text[i - 1])
-                && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1])))
+            if (text[i] is '«' or '»' or '“' or '”' or '„' or '‟' or '＂'
+                or '「' or '」' or '『' or '』' or '｢' or '｣' or '〝' or '〞' or '〟'
+                || (text[i] == '"' && (i == 0 || !char.IsDigit(text[i - 1]))))
             {
                 return true;
-            }
-
-            if (text[i] is '\'' or '‘' && (i == 0 || !char.IsLetterOrDigit(text[i - 1]))
-                && i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]))
-            {
-                singleOpening = text[i];
             }
         }
 
@@ -364,8 +385,10 @@ public static class AnswerParser
         var builder = new StringBuilder(text.Length);
         var pendingSpace = false;
         var pendingHole = false;
-        foreach (var ch in text)
+        var quotes = FindQuoteSpans(text).ToDictionary(quote => quote.Start, quote => quote.End);
+        for (var i = 0; i < text.Length; i++)
         {
+            var ch = text[i];
             if (ch == CitationHole)
             {
                 // Only the marker: the space in front of a lifted citation is real whitespace
@@ -410,7 +433,16 @@ public static class AnswerParser
                 }
             }
 
-            builder.Append(ch);
+            if (quotes.TryGetValue(i, out var end))
+            {
+                builder.Append(text, i, end - i + 1);
+                i = end;
+            }
+            else
+            {
+                builder.Append(ch);
+            }
+
             pendingHole = false;
         }
 

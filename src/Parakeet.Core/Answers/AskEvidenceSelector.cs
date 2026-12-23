@@ -14,4 +14,15 @@ public static class AskEvidenceSelector
         Func<TranscriptWindow, int>? speakerRelevance = null) =>
         TopicWindowSelector.Select(cover, question, TranscriptSummaryBuilder.DefaultBudgetChars, maxWindows,
             referenceGroups, AnswerPromptSize.MeasureText, additionalSpeakerWindows, speakerRelevance);
+
+    /// <summary>Priority order for evaluation and shrinking a prompt. Re-sort retained windows
+    /// by start time and then first segment before displaying or rendering a prompt.</summary>
+    public static IReadOnlyList<TranscriptWindow> SelectRanked(
+        IReadOnlyList<TranscriptWindow> cover, string question, int maxWindows = DefaultWindowCount,
+        IReadOnlyList<IReadOnlyList<TranscriptWindow>>? referenceGroups = null,
+        IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null,
+        Func<TranscriptWindow, int>? speakerRelevance = null,
+        IReadOnlyList<TranscriptWindow>? semanticMatches = null) =>
+        TopicWindowSelector.SelectRanked(cover, question, TranscriptSummaryBuilder.DefaultBudgetChars, maxWindows,
+            referenceGroups, AnswerPromptSize.MeasureText, additionalSpeakerWindows, speakerRelevance, semanticMatches);
 }

@@ -9,6 +9,115 @@ namespace Parakeet.App.Tests;
 public partial class AskChatTests
 {
     [Theory]
+    [InlineData("Who approved the Orion lease at the start?", "Leila reported the opening approval. [S2]", null)]
+    [InlineData("Who approved the Orion lease at the start?", "Maria approved the Orion lease. [S2]", null)]
+    [InlineData("Who approved the Orion lease at the start?", "Maria approved the Orion lease. [S1]", "Maria")]
+    [InlineData("Who approved the Orion lease at the start?", "Maria approved the Orion lease.\n"
+        + "- Approval: Maria described her group's approval of the Orion lease. [S1]\n"
+        + "- Recollection: Leila reported the opening approval. [S2]", "Maria")]
+    [InlineData("Who approved the Orion lease at the start?", "Leila approved the Orion lease. [S3]", null)]
+    [InlineData("Who reported that the Orion lease was approved?", "Leila reported the opening approval. [S2]", "Leila")]
+    public async Task ActorFollowUpsRequireEvidenceForTheActorAndSeparateLaterReports(
+        string question, string firstReply, string? expectedSpeaker)
+    {
+        const string followUp = "What did she say about pricing?";
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            request.Question == question ? firstReply : "The pricing sheet is ready. [S4]"));
+        var chat = OpenFixture(SpeakerFixture(
+            (0, "Maria", "At the start, we approved the Orion lease."),
+            (300, "Leila", "The Orion lease was approved in the opening vote."),
+            (600, "Leila", "I approved the new Orion lease later."),
+            (900, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, question);
+        Assert.False(chat.Entries[^1].Abstained);
+        Assert.Contains(provider.Requests[^1].Evidence, window => window.CitationId == "S1");
+        Assert.Contains(provider.Requests[^1].Evidence, window => window.CitationId == "S2");
+        if (expectedSpeaker is null)
+        {
+            Assert.Contains("include their name", chat.Entries[^1].ReferenceNotice, StringComparison.Ordinal);
+        }
+
+        await AskAsync(chat, followUp);
+        if (expectedSpeaker is null)
+        {
+            Assert.Single(provider.Requests);
+            Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+        }
+        else
+        {
+            var turn = provider.Requests[^1].PreviousTurn;
+            Assert.Equal(expectedSpeaker, turn?.Speaker);
+            Assert.Contains($"Using {expectedSpeaker}", chat.Entries[^1].ReferenceNotice, StringComparison.Ordinal);
+            if (firstReply.Contains('\n'))
+            {
+                Assert.DoesNotContain("Maria approved the Orion lease.", turn!.Answer, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("I approved the Orion lease.", "I approved the Orion lease too.")]
+    [InlineData("I approved the Orion renovation.", "The Orion lease was approved.")]
+    [InlineData("I allegedly approved the Orion lease.", "The Orion lease was approved.")]
+    [InlineData("Leila read the memo. “I approved the Orion lease.”", "The Orion lease was approved.")]
+    [InlineData("Leila read the memo. 'I approved the Orion lease.'", "The Orion lease was approved.")]
+    [InlineData("I never approved the Orion lease.", "The Orion lease was approved.")]
+    public async Task CompetingOrUnsupportedActorsDoNotAcquireASpeakerReference(string first, string second)
+    {
+        var provider = new SectionAnswerProvider((_, _, _) => Task.FromResult(
+            "Maria approved the Orion lease. [S1, S2]"));
+        var chat = OpenFixture(SpeakerFixture((0, "Maria", first), (300, "Leila", second),
+            (600, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, "Who approved the Orion lease?");
+        await AskAsync(chat, "What did she say about pricing?");
+
+        Assert.Single(provider.Requests);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExplicitNamedTestimonyCanEstablishTheActorWithoutPromotingTheNarrator()
+    {
+        const string question = "Who approved the Orion lease?";
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question == question
+            ? "Maria approved the Orion lease. [S1]"
+            : "The pricing sheet is ready. [S2]"));
+        var chat = OpenFixture(SpeakerFixture((0, "Leila", "Maria approved the Orion lease."),
+            (300, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, question);
+        await AskAsync(chat, "What did she say about pricing?");
+
+        Assert.Equal("Maria", provider.Requests[^1].PreviousTurn?.Speaker);
+        Assert.Contains(provider.Requests[^1].Evidence, window => window.CitationId == "S2");
+    }
+
+    [Fact]
+    public async Task DiscussingTheUnresolvedActionDoesNotPromoteItsReporterIntoTheConversationSubject()
+    {
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+        {
+            "What did Maria say about pricing?" => "The pricing sheet is ready. [S2]",
+            "Why?" => "Leila described the opening vote. [S1]",
+            _ => "Leila reported that the lease was approved. [S1]",
+        }));
+        var chat = OpenFixture(SpeakerFixture((0, "Leila", "The Orion lease was approved in the opening vote."),
+            (300, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, "What did Maria say about pricing?");
+        await AskAsync(chat, "Who approved the Orion lease?");
+        await AskAsync(chat, "Why?");
+        Assert.Equal("Who approved the Orion lease?", provider.Requests[^1].PreviousTurn?.Question);
+        Assert.Null(provider.Requests[^1].PreviousTurn?.Speaker);
+
+        await AskAsync(chat, "What did she say about pricing?");
+        Assert.Equal(3, provider.Requests.Count);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("They said «returns fell by +5%» [S1]", "returns fell by −5%")]
     [InlineData("They said 'returns fell by +5%' [S1]", "returns fell by −5%")]
     [InlineData("At 45:05 they described falling returns. [S1]", "returns fell by −5%")]
@@ -24,6 +133,178 @@ public partial class AskChatTests
 
         Assert.Equal(2, provider.Requests.Count);
         Assert.Null(provider.Requests[1].PreviousTurn);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnansweredNamedSpeakerChangeNeverReusesTheEarlierSpeaker(bool mentionsTom)
+    {
+        var transcript = SpeakerFixture(
+            (0, "Maria", "The budget was approved."),
+            (90, "Maria", "The office will move."));
+        if (mentionsTom)
+        {
+            transcript = SpeakerFixture((0, "Maria", "The budget was approved."),
+                (90, "Tom", "I checked the maintenance schedule."));
+        }
+
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            request.Question.Contains("layoffs", StringComparison.Ordinal) ? "NOT_IN_TRANSCRIPT"
+                : "The budget was approved. [S1]"));
+        var chat = OpenFixture(transcript, provider);
+
+        await AskAsync(chat, "What did Maria say about the budget?");
+        await AskAsync(chat, "What did Tom say about layoffs?");
+        Assert.True(chat.Entries[^1].Abstained);
+        var requests = provider.Requests.Count;
+        await AskAsync(chat, "What else did he say?");
+
+        Assert.Equal(requests, provider.Requests.Count);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("How did Maria’s team react to her proposal?")]
+    [InlineData("Why did Maria’s team reject her proposal?")]
+    [InlineData("Did Maria’s team support her proposal?")]
+    [InlineData("How did Maria present her proposal?")]
+    [InlineData("Why did Maria schedule her proposal review?")]
+    public async Task ANameAndPossessivePronounDoNotInheritAnUnrelatedSpeaker(string question)
+    {
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            request.Question.Contains("spending", StringComparison.Ordinal)
+                ? "Bob said spending needs to be reduced. [S1]"
+                : "Maria's team liked the proposal. [S2]"));
+        var chat = OpenFixture(SpeakerFixture((0, "Bob", "Spending needs to be reduced."),
+            (90, "Maria", "My team liked the proposal.")), provider);
+
+        await AskAsync(chat, "What did Bob say about spending?");
+        await AskAsync(chat, question);
+
+        var request = provider.Requests[^1];
+        Assert.Null(request.PreviousTurn);
+        Assert.Contains(request.Evidence, window => window.CitationId == "S2");
+    }
+
+    [Theory]
+    [InlineData("abstain")]
+    [InlineData("empty")]
+    [InlineData("failure")]
+    [InlineData("stop")]
+    [InlineData("whole")]
+    public async Task AnExplicitNewSpeakerReplacesTheReferenceAcrossCompletionPaths(string outcome)
+    {
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new SectionAnswerProvider(async (request, _, ct) =>
+        {
+            if (request.Question.Contains("budget", StringComparison.Ordinal))
+            {
+                return "The budget was approved. [S1]";
+            }
+
+            if (outcome == "stop")
+            {
+                running.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+
+            return outcome switch
+            {
+                "failure" => throw new InvalidOperationException("Synthetic server failure."),
+                "empty" => string.Empty,
+                _ => AnswerParser.AbstainSentinel,
+            };
+        });
+        var chat = OpenFixture(SpeakerFixture((0, "Maria", "The budget was approved."),
+            (600, "Tom", "I scheduled a meeting about layoffs.")), provider);
+        await AskAsync(chat, "What did Maria say about the budget?");
+
+        if (outcome == "whole")
+        {
+            provider.ModePreference = Parakeet.App.Services.AskModePreference.WholeTranscript;
+        }
+
+        chat.QuestionText = "Did Tom announce layoffs?";
+        var pending = chat.AskCommand.ExecuteAsync(null);
+        if (outcome == "stop")
+        {
+            await running.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            chat.StopCommand.Execute(null);
+        }
+        await pending;
+
+        provider.ModePreference = Parakeet.App.Services.AskModePreference.Automatic;
+        var requestCount = provider.Requests.Count;
+        await AskAsync(chat, "What else did he say?");
+        Assert.Equal(requestCount, provider.Requests.Count);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BroaderSearchKeepsTheSelectedRowsReferenceAndWaitsForTheCurrentAsk()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new SectionAnswerProvider(async (request, _, ct) =>
+        {
+            if (request.Question.Contains("sales", StringComparison.Ordinal))
+            {
+                entered.TrySetResult();
+                await resume.Task.WaitAsync(ct);
+                return "Sales were strong. [S3]";
+            }
+
+            return "The budget was approved. [S1]";
+        });
+        var chat = OpenFixture(SpeakerFixture((0, "Bob", "The budget was approved."),
+            (600, "Bob", "We are moving offices."),
+            (1200, "Maria", "Sales were strong.")), provider);
+        await AskAsync(chat, "What did Bob say about the budget?");
+        await AskAsync(chat, "What else did he say?");
+        var earlier = chat.Entries[^1];
+        Assert.True(earlier.SearchMoreCommand.CanExecute(null));
+
+        chat.QuestionText = "What did Maria say about sales?";
+        var pending = chat.AskCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(earlier.OffersBroaderSearch);
+            Assert.False(earlier.SearchMoreCommand.CanExecute(null));
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await pending;
+        }
+
+        Assert.True(earlier.SearchMoreCommand.CanExecute(null));
+        await earlier.SearchMoreCommand.ExecuteAsync(null);
+        Assert.Equal("Bob", provider.Requests[^1].PreviousTurn?.Speaker);
+        Assert.Equal(AnswerMode.WholeTranscript, provider.Requests[^1].Mode);
+    }
+
+    [Fact]
+    public async Task ClaimSupportWarningsReachTheClipboardAndKeepContradictionsOutOfHistory()
+    {
+        var provider = new SectionAnswerProvider((_, index, _) => Task.FromResult(index == 1
+            ? "The budget was approved unanimously despite saying «budget was rejected unanimously» [S1]"
+            : "The budget was rejected. [S1]"));
+        var chat = OpenFixture(GroundingTranscript("The budget was rejected unanimously."), provider);
+        string? copied = null;
+        chat.CopyToClipboard = text => { copied = text; return Task.CompletedTask; };
+
+        await AskAsync(chat, "What happened to the budget?");
+        var entry = Assert.Single(chat.Entries);
+        Assert.True(Assert.Single(entry.Lead!.Citations).IsResolved);
+        Assert.Contains("conflicts", entry.Lead.QuoteCaveat, StringComparison.Ordinal);
+        await entry.CopyCommand.ExecuteAsync(null);
+        Assert.Contains("conflicts", copied, StringComparison.Ordinal);
+        Assert.Contains("Question asked on", copied, StringComparison.Ordinal);
+
+        await AskAsync(chat, "And the budget?");
+        Assert.Null(provider.Requests[^1].PreviousTurn);
     }
 
     [Fact]

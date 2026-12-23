@@ -28,7 +28,9 @@ namespace Parakeet.Core.Transcription;
 /// <para>
 /// <b>What ends a sentence.</b> A word whose last character — after any closing quote or bracket —
 /// is <c>.</c>, <c>!</c>, <c>?</c> or an ellipsis, when the word after it opens with an upper-case
-/// letter, a digit, a quote or a bracket. The second half is what keeps <c>bzw. die</c> together.
+/// letter, a digit or an uncased letter, after opening quotes or brackets. The second half
+/// keeps <c>bzw. die</c> together. Question and exclamation marks and script-specific terminal
+/// punctuation can also end a sentence before a lowercase word.
 /// Three shapes are refused outright because their stop is not a sentence's: a single letter
 /// (<c>z. B.</c>, <c>u. a.</c>), digits alone (the ordinal in <c>am 3. Oktober</c>, at the cost of
 /// <c>seit 1990. Dann</c>) and a word with a stop inside it (<c>z.B.</c>, <c>d.h.</c>, <c>e.g.</c>).
@@ -136,6 +138,12 @@ public static class SentenceSplitter
             return false;
         }
 
+        var next = nextWord.AsSpan().Trim();
+        while (next.Length > 0 && IsOpening(next[0]))
+        {
+            next = next[1..];
+        }
+
         // The word without its marks: "aussieht." is "aussieht", "Naja..." is "Naja".
         var core = token;
         while (core.Length > 0 && IsTerminal(core[^1]))
@@ -162,6 +170,13 @@ public static class SentenceSplitter
             }
         }
 
+        // Full stops specific to these scripts and question/exclamation marks do not
+        // depend on capitalization. Their preceding token can be a single character.
+        if (token[^1] is '。' or '！' or '？' or '؟' or '۔' or '።' or '।' or '॥' or '!' or '?')
+        {
+            return letters + digits > 0 && next.Length > 0 && char.IsLetterOrDigit(next[0]);
+        }
+
         // Marks alone end nothing; a single letter is an abbreviation; digits alone are an ordinal;
         // a stop inside the word is a z.B. — each refused rather than guessed at.
         if (letters + digits == 0 || letters == 0 || (letters == 1 && digits == 0) || stopInside)
@@ -169,19 +184,16 @@ public static class SentenceSplitter
             return false;
         }
 
-        var next = nextWord.AsSpan().Trim();
-        while (next.Length > 0 && IsOpening(next[0]))
-        {
-            next = next[1..];
-        }
-
-        // A capital or a number opens the next sentence; a lower-case word continues this one.
-        return next.Length > 0 && (char.IsUpper(next[0]) || char.IsDigit(next[0]));
+        // Uppercase starts a sentence in cased scripts. Uncased letters cannot
+        // satisfy that heuristic, so accept their unambiguous terminal punctuation.
+        return next.Length > 0 && (char.IsUpper(next[0]) || char.IsDigit(next[0])
+            || char.IsLetter(next[0]) && !char.IsLower(next[0]));
     }
 
-    private static bool IsTerminal(char ch) => ch is '.' or '!' or '?' or '…' or '。' or '！' or '？';
+    private static bool IsTerminal(char ch) =>
+        ch is '.' or '!' or '?' or '…' or '。' or '！' or '？' or '؟' or '۔' or '።' or '।' or '॥';
 
-    private static bool IsClosing(char ch) => ch is '"' or '\'' or '”' or '’' or '»' or '«' or ')' or ']' or '）';
+    private static bool IsClosing(char ch) => ch is '"' or '\'' or '”' or '’' or '»' or '«' or ')' or ']' or '）' or '」' or '』' or '】';
 
-    private static bool IsOpening(char ch) => ch is '"' or '\'' or '“' or '‘' or '„' or '«' or '»' or '(' or '[' or '（' or '¿' or '¡';
+    private static bool IsOpening(char ch) => ch is '"' or '\'' or '“' or '‘' or '„' or '«' or '»' or '(' or '[' or '（' or '¿' or '¡' or '「' or '『' or '【';
 }

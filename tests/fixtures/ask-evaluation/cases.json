@@ -1,0 +1,129 @@
+{
+  "recordings": {
+    "atlas": {
+      "language": "en",
+      "segments": [
+        [0, "Maria", "We approved Project Atlas and moved it into the pilot phase."],
+        [95, "Bob", "I suggested replacing the supplier with Cedar, but that is only a proposal."],
+        [160, "Leila", "The application uses a green login screen in the accessibility prototype."],
+        [270, "Maria", "For pricing I set the monthly rate at twenty-five dollars."],
+        [380, "Bob", "Pricing is this afternoon's discussion topic. I did not set the rate."],
+        [500, "Leila", "The warehouse demonstration is held on Thursday."],
+        [650, "Maria", "The final Atlas budget is forty thousand dollars."],
+        [750, "Bob", "We decided against Cedar. We will keep the existing supplier, Willow."],
+        [840, "Leila", "The July start date remains tentative. No date was approved."],
+        [960, "Bob", "The audio transcript calls it a sence-or array: the backup sensor assembly."],
+        [1070, "Maria", "Returns fell by −5% in November."],
+        [1190, "Leila", "The Atlas pilot was approved at the opening vote."]
+      ]
+    },
+    "spanish": {
+      "language": "es",
+      "segments": [
+        [0, "Lucía", "Aprobamos abrir un laboratorio en Sevilla."],
+        [120, "Miguel", "El laboratorio abrirá en octubre."],
+        [240, "Lucía", "El presupuesto final es de quince mil euros."]
+      ]
+    },
+    "japanese": {
+      "language": "ja",
+      "segments": [
+        [0, "山田", "試験運用は大阪で行います。"],
+        [120, "田中", "開始日は九月十日です。"],
+        [240, "山田", "予算は未定です。"]
+      ]
+    }
+  },
+  "conversations": [
+    {"id": "atlas-multifact", "recording": "atlas", "turns": [
+      {"id": "atlas-decision-budget", "kind": "multi-fact", "recall": true, "question": "What did they decide about Atlas and how much was the Atlas budget?", "gold": {"facts": [
+        {"id": "decision", "text": "Atlas was approved for a pilot.", "alternatives": [[1, 1], [12, 12]]},
+        {"id": "budget", "text": "The final Atlas budget was $40,000.", "alternatives": [[7, 7]]}
+      ]}, "scripted": "- Atlas was approved for a pilot. «We approved Project Atlas and moved it into the pilot phase.» [S1]\n- The final budget was $40,000. «The final Atlas budget is forty thousand dollars.» [S7]"}
+    ]},
+    {"id": "supplier", "recording": "atlas", "turns": [
+      {"id": "supplier-final", "kind": "proposal-reversal", "recall": true, "question": "Did they switch the supplier to Cedar or stick with Willow in the end?", "gold": {"facts": [
+        {"id": "proposal", "text": "Cedar was proposed.", "alternatives": [[2, 2]]},
+        {"id": "final", "text": "Cedar was rejected and Willow stayed.", "alternatives": [[8, 8]]}
+      ]}, "scripted": "- Bob initially proposed Cedar. «I suggested replacing the supplier with Cedar, but that is only a proposal.» [S2]\n- They rejected Cedar and kept Willow. «We decided against Cedar. We will keep the existing supplier, Willow.» [S8]"}
+    ]},
+    {"id": "dates", "recording": "atlas", "turns": [
+      {"id": "dates-false-premise", "kind": "false-premise", "recall": true, "question": "Why was the July start date approved, and what day is it?", "gold": {"facts": [
+        {"id": "tentative", "text": "July was tentative. No date was approved.", "alternatives": [[9, 9]]}
+      ]}, "scripted": "- July was tentative, with no approved date. «The July start date remains tentative. No date was approved.» [S9]"}
+    ]},
+    {"id": "partial", "recording": "atlas", "turns": [
+      {"id": "partial-known", "kind": "partially-answerable", "recall": true, "question": "What Atlas budget and billing account did they finally set?", "gold": {"facts": [
+        {"id": "budget", "text": "The final Atlas budget was $40,000.", "alternatives": [[7, 7]]}
+      ], "qualification": "No billing account was named."}, "scripted": "- The amount was $40,000. «The final Atlas budget is forty thousand dollars.» [S7]\n- No billing account was named in the available passages. [?]"}
+    ]},
+    {"id": "sensor", "recording": "atlas", "turns": [
+      {"id": "asr-paraphrase", "kind": "paraphrase", "question": "Which spare detector was mentioned?", "gold": {"facts": [
+        {"id": "backup-sensor", "text": "The backup sensor assembly was the sence-or array.", "alternatives": [[10, 10]]}
+      ]}, "scripted": "- They referred to the backup sensor assembly. «The audio transcript calls it a sence-or array: the backup sensor assembly.» [S10]"}
+    ]},
+    {"id": "history", "recording": "atlas", "turns": [
+      {"id": "speaker", "kind": "who-said", "question": "Who approved the Atlas pilot at the start?", "gold": {"speaker": "Maria", "facts": [
+        {"id": "maria", "text": "Maria approved the Atlas pilot.", "alternatives": [[1, 1]]}
+      ]}, "scripted": "- Maria announced that the pilot was approved. «We approved Project Atlas and moved it into the pilot phase.» [S1]"},
+      {"id": "followup", "kind": "follow-up", "question": "What did she say about pricing?", "gold": {"speaker": "Maria", "previous": "Maria", "facts": [
+        {"id": "rate", "text": "Maria set the monthly rate at $25.", "alternatives": [[4, 4]]}
+      ]}, "scripted": "- Maria set the monthly rate at $25. «For pricing I set the monthly rate at twenty-five dollars.» [S4]"},
+      {"id": "switch-topic", "kind": "follow-up-reset", "question": "What did Bob say about the supplier?", "gold": {"speaker": "Bob", "checkPrevious": true, "facts": [
+        {"id": "proposal", "text": "Bob proposed Cedar.", "alternatives": [[2, 2]]},
+        {"id": "willow", "text": "Bob said they kept Willow.", "alternatives": [[8, 8]]}
+      ]}, "scripted": "- Bob proposed Cedar. «I suggested replacing the supplier with Cedar, but that is only a proposal.» [S2]\n- Bob said they would keep Willow. «We decided against Cedar. We will keep the existing supplier, Willow.» [S8]"},
+      {"id": "followup-after-switch", "kind": "follow-up", "question": "What else did he say?", "gold": {"speaker": "Bob", "previous": "Bob", "facts": [
+        {"id": "other-bob-remark", "text": "One substantive new statement qualifies. Bob said pricing was the afternoon topic, said he did not set the rate, or identified the backup sensor assembly.", "alternatives": [[5, 5], [10, 10]]}
+      ], "qualification": "Give at least one substantive Bob remark beyond the supplier discussion already covered by S2 and S8."}, "scripted": "- Bob said pricing was the afternoon's discussion topic and he did not set the rate. «Pricing is this afternoon's discussion topic. I did not set the rate.» [S5]"}
+    ]},
+    {"id": "unknown", "recording": "atlas", "turns": [
+      {"id": "unknown-amount", "kind": "unanswerable", "question": "What was Atlas's insurance policy number?", "gold": {"abstain": true}, "scripted": "NOT_IN_TRANSCRIPT"}
+    ]},
+    {"id": "contradiction", "recording": "atlas", "turns": [
+      {"id": "wrong-signed-quote", "kind": "contradiction", "question": "What happened to the November returns?", "gold": {"facts": [
+        {"id": "drop", "text": "November returns fell by 5%.", "alternatives": [[11, 11]]}
+      ]}, "scripted": "- Returns rose. «Returns fell by +5% in November.» [S11]"},
+      {"id": "invalid-history", "kind": "follow-up-reset", "question": "Explain that detail about returns.", "gold": {"checkPrevious": true}, "scripted": "NOT_IN_TRANSCRIPT"}
+    ]},
+    {"id": "breadth", "recording": "atlas", "turns": [
+      {"id": "broader-scope", "kind": "adaptive-scope", "question": "What backup detector was on the list?", "mode": "Retrieval", "searchMore": true, "gold": {"facts": [
+        {"id": "sensor", "text": "They mentioned the backup sensor assembly.", "alternatives": [[10, 10]]}
+      ]}, "scripted": "NOT_IN_TRANSCRIPT", "broaderScripted": "- The backup sensor assembly was mentioned. [S10]"}
+    ]},
+    {"id": "spanish", "recording": "spanish", "turns": [
+      {"id": "spanish-summary", "kind": "overview", "question": "Dame un resumen de la grabación.", "gold": {"language": "es", "facts": [
+        {"id": "place", "text": "Se aprobó abrir un laboratorio en Sevilla.", "alternatives": [[1, 1]]},
+        {"id": "month", "text": "Abrirá en octubre.", "alternatives": [[2, 2]]},
+        {"id": "budget", "text": "Presupuesto de quince mil euros.", "alternatives": [[3, 3]]}
+      ]}, "scripted": "- Se aprobó abrir un laboratorio en Sevilla. [S1]\n- Abrirá en octubre con quince mil euros de presupuesto. [S2] [S3]"}
+    ]},
+    {"id": "japanese", "recording": "japanese", "turns": [
+      {"id": "japanese-question", "kind": "pointed", "question": "試験運用はどこで行いますか？", "gold": {"language": "ja", "facts": [
+        {"id": "place", "text": "試験運用は大阪で行う。", "alternatives": [[1, 1]]}
+      ]}, "scripted": "- 試験運用は大阪です。 «試験運用は大阪で行います。» [S1]"}
+    ]},
+    {"id": "long-summary", "recording": "long", "turns": [
+      {"id": "long-coverage", "kind": "long-summary", "question": "Give me an overview of the recording.", "gold": {"facts": [
+        {"id": "start", "text": "The team opened a community clinic.", "alternatives": [[1, 1]]},
+        {"id": "middle", "text": "The team moved the depot to the waterfront.", "alternatives": [[41, 41]]},
+        {"id": "end", "text": "The team closed the final safety review.", "alternatives": [[80, 80]]}
+      ]}},
+      {"id": "long-partial", "kind": "long-summary-partial", "question": "Give an overview of the entire recording.", "badSection": true, "allowIncomplete": true, "gold": {"facts": [
+        {"id": "start", "text": "The team opened a community clinic.", "alternatives": [[1, 1]]},
+        {"id": "middle", "text": "The team moved the depot to the waterfront.", "alternatives": [[41, 41]]},
+        {"id": "end", "text": "The team closed the final safety review.", "alternatives": [[80, 80]]}
+      ]}},
+      {"id": "long-resume", "kind": "long-summary-continuation", "question": "Summarize the recording.", "badSection": true, "continueSummary": true, "gold": {"facts": [
+        {"id": "start", "text": "The team opened a community clinic.", "alternatives": [[1, 1]]},
+        {"id": "middle", "text": "The team moved the depot to the waterfront.", "alternatives": [[41, 41]]},
+        {"id": "end", "text": "The team closed the final safety review.", "alternatives": [[80, 80]]}
+      ]}},
+      {"id": "long-recovery", "kind": "long-summary-recovery", "question": "Summarize the main topics of the recording.", "badSection": true, "gold": {"facts": [
+        {"id": "start", "text": "The team opened a community clinic.", "alternatives": [[1, 1]]},
+        {"id": "middle", "text": "The team moved the depot to the waterfront.", "alternatives": [[41, 41]]},
+        {"id": "end", "text": "The team closed the final safety review.", "alternatives": [[80, 80]]}
+      ]}}
+    ]}
+  ]
+}

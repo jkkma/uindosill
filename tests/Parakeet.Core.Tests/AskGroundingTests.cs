@@ -29,7 +29,7 @@ public class AskGroundingTests
             "- They opened the meeting and approved the budget [S1-S2]", document, [window]);
         const string modelOutput = "- Maria said «the budget was approved» [S2]";
 
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<SummaryNoteValidationException>(() =>
             TranscriptSummaryBuilder.CreateNote(modelOutput, document, note.Evidence, summaryNotesOnly: true));
         Assert.Throws<InvalidOperationException>(() =>
             TranscriptSummaryBuilder.ValidateFinalAnswer(AnswerParser.Parse(modelOutput), document, note.Evidence));
@@ -66,11 +66,11 @@ public class AskGroundingTests
 
         Assert.Equal("- Maria approved the budget [S1-S2]", note.Text);
         Assert.Equal(window, Assert.Single(note.Evidence));
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Maria approved the budget [S2]", document, [window, TranscriptWindowBuilder.FromRun(document, 2, 3)]));
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- At 45:05 Maria approved the budget [S2]", document, [window]));
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Maria said \"invented words\" [S2]", document, [window]));
     }
 
@@ -135,7 +135,7 @@ public class AskGroundingTests
         var answer = AnswerParser.Parse(output);
 
         Assert.True(Assert.Single(answer.Bullets).HasUncheckedQuotedText);
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(output, document, [window]));
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(output, document, [window]));
     }
 
     [Fact]

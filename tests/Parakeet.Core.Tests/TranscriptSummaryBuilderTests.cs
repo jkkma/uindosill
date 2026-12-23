@@ -120,25 +120,134 @@ public class TranscriptSummaryBuilderTests
     [InlineData("A fluent but uncited summary")]
     [InlineData("- A guess [?]")]
     [InlineData("- [S1]")]
+    [InlineData("- Alpha [S1]\n- [S99]")]
+    [InlineData("- Alpha [S1]\nNOT_IN_TRANSCRIPT")]
+    [InlineData("- Alpha [S1], [see [S99]]")]
+    [InlineData("- Alpha [S1, junk] [S2]")]
     [InlineData("- Wrong id [S99]")]
     [InlineData("- Reversed [S2-S1]")]
     [InlineData("- Malformed [Sbad] [S1]")]
     [InlineData("- Unclosed [S1] [S2")]
     [InlineData("- Wrong quote «invented words» [S1]")]
     [InlineData("- Unclosed quote «alpha [S1]")]
-    [InlineData("- Multiple quotes «alpha» and «beta» [S1-S2]")]
+    [InlineData("- Multiple quotes «alpha» and «invented» [S1-S2]")]
     public void MalformedOrUnusableSummaryCannotBePromoted(string raw)
     {
         var document = Transcript("alpha", "beta");
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.Throws<SummaryNoteValidationException>(() =>
             TranscriptSummaryBuilder.CreateNote(raw, document, Windows(document)));
+    }
+
+    [Fact]
+    public void VerifiedTitlesAndMultipleQuotesStayInValidatedNotes()
+    {
+        var document = Transcript("The [S2] option, The Hobbit.", "a new chapter");
+        var note = TranscriptSummaryBuilder.CreateNote(
+            "- Topic: “The Hobbit” has «The [S2] option» and «a new chapter» [S1, S2]",
+            document, Windows(document));
+        Assert.Contains("“The Hobbit”", note.Text, StringComparison.Ordinal);
+        Assert.Contains("«The [S2] option» and «a new chapter» [S1, S2]", note.Text, StringComparison.Ordinal);
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
+            "- Topic: “Invented title” [S1]", document, Windows(document)));
+    }
+
+    [Fact]
+    public void NotesUseTheSameWeightedBudgetAsSynthesis()
+    {
+        var document = Transcript("参加した");
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
+            "- 参加した [S1]", document, Windows(document), budgetChars: 15));
+    }
+
+    [Theory]
+    [InlineData("aé9", 3)]
+    [InlineData("αἀжѳ", 8)]
+    [InlineData("ΩᾈЖ", 12)]
+    [InlineData("سلام", 8)]
+    [InlineData("שלום", 12)]
+    [InlineData("\u0661\u064E\u05B0", 12)]
+    [InlineData("ā\u0301界한😀", 20)]
+    public void PromptSizeUsesConservativeWeightsForLettersAndOtherScalars(string text, int size)
+    {
+        Assert.Equal(size, AnswerPromptSize.MeasureText(text));
+    }
+
+    [Theory]
+    [InlineData('я')]
+    [InlineData('ω')]
+    [InlineData('م')]
+    public void MultilingualNotesFitAtTheDefaultBudgetAndFailAboveIt(char letter)
+    {
+        var speech = new string(letter, 3_996);
+        var document = Transcript(speech);
+        var windows = Windows(document);
+        var exact = $"- {speech}. [S1]";
+
+        Assert.Equal(8_000, AnswerPromptSize.MeasureText(exact));
+        Assert.Equal(exact, TranscriptSummaryBuilder.CreateNote(exact, document, windows).Text);
+        Assert.Throws<SummaryNoteValidationException>(() =>
+            TranscriptSummaryBuilder.CreateNote($"- {speech}.. [S1]", document, windows));
+    }
+
+    [Theory]
+    [InlineData('ω', 'Ω')]
+    [InlineData('я', 'Я')]
+    public void UppercaseTextNearTheNoteLimitKeepsItsHigherWeight(char lower, char upper)
+    {
+        var speech = new string(lower, 3_995);
+        var document = Transcript(speech);
+        var windows = Windows(document);
+        var exact = $"- {upper}{speech}. [S1]";
+
+        Assert.Equal(8_002, AnswerPromptSize.MeasureText(exact));
+        Assert.Throws<SummaryNoteValidationException>(() =>
+            TranscriptSummaryBuilder.CreateNote(exact, document, windows));
+        Assert.Equal(8_000, AnswerPromptSize.MeasureText($"- {lower}{speech}. [S1]"));
+        Assert.Equal($"- {lower}{speech}. [S1]",
+            TranscriptSummaryBuilder.CreateNote($"- {lower}{speech}. [S1]", document, windows).Text);
+    }
+
+    [Fact]
+    public void MultilingualSectionAndSynthesisGroupingUseTheCalibratedBoundaries()
+    {
+        var document = Transcript("Αα", "аб");
+        var windows = Windows(document);
+
+        Assert.Single(TranscriptSummaryBuilder.Partition(windows, budgetChars: 22));
+        Assert.Equal(2, TranscriptSummaryBuilder.Partition(windows, budgetChars: 21).Count);
+
+        var first = TranscriptSummaryBuilder.CreateNote("- Αα [S1]", document, windows);
+        var second = TranscriptSummaryBuilder.CreateNote("- аб [S2]", document, windows);
+        Assert.Equal(first.Text + "\n\n" + second.Text,
+            Assert.Single(TranscriptSummaryBuilder.GroupNotes([first, second], budgetChars: 26)).Text);
+        Assert.Equal(new[] { first.Text, second.Text },
+            TranscriptSummaryBuilder.GroupNotes([first, second], budgetChars: 25).Select(group => group.Text));
+    }
+
+    [Theory]
+    [InlineData("Speaker 1", null)]
+    [InlineData("Maria", "Maria")]
+    public void SpeakerAttributionAndEquivalentQuantitiesSurviveSummaryNotes(string asserted, string? displayedName)
+    {
+        var original = Transcript("The budget rose 20%.");
+        original = original with { Segments = [original.Segments[0] with { Speaker = "Speaker 1" }] };
+        var names = displayedName is null ? null : new Dictionary<string, string> { ["Speaker 1"] = displayedName };
+        var displayed = original.WithSpeakerNames(names);
+        var raw = $"- {asserted} said the budget rose 20 percent. [S1]";
+        var note = TranscriptSummaryBuilder.CreateNote(raw, displayed, Windows(displayed),
+            citationTranscript: original, speakerNames: names);
+
+        Assert.Equal(raw, note.Text);
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
+            "- Speaker 2 said the budget rose 20 percent. [S1]", displayed, Windows(displayed),
+            citationTranscript: original, speakerNames: names));
     }
 
     [Fact]
     public void MixedUncitedClaimFailsRatherThanSilentlyDroppingSectionContent()
     {
         var document = Transcript("alpha");
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- First: alpha [S1]\n- Second: speculation [?]", document, Windows(document)));
     }
 
@@ -146,7 +255,7 @@ public class TranscriptSummaryBuilderTests
     public void CitationOfRealButUnshownSegmentFails()
     {
         var document = Transcript("alpha", "beta", "gamma");
-        var error = Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        var error = Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Hidden topic [S2]", document, [Windows(document)[0], Windows(document)[2]]));
 
         Assert.Contains("not shown", error.Message);
@@ -156,7 +265,7 @@ public class TranscriptSummaryBuilderTests
     public void CitationCannotBridgeAnUnshownGap()
     {
         var document = Transcript("alpha", "beta", "gamma");
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- All topics [S1-S3]", document, [Windows(document)[0], Windows(document)[2]]));
     }
 
@@ -216,7 +325,7 @@ public class TranscriptSummaryBuilderTests
         var genuine = TranscriptSummaryBuilder.CreateNote(
             "- Topic: they said «ship on Friday» [S2]", named, evidence, citationTranscript: original);
         Assert.Equal("Sam: ship on Friday.", Assert.Single(genuine.Evidence).Text);
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Topic: a fabricated quote «not ship on Friday» [S1-S2]", named, evidence, citationTranscript: original));
 
         var tidied = Transcript("approved", "approved");
@@ -239,7 +348,7 @@ public class TranscriptSummaryBuilderTests
             ],
         };
         var cleanedEvidence = Windows(tidied);
-        var error = Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        var error = Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Topic: «approved» [S1]", tidied, cleanedEvidence));
         Assert.Contains("wording changed by transcript cleanup", error.Message, StringComparison.Ordinal);
         var verifiedNote = TranscriptSummaryBuilder.CreateNote("- Topic: «approved» [S1, S2]", tidied, cleanedEvidence);
@@ -308,7 +417,7 @@ public class TranscriptSummaryBuilderTests
     public void OversizeNotesFailWithoutDiscardingClaims()
     {
         var document = Transcript("alpha");
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- This is a long but cited claim [S1]", document, Windows(document), budgetChars: 15));
     }
 
@@ -319,7 +428,7 @@ public class TranscriptSummaryBuilderTests
         var map = TranscriptSummaryBuilder.CreateNote("- Alpha [S1]", document, Windows(document));
         var group = Assert.Single(TranscriptSummaryBuilder.GroupNotes([map]));
 
-        Assert.Throws<InvalidOperationException>(() => TranscriptSummaryBuilder.CreateNote(
+        Assert.Throws<SummaryNoteValidationException>(() => TranscriptSummaryBuilder.CreateNote(
             "- Beta [S2]", document, group.Evidence));
     }
 
