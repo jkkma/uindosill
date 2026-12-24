@@ -83,23 +83,91 @@ def write_fixtures(output, requested):
     return conversations
 
 
-def linux_rss_bytes(pid):
+def _ppid_children_map(proc):
+    children_by_ppid = {}
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return children_by_ppid
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            status = (entry / "status").read_bytes()
+        except OSError:
+            continue
+        for line in status.splitlines():
+            if line.startswith(b"PPid:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    children_by_ppid.setdefault(int(parts[1]), []).append(int(entry.name))
+                break
+    return children_by_ppid
+
+
+def _task_children(root):
+    children = []
+    saw_children_file = False
+    saw_live_task_without_children = False
+    for attempt in range(2):
+        churned = False
+        try:
+            tasks = list((root / "task").iterdir())
+        except OSError:
+            return children, saw_children_file or not root.is_dir()
+        for task in tasks:
+            try:
+                children.extend(map(int, (task / "children").read_bytes().split()))
+                saw_children_file = True
+            except FileNotFoundError:
+                if task.is_dir():
+                    saw_live_task_without_children = True
+                else:
+                    churned = True
+            except OSError:
+                churned = True
+        if not churned or attempt == 1:
+            break
+    return children, saw_children_file or not saw_live_task_without_children
+
+
+def linux_rss_bytes(pid, proc=Path("/proc")):
     """Snapshot of the dotnet/test/native subprocesses. Linux RSS includes shared pages."""
-    proc = Path("/proc")
     if not proc.is_dir():
         return None
     total = 0
+    sampled = False
     pending = [pid]
+    seen = set()
+    ppid_map = None
     while pending:
-        root = proc / str(pending.pop())
-        try:
-            pending.extend(int(child) for child in (root / "task" / root.name / "children").read_text().split())
-            rss = next((line for line in (root / "status").read_text().splitlines() if line.startswith("VmRSS:")), "")
-            if rss:
-                total += int(rss.split()[1]) * 1024
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
+        current = pending.pop()
+        if current in seen:
             continue
-    return total
+        seen.add(current)
+        root = proc / str(current)
+        try:
+            status = (root / "status").read_bytes()
+        except OSError:
+            continue
+        for line in status.splitlines():
+            if line.startswith(b"VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    total += int(parts[1]) * 1024
+                    sampled = True
+                break
+        # Linux lists children under their spawning thread. A testhost worker can
+        # launch llama-server, and its child can move to another thread as it exits.
+        children, used_task_children = _task_children(root)
+        if not used_task_children:
+            if ppid_map is None:
+                ppid_map = _ppid_children_map(proc)
+            children.extend(ppid_map.get(current, ()))
+        for child in children:
+            if child not in seen:
+                pending.append(child)
+    return total if sampled else None
 
 
 def run_logged(args, cwd, env, log, sample=False):
@@ -108,11 +176,15 @@ def run_logged(args, cwd, env, log, sample=False):
     with log.open("w", encoding="utf-8") as stream:
         with subprocess.Popen(args, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT) as child:
             if sample:
-                while child.poll() is None:
+                while True:
                     rss = linux_rss_bytes(child.pid)
                     if rss is not None:
                         peak = max(peak or 0, rss)
-                    time.sleep(0.25)
+                    try:
+                        child.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             code = child.wait()
     if code:
         raise RuntimeError(f"Command exited {code}. See {log}")

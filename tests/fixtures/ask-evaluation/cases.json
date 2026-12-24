@@ -65,7 +65,7 @@
     {"id": "history", "recording": "atlas", "turns": [
       {"id": "speaker", "kind": "who-said", "question": "Who approved the Atlas pilot at the start?", "gold": {"speaker": "Maria", "facts": [
         {"id": "maria", "text": "Maria approved the Atlas pilot.", "alternatives": [[1, 1]]}
-      ]}, "scripted": "- Maria announced that the pilot was approved. «We approved Project Atlas and moved it into the pilot phase.» [S1]"},
+      ]}, "scripted": "- Maria approved the Atlas pilot. «We approved Project Atlas and moved it into the pilot phase.» [S1]"},
       {"id": "followup", "kind": "follow-up", "question": "What did she say about pricing?", "gold": {"speaker": "Maria", "previous": "Maria", "facts": [
         {"id": "rate", "text": "Maria set the monthly rate at $25.", "alternatives": [[4, 4]]}
       ]}, "scripted": "- Maria set the monthly rate at $25. «For pricing I set the monthly rate at twenty-five dollars.» [S4]"},

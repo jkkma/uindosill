@@ -1,10 +1,11 @@
+using System.Text.RegularExpressions;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.Core.Answers;
 
 /// <summary>Finds a conservative speaker reference for an answer about an actor.</summary>
-public static class AnswerActor
+public static partial class AnswerActor
 {
     private static readonly char[] Stops = ['.', '!', ';', '\n', '\r'];
 
@@ -58,7 +59,8 @@ public static class AnswerActor
 
         var actorName = SearchTokenizer.Tokenize(actor.Name);
         var namedInCheckedClaim = sourced.Any(item => item.Actors.Contains(actor)
-            && HasAction(item.Claim.Bullet.Text, actorName, predicate, oppositeTime));
+            && HasAction(ClaimProse(item.Claim), actorName, predicate, oppositeTime,
+                acceptsInvolvement: SpeaksFirsthand(item.Claim, actor.Label)));
         // An uncited lead stays uncited and its prose is not saved. Its name can identify a
         // follow-up subject only when a checked bullet supports that action and actor independently.
         var corroboratedLead = lead is { Bullet.IsUncited: true, HasUnverifiedTime: false, HasSupportCaveat: false,
@@ -66,11 +68,20 @@ public static class AnswerActor
             && HasAction(lead.Bullet.Text, actorName, predicate, oppositeTime);
         return namedInCheckedClaim || corroboratedLead ? actor : null;
 
-        (string Label, string Name)[] ActorsInEvidence(ResolvedBullet claim)
-        {
-            var runs = claim.Citations.Where(citation => citation.Check.CanAnchor && citation.Check.ShownToModel == true)
+        CitationValidator.SpokenRun[] CitedRuns(ResolvedBullet claim) =>
+            claim.Citations.Where(citation => citation.Check.CanAnchor && citation.Check.ShownToModel == true)
                 .SelectMany(citation => CitationValidator.SpokenRuns(transcript,
                     citation.Citation.StartSegment!.Value, citation.Citation.EndSegment!.Value)).Distinct().ToArray();
+
+        bool SpeaksFirsthand(ResolvedBullet claim, string label) =>
+            CitedRuns(claim).Any(run => run.Speaker == label && IsFirsthand(run.Text));
+
+        bool IsFirsthand(string text) => HasAction(text, ["i"], predicate, oppositeTime, topics)
+            || HasAction(text, ["we"], predicate, oppositeTime, topics);
+
+        (string Label, string Name)[] ActorsInEvidence(ResolvedBullet claim)
+        {
+            var runs = CitedRuns(claim);
             return people.Where(person =>
             {
                 var raw = SearchTokenizer.Normalize(person.Label);
@@ -80,9 +91,7 @@ public static class AnswerActor
                         && HasAction(run.Text, SearchTokenizer.Tokenize(raw), predicate, oppositeTime, topics))
                     || (!originalNames.ContainsKey(display) && displayNames.GetValueOrDefault(display) == person.Label
                         && HasAction(run.Text, SearchTokenizer.Tokenize(display), predicate, oppositeTime, topics))
-                    || (run.Speaker == person.Label
-                        && (HasAction(run.Text, ["i"], predicate, oppositeTime, topics)
-                            || HasAction(run.Text, ["we"], predicate, oppositeTime, topics))));
+                    || (run.Speaker == person.Label && IsFirsthand(run.Text)));
             }).ToArray();
         }
     }
@@ -92,10 +101,38 @@ public static class AnswerActor
             .Where(group => group.Key.Length > 0 && group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single().Label, StringComparer.Ordinal);
 
-    private static bool HasAction(string text, IReadOnlyList<string> subject, string predicate,
-        IReadOnlyList<string> oppositeTime, IReadOnlyList<string>? topics = null)
+    /// <summary>
+    /// Leaves out the verbatim evidence attached to a claim once it has been found in the cited
+    /// speech. It is the transcript's wording, not the claim's own statement, and the evidence is
+    /// judged separately. Any other quoted text stays, so the action check still refuses it.
+    /// </summary>
+    private static string ClaimProse(ResolvedBullet claim)
     {
-        // Require a simple affirmative subject–verb clause. Passive, indirect, conditional and
+        var text = claim.Bullet.Text;
+        if (claim.QuoteFound != true)
+        {
+            return text;
+        }
+
+        var evidence = claim.Bullet.VerbatimQuotes.ToHashSet(StringComparer.Ordinal);
+        var prose = text.ToCharArray();
+        foreach (var span in AnswerParser.FindQuoteSpans(text))
+        {
+            // Blank the span without ending the sentence. A condition or denial on either side
+            // of the quote must still apply to the whole statement.
+            if (evidence.Contains(text[(span.Start + 1)..span.End].Trim()))
+            {
+                Array.Fill(prose, ' ', span.Start, span.End - span.Start + 1);
+            }
+        }
+
+        return new string(prose);
+    }
+
+    private static bool HasAction(string text, IReadOnlyList<string> subject, string predicate,
+        IReadOnlyList<string> oppositeTime, IReadOnlyList<string>? topics = null, bool acceptsInvolvement = false)
+    {
+        // Require a simple affirmative subject–verb clause. Passive, conditional and
         // quoted wording may be useful for the answer, but does not establish a speaker here.
         if (text.IndexOfAny(['"', '“', '”', '«', '»', '‘', '?']) >= 0 || AnswerParser.FindQuoteSpans(text).Any())
         {
@@ -113,8 +150,10 @@ public static class AnswerActor
             var clause = comma > 0 && (Opening.Contains(SearchTokenizer.Normalize(sentence[..comma]))
                 || Closing.Contains(SearchTokenizer.Normalize(sentence[..comma]))) ? sentence[(comma + 1)..] : sentence;
             var tokens = SearchTokenizer.Tokenize(clause);
-            if (tokens.Count > subject.Count && tokens[subject.Count] == predicate
-                && tokens.Take(subject.Count).SequenceEqual(subject) && !tokens.Any(UncertainWords.Contains)
+            if (tokens.Count > subject.Count && tokens.Take(subject.Count).SequenceEqual(subject)
+                && (tokens[subject.Count] == predicate
+                    || (acceptsInvolvement && StatesInvolvement(tokens.Skip(subject.Count), predicate)))
+                && !tokens.Any(UncertainWords.Contains)
                 && tokens.All(token => token is not ("didn" or "doesn" or "don" or "isn" or "wasn" or "weren"))
                 && (topics is null || topics.All(tokens.Contains)) && !HasTime(sentence, oppositeTime))
             {
@@ -124,6 +163,26 @@ public static class AnswerActor
 
         return false;
     }
+
+    /// <summary>
+    /// Recognizes a claim that the subject took part in a group's action, or said that they did.
+    /// Use only when that person's own cited "I" or "we" statement supports the action. A passive
+    /// report ("said it was approved") and someone else's group ("Maria's team") do not qualify.
+    /// </summary>
+    private static bool StatesInvolvement(IEnumerable<string> afterSubject, string predicate) =>
+        Involvement().Match(string.Join(' ', afterSubject)) is { Success: true } match
+        && match.Groups["action"].Value == predicate;
+
+    private const string Group = "(?:group|team)";
+
+    [GeneratedRegex("^(?:"
+        + "and (?:others|(?:her|his|their|the) (?:" + Group + "|colleagues))"
+        + "|(?:was|is) (?:part|a member|one) of (?:the|a|her|his|their) (?:" + Group + "|people) (?:that|who|which)"
+        + "|as part of (?:the|a|her|his|their) " + Group
+        + "|(?:said|says|stated|states|reported|confirmed|announced|explained|mentioned|noted)(?: that)?"
+        + " (?:she|he|they|(?:the|her|his|their) " + Group + ")"
+        + ") (?<action>\\S+)", RegexOptions.CultureInvariant)]
+    private static partial Regex Involvement();
 
     private static bool HasTime(string text, IReadOnlyList<string> phrases) =>
         phrases.Any(phrase => SearchTokenizer.ContainsNormalized(text, phrase));

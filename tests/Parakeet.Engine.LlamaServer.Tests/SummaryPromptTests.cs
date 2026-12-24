@@ -31,18 +31,41 @@ public sealed class SummaryPromptTests
     [InlineData("What was approved?", false)]
     public void ActorGuidanceIsScopedAndRetainsBothPassages(string question, bool actor)
     {
-        var request = Request();
-        var (instruction, content) = AnswerPromptBuilder.BuildMessages(request with
+        var request = Request() with { Mode = AnswerMode.Retrieval };
+        var actorRequest = request with
         {
             Question = question,
             Evidence = [.. request.Evidence, request.Evidence[0] with
             {
                 FirstSegment = 2, LastSegment = 2, Text = "The later recap.",
             }],
-        }, requireQuote: false);
+        };
+        var (instruction, content) = AnswerPromptBuilder.BuildMessages(actorRequest, requireQuote: false);
+        var (general, _) = AnswerPromptBuilder.BuildMessages(
+            request with { Question = "What was said about the pilot?" }, requireQuote: false);
 
-        Assert.Equal(actor, instruction.Contains("A person reporting it may be someone else", StringComparison.Ordinal));
-        Assert.Equal(actor, instruction.Contains("separate it from later recollections", StringComparison.Ordinal));
+        // One instruction block for every question lets the server reuse the prompt prefix.
+        Assert.Equal(general, instruction);
+        var guidance = content[(content.IndexOf(question, StringComparison.Ordinal) + question.Length)..].Trim();
+        if (!actor)
+        {
+            Assert.Empty(guidance);
+        }
+        else
+        {
+            Assert.Contains("a speaker saying ‘we’ did it, or a passage naming who did it", guidance, StringComparison.Ordinal);
+            Assert.Contains("use the evidence for that time", guidance, StringComparison.Ordinal);
+            Assert.Contains("Open with that person's name as the subject", guidance, StringComparison.Ordinal);
+            Assert.Contains("For ‘we’, say they were part of the group that did it", guidance, StringComparison.Ordinal);
+            Assert.Contains("Leave out passages that only say it was done", guidance, StringComparison.Ordinal);
+            Assert.Contains("If no passage identifies anyone, say it is unclear", guidance, StringComparison.Ordinal);
+
+            var (_, notes) = AnswerPromptBuilder.BuildMessages(
+                actorRequest with { SummaryStage = SummaryStage.Section }, requireQuote: false);
+            Assert.DoesNotContain("Open with that person", notes, StringComparison.Ordinal);
+            Assert.Contains("Do not present someone who only says it was done", notes, StringComparison.Ordinal);
+        }
+
         Assert.Contains("[S1] The original words.", content, StringComparison.Ordinal);
         Assert.Contains("[S2] The later recap.", content, StringComparison.Ordinal);
     }

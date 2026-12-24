@@ -260,18 +260,8 @@ public static class AnswerPromptBuilder
         if (request.Transcript.Segments.Any(segment => segment.Speaker is not null
             || segment.Words.Any(word => word.Speaker is not null)))
         {
-            builder.Append(actorQuestion ? "The transcript labels the voices. Use the "
-                : "The transcript marks who is speaking. Say who said what, using the ");
+            builder.Append("The transcript marks who is speaking. Say who said what, using the ");
             builder.Append("speakers' names exactly as the transcript writes them.\n");
-        }
-
-        if (actorQuestion)
-        {
-            builder.Append("Identify who performed the action or made the decision. A person reporting it may be someone else. ");
-            builder.Append("Prefer firsthand statements or passages explicitly naming the actor. ");
-            builder.Append("For a specified moment, use evidence about that moment and separate it from later recollections. ");
-            builder.Append("A passive report does not name the actor. ‘We’ is group involvement, not proof of a sole actor. ");
-            builder.Append("Cite the answer to who acted, and say when the evidence leaves that identity unclear.\n");
         }
 
         builder.Append("Never write a timestamp for playback. A time of day may be reported only if the cited speakers said it.\n");
@@ -417,7 +407,33 @@ public static class AnswerPromptBuilder
         }
 
         builder.Append("\nQuestion: ").Append(request.Question).Append('\n');
+        if (actorQuestion)
+        {
+            AppendActorGuidance(builder, notesOnly);
+        }
+
         return (instruction, builder.ToString());
+    }
+
+    /// <summary>
+    /// Says how to answer "who did it", as opposed to "who said it". It follows the question
+    /// instead of joining the instruction block for two reasons, both measured with the 12B
+    /// model on 2026-12-24. From inside the block, the answer still opened with a later passive
+    /// report. It also changed the block's text, so the server could not reuse the prompt prefix
+    /// shared with other questions.
+    /// </summary>
+    private static void AppendActorGuidance(StringBuilder builder, bool notesOnly)
+    {
+        builder.Append("\nWho acted? Find the evidence that identifies the person: a speaker saying ‘I’ did it, ");
+        builder.Append("a speaker saying ‘we’ did it, or a passage naming who did it. ");
+        builder.Append("If the question gives a time, use the evidence for that time. ");
+        builder.Append(notesOnly ? "Name that person as the one who acted. "
+            : "Open with that person's name as the subject. ");
+        builder.Append("For ‘I’ or a named person, say they did it. ");
+        builder.Append("For ‘we’, say they were part of the group that did it. ");
+        builder.Append(notesOnly
+            ? "Do not present someone who only says it was done as the person who did it.\n"
+            : "Leave out passages that only say it was done. If no passage identifies anyone, say it is unclear who did it.\n");
     }
 
     /// <summary>

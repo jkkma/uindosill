@@ -70,7 +70,13 @@ python3 scripts/measure-ask-product.py --output /tmp/uindosill-ask-models \
     --model /path/to/first-model.gguf --model /path/to/second-model.gguf
 ```
 
-The lab runs arms serially and reuses a loaded engine within each arm when the app's context settings permit it. `--draft` allows the product's compatible draft-head lookup, and `--think` turns on reasoning. Each arm records engine context allocations in tokens and load, Ask, engine-call and time-to-first-content measurements in milliseconds. The arm's elapsed process time is in seconds. On Linux, the sampled process-tree peak RSS is in bytes and includes shared resident pages. Device memory requires separate measurement. Keep cold and warm loads distinct when profiling. The timing from scripted runs measures the harness and the product code around the fixture engine.
+The lab runs arms serially and reuses a loaded engine within each arm when the app's context settings permit it. `--draft` allows the product's compatible draft-head lookup, and `--think` turns on reasoning. Each arm records engine context allocations in tokens and load, Ask, engine-call and time-to-first-content measurements in milliseconds. The arm's elapsed process time is in seconds. On Linux, the sampled process-tree peak RSS is in bytes and includes shared resident pages. The sampler walks `/proc/<pid>/task/*/children` across all threads of each process, retries once on thread churn, falls back to parent-PID scanning when `children` files are unavailable, and deduplicates PIDs so worker-thread children such as `llama-server` launched by the .NET test host are counted once. Verify the sampler on the host with the unit suite below.
+
+```sh
+python3 -m unittest discover -s scripts/tests -p 'test_ask_product_lab.py'
+```
+
+Device memory requires separate measurement. For accurate, like-for-like timing and memory comparisons, build Release binaries ahead of time and pass `--no-build` to the timed arms, running them serially into fresh output directories. Record SHA-256 hashes of the model and any draft GGUF, the `llama-server` binary, `tests/fixtures/ask-evaluation/cases.json`, `tests/Parakeet.App.Tests/AskProductEvaluationTests.cs`, and `scripts/measure-ask-product.py`. Keep cold and warm loads separate by inspecting `engineLoads[].milliseconds`, warm elapsed time excluding load, and per-turn `generationMilliseconds` and `firstContentMilliseconds`. Compare timing totals only across matched call counts and workloads, since an arm that abstains before calling the model on one turn executes fewer model calls than an arm that generates on every turn. `process.serverExecutable`, `process.serverSha256`, `process.modelBytes`, and `process.draftRequested` record the configured server and whether draft lookup was requested, while confirming that a draft head was actually attached to `llama-server` requires inspecting the live server command line or server logs. The timing from scripted runs measures the harness and the product code around the fixture engine.
 
 Follow-up rewriting and independent claim checking have a separate opt-in workflow. [Local model experiments](ASK-MODEL-LAB.md)
 
@@ -115,6 +121,45 @@ Each comparison used the same transcripts, labels and scorer. The same-row Conti
 At all three depths, the integrated Ask route selected evidence and produced playable citations for both the Atlas pilot decision and budget from the scripted answer. The archived build's evidence covered the budget alone. Both lexical Ask builds missed the fully paraphrased ASR question.
 
 The normal long-summary fixture referenced all three labelled facts. After a single scripted bad note, the candidate retried and recovered three of three facts. With a persistently invalid note, the Continue fixture paused at 52 of 80 attempted segments on both builds. The candidate offered Continue, finished on the same row with two of three labelled facts and a visible and copied omission notice, and reread zero segments when continuing. Attempted coverage includes the omitted section. These results describe the application paths exercised by scripted replies.
+
+### Paired live CPU comparison (Gemma 4 12B QAT)
+
+Prepare the archived baseline in a scratch directory and build Release `Parakeet.App.Tests` in both checkouts first. Then run both arms serially into fresh directories with the same fixture, harness, server root, and model.
+
+```sh
+python3 scripts/measure-ask-product.py --repo "$baseline" --no-build \
+    --output runs/ask-pair/baseline --case atlas-multifact --case history \
+    --depth 8 --mode Automatic --backend Cpu --draft \
+    --server-root /path/to/native/linux-x64/llm \
+    --model /path/to/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
+python3 scripts/measure-ask-product.py --repo "$PWD" --no-build \
+    --output runs/ask-pair/candidate --case atlas-multifact --case history \
+    --depth 8 --mode Automatic --backend Cpu --draft \
+    --server-root /path/to/native/linux-x64/llm \
+    --model /path/to/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
+```
+
+Historical live runs remain separate from the final paired measurement below. Earlier pre-actor runs took roughly 67–69 s warm on the baseline and 78–79 s on the earlier candidate over five turns, used the superseded S2 Bob label, and had unusable Linux RSS figures because `linux_rss_bytes()` only inspected the main thread's `children`. An intermediate pre-fix actor run used the corrected RSS sampler (16.32 GiB baseline vs 16.29 GiB candidate) but cited only Leila (`[S12]`) on `history/speaker` and abstained with zero model calls on `history/followup`, leaving four candidate calls against five baseline calls. A subsequent actor run fixed follow-up history to `"Maria"` across five matched calls (69.04 s baseline vs 97.13 s candidate warm turn elapsed, 15.49 GiB vs 16.48 GiB RSS), but still led with Leila's `[S12]` report ahead of a Maria `[S1]` bullet and incurred a 22.86 s generation on `history/speaker`. All three earlier series are now superseded.
+
+The final serial paired run evaluated the actor-first cacheable prompt against archived baseline `ae9b86c` on the same shared fixture (`cases.json` SHA-256 `730f46c1...`, revised S5/S10 Bob label), depth 8, `Automatic`, `Cpu`, `--draft`, Gemma 4 12B QAT (`gemma-4-12B-it-qat-UD-Q4_K_XL.gguf`, 6,716,356,800 B), 16,384 context tokens, and `llama-server` (`d8852334...`). Both arms executed five live model calls with zero abstentions, zero failures, and zero quote caveats.
+
+| Paired CPU arm (5 model calls each) | Archived baseline (`ae9b86c`) | Integrated candidate |
+| --- | --- | --- |
+| Dispositions (`answered / abstained / failed`) | `5 / 0 / 0` | `5 / 0 / 0` |
+| `atlas-decision-budget` playable coverage | `0.5` (`[S7]` budget only) | `1.0` (`[S1, S7, S12]` approval + $40,000) |
+| `history/speaker` playable coverage | `0.0` (`[S12]` Leila report only) | `1.0` (`[S1]` Maria group approval) |
+| `history/followup` stored speaker and $25 answer | `"Leila"` (`historyMatches` false), answered $25 `[S4]` | `"Maria"` (`historyMatches` true), answered $25 `[S4]` |
+| `history/switch-topic` playable coverage | `1.0` (`[S2, S8]`, uncited lead) | `1.0` (`[S2, S8]`, uncited lead) |
+| `history/followup-after-switch` (S5/S10 label) | `1.0` (`[S5]` and `[S10]`) | `1.0` (`[S5]` and `[S10]`) |
+| Engine load (`engineLoads[0].milliseconds`) | `5.62 s` (`5,616.2 ms`) | `4.83 s` (`4,827.1 ms`) |
+| Warm turn elapsed (sum of turns minus load) | `62.55 s` | `75.20 s` (`+12.65 s`) |
+| Process elapsed excluding load (total) | `64.29 s` (`69.91 s`) | `77.07 s` (`81.90 s`) |
+| Sum of `generationMilliseconds` (5 calls) | `62.46 s` | `75.05 s` (`+12.59 s`) |
+| Corrected process-tree peak RSS (0.25 s) | `16.08 GiB` (`17,268,613,120 B`) | `16.47 GiB` (`17,687,613,440 B`) |
+
+On `history/speaker`, the baseline answered "Leila stated that the Atlas pilot was approved during the opening vote [S12]." The candidate answered "Maria was part of the group that approved the Atlas pilot. [S1]" in 5.65 s generation time (4.73 s time to first content, 3,489-byte prompt vs 2,537 bytes on baseline), down from 22.86 s in the superseded reporter-first run. That wording preserves Maria's first-person plural statement without overclaiming solo approval and sets `previousTurn.speaker` to `"Maria"` for the $25 pricing follow-up.
+
+Several caveats apply to this paired run. These numbers come from a single serial CPU pair on the synthetic Atlas fixture rather than multi-trial averages. Nearly half of the 12.59 s generation difference came from `atlas-decision-budget` (17.59 s vs 12.12 s), where the candidate retrieved and answered both Atlas facts instead of the budget alone, while `history/speaker` added 2.22 s and the other three turns added 1.47–1.86 s each. Both builds still emitted an uncited lead summary sentence (`isUncited` true) ahead of cited bullets on `history/switch-topic`. Live process inspection during both arms confirmed `llama-server.exe` (symlinked to `llama-server`) ran on a test-host worker thread holding ~16.70–16.72 GB resident memory inside the sampled process tree and launched with `--spec-type draft-mtp -md .../mtp-gemma-4-12B-it.gguf -ngld 999`, while the harness does not log draft token acceptance rates.
 
 ### Bob follow-up label revision
 

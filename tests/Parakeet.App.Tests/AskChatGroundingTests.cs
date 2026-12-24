@@ -57,6 +57,57 @@ public partial class AskChatTests
     }
 
     [Theory]
+    // Checked evidence attached to an explicit attribution does not hide that attribution.
+    [InlineData("- Maria approved the Orion lease. «At the start, we approved the Orion lease.» [S1]", true)]
+    [InlineData("- Maria approved the Orion lease «we approved the Orion lease» «At the start» [S1]", true)]
+    [InlineData("- Maria approved the Orion lease. «The Orion lease was approved in the opening vote.» [S1, S2]", true)]
+    // The quote alone, or a later reporter's quote, does not say who acted.
+    [InlineData("- «At the start, we approved the Orion lease.» [S1]", false)]
+    [InlineData("- The Orion lease was approved. «At the start, we approved the Orion lease.» [S1]", false)]
+    [InlineData("- Leila approved the Orion lease. «The Orion lease was approved in the opening vote.» [S2]", false)]
+    [InlineData("- Leila approved the Orion lease. «At the start, we approved the Orion lease.» [S1]", false)]
+    // The statement around the quote keeps its own condition or denial.
+    [InlineData("- Maria approved the Orion lease «we approved the Orion lease» but not at the start. [S1]", false)]
+    [InlineData("- If «we approved the Orion lease» Maria approved the Orion lease. [S1]", false)]
+    // The speaker's own "we" supports stated involvement, not a passive report of the outcome.
+    [InlineData("Maria was part of the group that approved the Orion lease. [S1]", true)]
+    [InlineData("Maria and her team approved the Orion lease. [S1]\n- Members: The other members are not named. [S1]", true)]
+    [InlineData("Maria stated that the group approved the Orion lease. [S1]\n- Leila later reported the vote. [S2]", true)]
+    [InlineData("- Maria announced that the lease was approved. «At the start, we approved the Orion lease.» [S1]", false)]
+    [InlineData("Maria's team approved the Orion lease. [S1]", false)]
+    [InlineData("Maria was approved for the Orion lease. [S1]", false)]
+    [InlineData("Maria said that Leila approved the Orion lease. [S1]", false)]
+    [InlineData("Leila was part of the group that approved the Orion lease. [S2]", false)]
+    [InlineData("Leila stated that they approved the Orion lease. [S1, S2]", false)]
+    [InlineData("Maria was part of the group that approved the Orion lease. [S2]", false)]
+    // Unmatched evidence and ordinary quoted wording are still refused.
+    [InlineData("- Maria approved the Orion lease. «At the start, I approved the Orion lease.» [S1]", false)]
+    [InlineData("- Maria approved the Orion lease. “At the start, we approved the Orion lease.” [S1]", false)]
+    public async Task CheckedEvidenceQuotesNeitherHideNorReplaceTheActorStatement(string firstReply, bool resolves)
+    {
+        const string question = "Who approved the Orion lease at the start?";
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            request.Question == question ? firstReply : "The pricing sheet is ready. [S3]"));
+        var chat = OpenFixture(SpeakerFixture(
+            (0, "Maria", "At the start, we approved the Orion lease."),
+            (300, "Leila", "The Orion lease was approved in the opening vote."),
+            (600, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, question);
+        await AskAsync(chat, "What did she say about pricing?");
+
+        if (resolves)
+        {
+            Assert.Equal("Maria", provider.Requests[^1].PreviousTurn?.Speaker);
+        }
+        else
+        {
+            Assert.Single(provider.Requests);
+            Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData("I approved the Orion lease.", "I approved the Orion lease too.")]
     [InlineData("I approved the Orion renovation.", "The Orion lease was approved.")]
     [InlineData("I allegedly approved the Orion lease.", "The Orion lease was approved.")]
@@ -92,6 +143,21 @@ public partial class AskChatTests
 
         Assert.Equal("Maria", provider.Requests[^1].PreviousTurn?.Speaker);
         Assert.Contains(provider.Requests[^1].Evidence, window => window.CitationId == "S2");
+    }
+
+    [Fact]
+    public async Task SomeoneElsesNamedTestimonyDoesNotSupportGroupInvolvement()
+    {
+        var provider = new SectionAnswerProvider((_, _, _) => Task.FromResult(
+            "Maria stated that the group approved the Orion lease. [S1]"));
+        var chat = OpenFixture(SpeakerFixture((0, "Leila", "Maria approved the Orion lease."),
+            (300, "Maria", "The Orion pricing sheet is ready.")), provider);
+
+        await AskAsync(chat, "Who approved the Orion lease?");
+        await AskAsync(chat, "What did she say about pricing?");
+
+        Assert.Single(provider.Requests);
+        Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
     }
 
     [Fact]
