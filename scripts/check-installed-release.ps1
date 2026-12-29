@@ -520,6 +520,36 @@ public static bool RequestClose(IntPtr hwnd)
 '@
 }
 
+function Close-ProcessWindowCleanly([Diagnostics.Process] $Process, [IntPtr] $WindowHandle, [int] $TimeoutSeconds) {
+    $exitCode = $null
+    try {
+        # Retain a live OS process handle before posting WM_CLOSE so Process.ExitCode stays
+        # populated for both Process.Start and Get-Process-discovered instances.
+        $safeHandle = $Process.SafeHandle
+        if ($null -eq $safeHandle -or $safeHandle.IsInvalid) {
+            throw "Could not retain a valid process handle for PID $($Process.Id) before closing."
+        }
+        if (-not [UindosillReleaseSmoke.NativeWindow]::RequestClose($WindowHandle)) {
+            throw "Could not post WM_CLOSE to PID $($Process.Id)."
+        }
+        if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
+            $Process.Kill($true)
+            [void] $Process.WaitForExit(15000)
+            throw "Uindosill.exe (PID $($Process.Id)) did not exit cleanly after WM_CLOSE within $TimeoutSeconds seconds."
+        }
+        $Process.Refresh()
+        $exitCode = $Process.ExitCode
+        if ($null -eq $exitCode -or $exitCode -ne 0) {
+            $reported = if ($null -eq $exitCode) { '<unavailable>' } else { [string] $exitCode }
+            throw "Uindosill.exe (PID $($Process.Id)) exited with code $reported on clean close."
+        }
+        return [int] $exitCode
+    }
+    finally {
+        $Process.Dispose()
+    }
+}
+
 function Copy-LatestSetupAutoLog([string] $TempDirectory, [string[]] $PreviousLogs, [DateTime] $StartedUtc, [string] $Destination) {
     $candidates = @(
         Get-ChildItem -LiteralPath $TempDirectory -File -Filter 'Setup Log *.txt' -ErrorAction SilentlyContinue |
@@ -701,7 +731,8 @@ function Invoke-SelfCheck {
             throw 'Copy-LatestSetupAutoLog did not capture the newly created Setup auto-log.'
         }
 
-        # 7. Verify disk-space query and Windows P/Invoke helper compile/resolve without side effects.
+        # 7. Verify disk-space query, Windows P/Invoke helper, and clean-close exit-code capture
+        #    for both Process.Start and Get-Process-discovered children using harmless pwsh helpers.
         Assert-DiskSpace $scratch 1KB 'self-check'
         if ($IsWindows) {
             Register-NativeWindowHelper
@@ -709,6 +740,124 @@ function Invoke-SelfCheck {
             if ([string]::IsNullOrWhiteSpace($selfPath) -or
                 ([IO.Path]::GetFullPath($selfPath) -ine [IO.Path]::GetFullPath([Environment]::ProcessPath))) {
                 throw "TryGetProcessPath($PID) returned '$selfPath', expected '$([Environment]::ProcessPath)'."
+            }
+
+            $probeCs = Join-Path $scratch 'ProbeWindow.cs'
+            [IO.File]::WriteAllText($probeCs, @'
+using System;
+using System.Runtime.InteropServices;
+public static class ProbeWindow
+{
+    private const uint WM_CLOSE = 0x0010;
+    private const uint WM_DESTROY = 0x0002;
+    private static int s_exitCode;
+    private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private static WndProc s_proc;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASS
+    {
+        public uint style;
+        public WndProc lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string lpszMenuName;
+        public string lpszClassName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClassW(ref WNDCLASS wc);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowExW(uint exStyle, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll")] private static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern void PostQuitMessage(int code);
+    [DllImport("user32.dll")] private static extern int GetMessageW(out MSG msg, IntPtr hWnd, uint min, uint max);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG msg);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessageW(ref MSG msg);
+
+    public static int Run(string readyFile, int closeExitCode)
+    {
+        s_exitCode = closeExitCode;
+        s_proc = (hwnd, msg, wParam, lParam) =>
+        {
+            if (msg == WM_CLOSE) { DestroyWindow(hwnd); return IntPtr.Zero; }
+            if (msg == WM_DESTROY) { PostQuitMessage(s_exitCode); return IntPtr.Zero; }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        };
+        string cls = "UindosillSmokeProbe_" + Guid.NewGuid().ToString("N");
+        var wc = new WNDCLASS { lpfnWndProc = s_proc, lpszClassName = cls };
+        RegisterClassW(ref wc);
+        IntPtr hwnd = CreateWindowExW(0, cls, "Uindosill Smoke Probe", 0, 0, 0, 100, 100, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) return 99;
+        System.IO.File.WriteAllText(readyFile, hwnd.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        while (GetMessageW(out MSG msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessageW(ref msg);
+        }
+        return s_exitCode;
+    }
+}
+'@)
+            $helperScript = Join-Path $scratch 'wm-close-probe.ps1'
+            [IO.File]::WriteAllText($helperScript, @'
+param([string] $ProbeCs, [string] $ReadyFile, [int] $CloseExitCode = 0)
+Add-Type -Path $ProbeCs
+exit [ProbeWindow]::Run($ReadyFile, $CloseExitCode)
+'@)
+
+            foreach ($case in @(
+                    @{ mode = 'direct'; code = 0; shouldFail = $false },
+                    @{ mode = 'get-process'; code = 0; shouldFail = $false },
+                    @{ mode = 'get-process'; code = 7; shouldFail = $true }
+                )) {
+                $readyFile = Join-Path $scratch ("ready-$($case.mode)-$($case.code).txt")
+                $psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                foreach ($arg in @('-NoProfile', '-File', $helperScript, '-ProbeCs', $probeCs, '-ReadyFile', $readyFile, '-CloseExitCode', [string] $case.code)) {
+                    $psi.ArgumentList.Add($arg)
+                }
+                $started = [Diagnostics.Process]::Start($psi)
+                try {
+                    $waitUntil = [DateTime]::UtcNow.AddSeconds(20)
+                    while (-not [IO.File]::Exists($readyFile)) {
+                        if ($started.HasExited) { throw "Probe child exited early ($($started.ExitCode))." }
+                        if ([DateTime]::UtcNow -ge $waitUntil) { throw 'Timed out waiting for probe window.' }
+                        Start-Sleep -Milliseconds 50
+                    }
+                    $probeHwnd = [IntPtr]::new([long] ([IO.File]::ReadAllText($readyFile).Trim()))
+                    $target = if ($case.mode -eq 'get-process') { Get-Process -Id $started.Id } else { $started }
+                    if ($case.shouldFail) {
+                        $caughtNonZero = $false
+                        try { [void] (Close-ProcessWindowCleanly -Process $target -WindowHandle $probeHwnd -TimeoutSeconds 15) }
+                        catch { $caughtNonZero = ($_.Exception.Message -like "*exited with code $($case.code) on clean close*") }
+                        if (-not $caughtNonZero) {
+                            throw "Close-ProcessWindowCleanly did not reject non-zero exit code $($case.code) via $($case.mode)."
+                        }
+                    }
+                    else {
+                        $returnedCode = Close-ProcessWindowCleanly -Process $target -WindowHandle $probeHwnd -TimeoutSeconds 15
+                        if ($returnedCode -ne 0) {
+                            throw "Close-ProcessWindowCleanly returned $returnedCode via $($case.mode), expected 0."
+                        }
+                    }
+                }
+                finally {
+                    if ($case.mode -eq 'get-process') {
+                        try {
+                            if (-not $started.HasExited) { $started.Kill($true); [void] $started.WaitForExit(5000) }
+                        }
+                        catch { }
+                        finally { $started.Dispose() }
+                    }
+                }
             }
         }
     }
@@ -814,7 +963,15 @@ function Get-InstalledAppProcesses([string] $ExecutablePath, [int[]] $ExcludePid
             $matchesPath = $false
         }
         if ($matchesPath) {
-            $results.Add($proc)
+            try {
+                # Retain a live OS process handle immediately so Process.ExitCode stays readable
+                # even if the discovered process exits during startup or on WM_CLOSE.
+                [void] $proc.SafeHandle
+                $results.Add($proc)
+            }
+            catch {
+                $proc.Dispose()
+            }
         }
         else {
             $proc.Dispose()
@@ -889,6 +1046,7 @@ function Wait-ReopenedApp([string] $ExecutablePath, [int[]] $ExcludePids, [int] 
         $running = @(Get-InstalledAppProcesses $ExecutablePath $ExcludePids)
         if ($running.Count -gt 0) {
             $found = $running[0]
+            [void] $found.SafeHandle
             for ($i = 1; $i -lt $running.Count; $i++) { $running[$i].Dispose() }
             break
         }
@@ -901,21 +1059,7 @@ function Wait-ReopenedApp([string] $ExecutablePath, [int[]] $ExcludePids, [int] 
 }
 
 function Close-AppCleanly([Diagnostics.Process] $Process, [IntPtr] $WindowHandle, [string] $ExecutablePath, [int] $TimeoutSeconds) {
-    try {
-        [void] [UindosillReleaseSmoke.NativeWindow]::RequestClose($WindowHandle)
-        if (-not $Process.WaitForExit($TimeoutSeconds * 1000)) {
-            $Process.Kill($true)
-            [void] $Process.WaitForExit(15000)
-            throw "Uindosill.exe (PID $($Process.Id)) did not exit cleanly after WM_CLOSE within $TimeoutSeconds seconds."
-        }
-        $exitCode = $Process.ExitCode
-        if ($exitCode -ne 0) {
-            throw "Uindosill.exe (PID $($Process.Id)) exited with code $exitCode on clean close."
-        }
-    }
-    finally {
-        $Process.Dispose()
-    }
+    $exitCode = Close-ProcessWindowCleanly -Process $Process -WindowHandle $WindowHandle -TimeoutSeconds $TimeoutSeconds
 
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -923,7 +1067,7 @@ function Close-AppCleanly([Diagnostics.Process] $Process, [IntPtr] $WindowHandle
         $count = $remaining.Count
         foreach ($p in $remaining) { $p.Dispose() }
         if ($count -eq 0 -and -not (Test-AppMutexPresent)) {
-            return 0
+            return $exitCode
         }
         Start-Sleep -Milliseconds 200
     }
@@ -1207,18 +1351,28 @@ try {
 
             $reopened = Wait-ReopenedApp -ExecutablePath $appExe -ExcludePids @($oldPid) -TimeoutSeconds 45
             $reopenedPid = $reopened.Id
-            $reopenedWindow = Wait-UsableAppWindow -Process $reopened -RequireAppMutex $true -TimeoutSeconds 45
-            $reopenedPath = [UindosillReleaseSmoke.NativeWindow]::TryGetProcessPath($reopenedPid)
-            if ([string]::IsNullOrWhiteSpace($reopenedPath) -or
-                ([IO.Path]::GetFullPath($reopenedPath) -ine [IO.Path]::GetFullPath($appExe))) {
-                throw "Reopened Uindosill.exe path '$reopenedPath' does not match expected '$appExe'."
+            $reopenedClosed = $false
+            try {
+                $reopenedWindow = Wait-UsableAppWindow -Process $reopened -RequireAppMutex $true -TimeoutSeconds 45
+                $reopenedPath = [UindosillReleaseSmoke.NativeWindow]::TryGetProcessPath($reopenedPid)
+                if ([string]::IsNullOrWhiteSpace($reopenedPath) -or
+                    ([IO.Path]::GetFullPath($reopenedPath) -ine [IO.Path]::GetFullPath($appExe))) {
+                    throw "Reopened Uindosill.exe path '$reopenedPath' does not match expected '$appExe'."
+                }
+                $reopenedProductVersion = ([Diagnostics.FileVersionInfo]::GetVersionInfo($reopenedPath).ProductVersion -split '\+')[0]
+                if ($reopenedProductVersion -cne $Version) {
+                    throw "Reopened Uindosill.exe (PID $reopenedPid) reports version '$reopenedProductVersion', expected '$Version'."
+                }
+                $reopenedClosed = $true
+                $reopenedExitCode = Close-AppCleanly -Process $reopened -WindowHandle $reopenedWindow.hwnd -ExecutablePath $appExe -TimeoutSeconds 30
             }
-            $reopenedProductVersion = ([Diagnostics.FileVersionInfo]::GetVersionInfo($reopenedPath).ProductVersion -split '\+')[0]
-            if ($reopenedProductVersion -cne $Version) {
-                throw "Reopened Uindosill.exe (PID $reopenedPid) reports version '$reopenedProductVersion', expected '$Version'."
+            catch {
+                if (-not $reopenedClosed) {
+                    try { $reopened.Dispose() } catch { }
+                }
+                throw
             }
-            $reopenedExitCode = Close-AppCleanly -Process $reopened -WindowHandle $reopenedWindow.hwnd -ExecutablePath $appExe -TimeoutSeconds 30
-            Write-Host "Upgraded $Version ($channel) reopened '$($reopenedWindow.title)' (PID $reopenedPid) and exited cleanly ($reopenedExitCode)."
+            Write-Host "Upgraded $Version ($channel) reopened '$($reopenedWindow.title)' at '$reopenedPath' (PID $reopenedPid) and exited cleanly ($reopenedExitCode)."
 
             # Verify upgraded registration, version, channel, shortcuts, exact payload, absent
             # staging/backup/pending/parakeet.dll, and preserved user data (including retired model).
@@ -1256,6 +1410,7 @@ try {
                 productVersion          = $upgradedVersionInfo.ProductVersion
                 verifiedFiles           = $expected.Count
                 reopenedPid             = $reopenedPid
+                reopenedExecutable      = $reopenedPath
                 reopenedWindowTitle     = $reopenedWindow.title
                 reopenedExitCode        = $reopenedExitCode
                 upgradeAutoLogSource    = [IO.Path]::GetFileName($capturedAutoLog)
