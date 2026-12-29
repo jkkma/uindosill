@@ -102,16 +102,48 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Vendor the pinned transcribe.cpp natives (cpu and vulkan)
-        if: matrix.rid == 'win-x64'
-        shell: pwsh
-        run: ./scripts/vendor-natives.ps1
+      # Restore CLI and App together in one NuGet pass scoped to this leg's RID (skipping unused
+      # cross-RID runtime/host packs) while win-x64 vendors natives into native/ (disjoint from
+      # obj/ and NUGET_PACKAGES). Keep RuntimeIdentifiers override on restore only: passing it
+      # globally to dotnet publish breaks incremental republish of onnxruntime native DLLs.
+      - name: Restore publish graph and vendor win-x64 natives
+        shell: bash
+        run: |
+          set -euo pipefail
+          slnx="$RUNNER_TEMP/publish-${{ matrix.rid }}.slnx"
+          vendor_log="$RUNNER_TEMP/vendor-${{ matrix.rid }}.log"
+          cat > "$slnx" <<EOF
+          <Solution>
+            <Project Path="$PWD/src/Parakeet.Cli/Parakeet.Cli.csproj" />
+            <Project Path="$PWD/src/Parakeet.App/Parakeet.App.csproj" />
+          </Solution>
+          EOF
+          vendor_pid=""
+          if [ "${{ matrix.rid }}" = "win-x64" ]; then
+            pwsh -NoProfile -File ./scripts/vendor-natives.ps1 > "$vendor_log" 2>&1 &
+            vendor_pid=$!
+          fi
+          restore_status=0
+          dotnet restore "$slnx" \
+            -p:RuntimeIdentifier="${{ matrix.rid }}" \
+            -p:RuntimeIdentifiers="${{ matrix.rid }}" \
+            -p:Configuration=Release || restore_status=$?
+          vendor_status=0
+          if [ -n "$vendor_pid" ]; then
+            wait "$vendor_pid" || vendor_status=$?
+            cat "$vendor_log"
+            rm -f "$vendor_log"
+          fi
+          rm -f "$slnx"
+          if [ "$vendor_status" -ne 0 ] || [ "$restore_status" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Publish CLI
-        run: dotnet publish src/Parakeet.Cli --configuration Release -r ${{ matrix.rid }} -o out/cli-${{ matrix.rid }}
+        run: dotnet publish src/Parakeet.Cli --configuration Release -r ${{ matrix.rid }} -o out/cli-${{ matrix.rid }} --no-restore
 
       - name: Publish desktop app
-        run: dotnet publish src/Parakeet.App --configuration Release -r ${{ matrix.rid }} -o out/app-${{ matrix.rid }}
+        run: dotnet publish src/Parakeet.App --configuration Release -r ${{ matrix.rid }} -o out/app-${{ matrix.rid }} --no-restore
 
       # Since single-file was turned on, neither hostfxr.dll nor a file count says anything: the
       # runtime is inside the executable and the publish is a few dozen files. The executable's own
@@ -178,11 +210,14 @@ jobs:
             done
           done
 
+      # Single-file Windows publishes and PDBs compress ~2.5-2.7x; level 1 cuts single-threaded
+      # zlib CPU roughly in half while keeping nearly all of level 6's size reduction.
       - uses: actions/upload-artifact@v7
         with:
           name: uindosill-${{ matrix.rid }}
           path: out/
           retention-days: 7
+          compression-level: 1
 
   # The seam that keeps an engine swap to one project is enforced by an MSBuild target inside
   # Parakeet.Core.csproj. This proves the guard actually fires rather than trusting that it would.
