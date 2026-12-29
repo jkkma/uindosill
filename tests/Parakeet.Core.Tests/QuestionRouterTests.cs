@@ -75,7 +75,9 @@ public class QuestionRouterTests
     [InlineData("give me a recap of the whole thing")]
     public void AQuestionAboutTheWholeRecordingGoesWhole(string question)
     {
-        var decision = QuestionRouter.Route(question, Index(), wholeTranscriptIsAffordable: true);
+        var decision = QuestionRouter.Route(question,
+            _ => throw new InvalidOperationException("A summary cue does not need an index."),
+            () => true);
 
         Assert.Equal(AnswerMode.WholeTranscript, decision.Mode);
         Assert.Null(decision.Notice);
@@ -90,7 +92,8 @@ public class QuestionRouterTests
     [InlineData("how much did the budget go over")]
     public void APointedQuestionGoesToRetrieval(string question)
     {
-        var decision = QuestionRouter.Route(question, Index(), wholeTranscriptIsAffordable: true);
+        var decision = QuestionRouter.Route(question, Index().EveryTermIsUbiquitous,
+            () => throw new InvalidOperationException("Retrieval does not size the whole transcript."));
 
         Assert.Equal(AnswerMode.Retrieval, decision.Mode);
         Assert.Equal(RoutingBasis.Findable, decision.Basis);
@@ -144,6 +147,7 @@ public class QuestionRouterTests
 
         Assert.Equal(AnswerMode.WholeTranscript, decision.Mode);
         Assert.Equal(RoutingBasis.NothingToRankOn, decision.Basis);
+        CheckRoutingVocabularyMatchesBm25DocumentFrequency();
     }
 
     [Fact]
@@ -256,5 +260,32 @@ public class QuestionRouterTests
 
         var decision = QuestionRouter.Route("anything at all", empty, wholeTranscriptIsAffordable: true);
         Assert.Equal(AnswerMode.Retrieval, decision.Mode);
+    }
+
+    private static void CheckRoutingVocabularyMatchesBm25DocumentFrequency()
+    {
+        string[] lines = ["common 東京 rare rare rare", "common 東京 海", "third 海", "fourth"];
+        var document = new TranscriptDocument
+        {
+            Segments = lines.Select((text, i) => new TranscriptSegment
+            {
+                Start = TimeSpan.FromMinutes(i),
+                End = TimeSpan.FromMinutes(i + 1),
+                Speaker = "Speaker 1",
+                Text = text,
+            }).ToArray(),
+        };
+        var cover = TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
+
+        foreach (var windows in new[] { cover, cover.Take(3).ToArray(), [] })
+        {
+            var bm25 = new Bm25Retriever(windows);
+            var vocabulary = new QuestionRoutingVocabulary(windows);
+            foreach (var question in new[] { "common", "東京", "common 海", "rare", "common absent", "speaker", "" })
+            {
+                Assert.True(bm25.EveryTermIsUbiquitous(question) == vocabulary.EveryTermIsUbiquitous(question),
+                    $"Routing vocabulary differed from BM25 for \"{question}\" across {windows.Count} windows.");
+            }
+        }
     }
 }
