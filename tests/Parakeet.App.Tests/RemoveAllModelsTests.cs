@@ -17,9 +17,8 @@ namespace Parakeet.App.Tests;
 /// <b>Why it is a button as well as an uninstall hook.</b> A silent hook was built and withdrawn on
 /// 2026-08-23: run directly it deleted the data directory, run by the uninstaller it returned in
 /// 98 ms having deleted nothing, and six causes were eliminated by experiment without the failure
-/// reproducing. What came back on 2026-08-29 asks first. The rule both obey is that nothing this
-/// product does unattended deletes a user's files; this button is the route that does not depend on
-/// that callback ever firing, and the only one below the 64 MiB under which nothing is asked.
+/// reproducing. What came back on 2026-08-29 asks first. The button also works in portable builds
+/// and can clear the catalogue while leaving the application installed.
 /// </para>
 /// </remarks>
 public class RemoveAllModelsTests
@@ -365,44 +364,22 @@ public class RemoveAllModelsTests
     [Fact]
     public void TheNoticeTellsSomebodyWithASmallFolderWhereToClearIt()
     {
-        // The old wording stated the survival as a property and stopped. Someone reading it while
-        // deciding to uninstall has to be told where it happens. A fixture entry is a few bytes, so
-        // this is the branch below the prompt's threshold, where the uninstaller says nothing.
         var tab = NewTab(out var directory);
         Install(directory, ModelCatalog.Default.Models[0]);
         tab.Refresh();
 
         Assert.Contains("Remove them here", tab.UninstallNotice, StringComparison.Ordinal);
-        Assert.DoesNotContain("asks before deleting", tab.UninstallNotice, StringComparison.Ordinal);
+        Assert.Contains("verified downloads in the default folder", tab.UninstallNotice, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void TheNoticePromisesTheUninstallQuestionOnlyWhereItWillBeAsked()
+    public void TheNoticeDescribesWhatInteractiveUninstallCovers()
     {
-        // Through NoticeFor rather than a fixture: reaching the third branch on disk would mean
-        // writing 64 MiB in a suite whose whole discipline is that it needs no weights. The
-        // threshold is read off UninstallPrompt rather than retyped, so this cannot pass while the
-        // window promises a question the uninstaller will not ask.
         var empty = ModelsViewModel.NoticeFor(0);
         Assert.Contains("No models are stored here yet", empty, StringComparison.Ordinal);
-        Assert.DoesNotContain("asks before deleting", empty, StringComparison.Ordinal);
-
-        // At the threshold exactly, the uninstaller is still silent: it asks strictly above it.
-        var small = ModelsViewModel.NoticeFor(UninstallPrompt.AskAboveBytes);
-        Assert.Contains("Remove them here", small, StringComparison.Ordinal);
-        Assert.DoesNotContain("asks before deleting", small, StringComparison.Ordinal);
-
-        // One byte over, the question is certain, because the models sit inside the directory the
-        // prompt measures: a models total past the threshold puts that directory past it too.
-        var large = ModelsViewModel.NoticeFor(UninstallPrompt.AskAboveBytes + 1);
-        Assert.Contains("asks before deleting", large, StringComparison.Ordinal);
-        Assert.Contains("keeps them unless you answer Yes", large, StringComparison.Ordinal);
-
-        // And no branch says an uninstall leaves them alone, which is what this window, the Updates
-        // tab, the CLI help and four documents all said until 2026-08-29.
-        foreach (var notice in new[] { empty, small, large })
-        {
-            Assert.DoesNotContain("leaves them behind", notice, StringComparison.Ordinal);
-        }
+        var populated = ModelsViewModel.NoticeFor(65L * 1024 * 1024);
+        Assert.Contains("65 MiB", populated, StringComparison.Ordinal);
+        Assert.Contains("Interactive uninstall", populated, StringComparison.Ordinal);
+        Assert.Contains("verified downloads in the default folder", populated, StringComparison.Ordinal);
     }
 }

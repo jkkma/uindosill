@@ -123,7 +123,7 @@
           <TextBlock Text="{Binding Tagline}" Classes="secondary" FontSize="12.5" />
           <!-- The version in the monospace this design reserves for text you copy rather than
                read. It is the first thing a bug report asks for. -->
-          <SelectableTextBlock Name="Version" Text="{Binding Version, StringFormat='Version {0}'}"
+          <SelectableTextBlock Name="Version" Text="{Binding VersionDisplay}"
                                Classes="mono meta" FontSize="10.5" Margin="0,3,0,0" />
         </StackPanel>
       </StackPanel>

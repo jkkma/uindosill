@@ -364,6 +364,53 @@ public class WindowTests
         Assert.True(button.IsEnabled);
         Assert.True(notice.IsVisible);
     }
+
+    [AvaloniaFact]
+    public async Task TheUpdateBannerShowsProgressAndCancelDuringDownloadAndErrorsOnFailure()
+    {
+        var gate = new TaskCompletionSource();
+        var updater = new FakeUpdater
+        {
+            Available = "1.2.0",
+            DownloadGate = gate.Task,
+        };
+        var viewModel = NewViewModel(updater);
+        var window = new MainWindow { DataContext = viewModel };
+        window.Show();
+        window.UpdateLayout();
+
+        var notice = window.FindControl<Border>("UpdateNotice")!;
+        var progress = window.FindControl<ProgressBar>("UpdateBannerProgress")!;
+        var cancel = window.FindControl<Button>("CancelUpdateBanner")!;
+        var bannerText = window.FindControl<TextBlock>("UpdateBannerText")!;
+
+        Assert.True(notice.IsVisible);
+        Assert.False(progress.IsVisible);
+        Assert.False(cancel.IsVisible);
+
+        var install = viewModel.Updates.InstallCommand.ExecuteAsync(null);
+        window.UpdateLayout();
+
+        Assert.True(notice.IsVisible);
+        Assert.True(progress.IsVisible);
+        Assert.True(cancel.IsVisible);
+        Assert.Contains("1.2.0", bannerText.Text, StringComparison.Ordinal);
+
+        viewModel.Updates.CancelCommand.Execute(null);
+        await install;
+        window.UpdateLayout();
+
+        Assert.False(progress.IsVisible);
+        Assert.False(cancel.IsVisible);
+
+        updater.DownloadGate = null;
+        updater.DownloadThrows = new IOException("network interrupted");
+        await viewModel.Updates.InstallCommand.ExecuteAsync(null);
+        window.UpdateLayout();
+
+        Assert.True(notice.IsVisible);
+        Assert.Contains("network interrupted", bannerText.Text, StringComparison.Ordinal);
+    }
 }
 
 public class ShutdownTests
@@ -646,11 +693,13 @@ public class TranscribeViewModelTests
         // Nothing on disk is the one state that still refuses, and it names the thing to do.
         Assert.False(main.Transcribe.IsModelLoaded);
         Assert.False(main.Transcribe.CanStart);
-        Assert.Contains("No model is installed", main.Transcribe.StartHint, StringComparison.Ordinal);
+        Assert.Contains("Open Models and download", main.Transcribe.StartHint, StringComparison.Ordinal);
+        Assert.Contains("Cohere Transcribe 2 Q8_0", main.Transcribe.StartHint, StringComparison.Ordinal);
+        Assert.Contains("2.19 GiB", main.Transcribe.StartHint, StringComparison.Ordinal);
 
         await main.Transcribe.StartCommand.ExecuteAsync(null);
 
-        Assert.Contains("No model is installed", main.Transcribe.StatusMessage, StringComparison.Ordinal);
+        Assert.Contains("Cohere Transcribe 2 Q8_0", main.Transcribe.StatusMessage, StringComparison.Ordinal);
         Assert.All(main.Transcribe.Jobs, job => Assert.Equal(JobState.Pending, job.State));
         Assert.False(File.Exists(Path.Combine(directory, "a.txt")));
 
@@ -999,7 +1048,7 @@ public class TranscribeViewModelTests
         Assert.Null(file.ClaimedBy);
 
         // Not a .gguf model anybody answers with, so the original sentence is the true one here.
-        Assert.Contains("does not use these files", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("An answering model may be in use", main.Models.SideloadedSummary, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1027,16 +1076,9 @@ public class TranscribeViewModelTests
             main.Models.UninstallNotice, StringComparison.Ordinal);
         Assert.DoesNotContain("the three of them", main.Models.UninstallNotice, StringComparison.Ordinal);
 
-        // And it still says the weights outlive an update and a reinstall. This is the only place
-        // the window tells anyone what becomes of gigabytes of their disk, so it is asserted rather
-        // than trusted. What it must NOT say at this size is that uninstalling will ask: this
-        // fixture's file is a few bytes long, and below UninstallPrompt.AskAboveBytes the
-        // uninstaller is silent, so promising a question here would be the same kind of untruth the
-        // 2026-08-29 rewrite removed. The wording for a folder large enough to get the question is
-        // held by RemoveAllModelsTests, which reaches it without the disk.
         Assert.Contains("survive updates and reinstalls", main.Models.UninstallNotice, StringComparison.Ordinal);
         Assert.Contains("Remove them here", main.Models.UninstallNotice, StringComparison.Ordinal);
-        Assert.DoesNotContain("asks before deleting", main.Models.UninstallNotice, StringComparison.Ordinal);
+        Assert.Contains("verified downloads in the default folder", main.Models.UninstallNotice, StringComparison.Ordinal);
 
         main.Models.SelectedSideloaded = file;
         Assert.True(main.Models.CanRemoveSideloaded);
@@ -1046,6 +1088,31 @@ public class TranscribeViewModelTests
         Assert.False(File.Exists(Path.Combine(directory, "tdt-0.6b-v3-q8_0.gguf")));
         Assert.False(main.Models.HasSideloaded);
         Assert.Empty(main.Models.Sideloaded);
+    }
+
+    [Fact]
+    public void TheModelsTabLabelsRetiredSpeechAndKeepsManuallyAddedWeights()
+    {
+        var directory = TestTemp.NewDirectory("speech-upgrade");
+        var retiredPath = Path.Combine(directory, RetiredSpeechModels.Parakeet);
+        var manualPath = Path.Combine(directory, "manual-answer.gguf");
+        File.WriteAllText(retiredPath, "retired");
+        var main = new MainWindowViewModel(
+            new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+
+        var retired = Assert.Single(main.Models.Sideloaded);
+        Assert.Equal("Retired Parakeet speech model", retired.PlacementLabel);
+        Assert.Contains("Cohere Transcribe 2 Q8_0", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        Assert.Contains("2.19 GiB", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("An answering model may be in use", main.Models.SideloadedSummary, StringComparison.Ordinal);
+
+        File.WriteAllText(manualPath, "manual");
+        main.Models.Refresh();
+        Assert.Contains("An answering model may be in use", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        main.Models.SelectedSideloaded = main.Models.Sideloaded.Single(file => file.Name == retired.Name);
+        main.Models.RemoveSideloadedCommand.Execute(null);
+        Assert.False(File.Exists(retiredPath));
+        Assert.True(File.Exists(manualPath));
     }
 
     [Fact]

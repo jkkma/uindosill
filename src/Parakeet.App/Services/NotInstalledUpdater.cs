@@ -13,7 +13,17 @@ public sealed class NotInstalledUpdater : IAppUpdater
 {
     public bool IsInstalled => false;
 
+    public string? Channel => null;
+
     public string CurrentVersion => "not installed";
+
+    public bool NeedsRepair => false;
+
+    public string? RepairReason => null;
+
+    public bool HasVerifiedInstaller => false;
+
+    public UpdateAttemptOutcome? ConsumePreviousOutcome() => null;
 
     public Task<string?> CheckAsync(CancellationToken ct) => Task.FromResult<string?>(null);
 

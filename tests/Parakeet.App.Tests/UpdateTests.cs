@@ -6,9 +6,21 @@ namespace Parakeet.App.Tests;
 /// <summary>An <see cref="IAppUpdater"/> that records what was asked of it and reaches no network.</summary>
 internal sealed class FakeUpdater : IAppUpdater
 {
+    private bool _outcomeConsumed;
+
     public bool IsInstalled { get; set; } = true;
 
+    public string? Channel { get; set; } = "win";
+
     public string CurrentVersion { get; set; } = "1.0.0";
+
+    public bool NeedsRepair { get; set; }
+
+    public string? RepairReason { get; set; }
+
+    public bool HasVerifiedInstaller { get; set; }
+
+    public UpdateAttemptOutcome? PreviousOutcome { get; set; }
 
     public string? Available { get; set; }
 
@@ -21,6 +33,10 @@ internal sealed class FakeUpdater : IAppUpdater
 
     public Exception? DownloadThrows { get; set; }
 
+    public Exception? ApplyThrows { get; set; }
+
+    public bool MarkVerifiedOnDownload { get; set; }
+
     public int Checks { get; private set; }
 
     public int Downloads { get; private set; }
@@ -31,6 +47,17 @@ internal sealed class FakeUpdater : IAppUpdater
 
     public List<string> Order { get; } = [];
 
+    public UpdateAttemptOutcome? ConsumePreviousOutcome()
+    {
+        if (_outcomeConsumed)
+        {
+            return null;
+        }
+
+        _outcomeConsumed = true;
+        return PreviousOutcome;
+    }
+
     public async Task<string?> CheckAsync(CancellationToken ct)
     {
         Checks++;
@@ -38,8 +65,10 @@ internal sealed class FakeUpdater : IAppUpdater
 
         if (CheckGate is not null)
         {
-            await CheckGate;
+            await CheckGate.WaitAsync(ct);
         }
+
+        ct.ThrowIfCancellationRequested();
 
         if (CheckThrows is not null)
         {
@@ -60,12 +89,19 @@ internal sealed class FakeUpdater : IAppUpdater
         // only moment that line is on screen.
         if (DownloadGate is not null)
         {
-            await DownloadGate;
+            await DownloadGate.WaitAsync(ct);
         }
+
+        ct.ThrowIfCancellationRequested();
 
         if (DownloadThrows is not null)
         {
             throw DownloadThrows;
+        }
+
+        if (MarkVerifiedOnDownload)
+        {
+            HasVerifiedInstaller = true;
         }
 
         progress?.Report(100);
@@ -75,6 +111,10 @@ internal sealed class FakeUpdater : IAppUpdater
     {
         Applies++;
         Order.Add("apply");
+        if (ApplyThrows is not null)
+        {
+            throw ApplyThrows;
+        }
     }
 }
 
@@ -95,6 +135,7 @@ public class UpdatesViewModelTests
         await viewModel.CheckOnLaunchAsync();
 
         Assert.True(viewModel.IsUpdateAvailable);
+        Assert.True(viewModel.ShowBanner);
         Assert.Equal("1.1.0", viewModel.AvailableVersion);
         Assert.Contains("1.1.0", viewModel.Notice, StringComparison.Ordinal);
         Assert.Contains("1.0.0", viewModel.Notice, StringComparison.Ordinal);
@@ -109,8 +150,184 @@ public class UpdatesViewModelTests
         await viewModel.CheckOnLaunchAsync();
 
         Assert.False(viewModel.IsUpdateAvailable);
+        Assert.False(viewModel.ShowBanner);
         Assert.Empty(viewModel.Notice);
         Assert.Contains("Up to date", viewModel.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RepairNeededNeverClaimsUpToDateAndOffersSameVersionRepair()
+    {
+        var missingRelease = new FakeUpdater
+        {
+            CurrentVersion = "1.2.0",
+            NeedsRepair = true,
+            RepairReason = "One or more installed files are missing.",
+            Available = null,
+        };
+        var missingVm = New(missingRelease);
+        await missingVm.CheckOnLaunchAsync();
+
+        Assert.True(missingVm.ShowBanner);
+        Assert.DoesNotContain("Up to date", missingVm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("missing", missingVm.Status, StringComparison.OrdinalIgnoreCase);
+
+        var sameVersion = new FakeUpdater
+        {
+            CurrentVersion = "1.2.0",
+            NeedsRepair = true,
+            RepairReason = "A previous update did not finish cleanly.",
+            Available = "1.2.0",
+        };
+        var repairVm = New(sameVersion);
+        await repairVm.CheckOnLaunchAsync();
+
+        Assert.True(repairVm.IsUpdateAvailable);
+        Assert.True(repairVm.IsRepairAvailable);
+        Assert.Equal("Repair and restart", repairVm.InstallActionLabel);
+        Assert.Contains("repair", repairVm.Notice, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task PreviousUpdateFailureAndRebootOutcomesSurfaceAndAreNotHiddenByLaunchCheck()
+    {
+        var failedUpdater = new FakeUpdater
+        {
+            Available = "1.2.0",
+            PreviousOutcome = new UpdateAttemptOutcome(
+                UpdateOutcomeKind.Failed,
+                "1.2.0",
+                "The update to version 1.2.0 did not finish. Setup log: C:\\logs\\update.log",
+                @"C:\logs\update.log"),
+        };
+        var failedVm = New(failedUpdater);
+        Assert.True(failedVm.ShowBanner);
+        await failedVm.CheckOnLaunchAsync();
+        Assert.True(failedVm.ShowBanner);
+        Assert.Contains(@"C:\logs\update.log", failedVm.BannerText, StringComparison.Ordinal);
+        Assert.True(failedVm.CanInstall);
+
+        var rebootUpdater = new FakeUpdater
+        {
+            Available = "1.2.0",
+            PreviousOutcome = new UpdateAttemptOutcome(
+                UpdateOutcomeKind.RebootRequired,
+                "1.2.0",
+                "Updating to version 1.2.0 requires restarting Windows to finish.",
+                null),
+        };
+        var rebootVm = New(rebootUpdater);
+        await rebootVm.CheckOnLaunchAsync();
+        Assert.Equal(0, rebootUpdater.Checks);
+        Assert.True(rebootVm.ShowBanner);
+        Assert.Contains("restarting Windows", rebootVm.BannerText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task CancellingDownloadLeavesAvailableVersionIntactAndNeverApplies()
+    {
+        var gate = new TaskCompletionSource();
+        var updater = new FakeUpdater { Available = "1.1.0", DownloadGate = gate.Task };
+        var viewModel = New(updater);
+        await viewModel.CheckOnLaunchAsync();
+
+        var install = viewModel.InstallCommand.ExecuteAsync(null);
+        Assert.True(viewModel.IsDownloading);
+        Assert.True(viewModel.CanCancel);
+        Assert.True(viewModel.ShowBanner);
+
+        viewModel.CancelCommand.Execute(null);
+        await install;
+
+        Assert.False(viewModel.IsBusy);
+        Assert.False(viewModel.IsDownloading);
+        Assert.Equal(0, updater.Applies);
+        Assert.True(viewModel.CanInstall);
+        Assert.Contains("cancelled", viewModel.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Nothing was changed", viewModel.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ClosingDuringDownloadCancelsAndNeverLaunchesSetup()
+    {
+        var gate = new TaskCompletionSource();
+        var updater = new FakeUpdater { Available = "1.1.0", DownloadGate = gate.Task };
+        var shutdownCalls = 0;
+        var viewModel = New(updater, shutdown: () =>
+        {
+            shutdownCalls++;
+            return Task.CompletedTask;
+        });
+        await viewModel.CheckOnLaunchAsync();
+
+        var install = viewModel.InstallCommand.ExecuteAsync(null);
+        viewModel.CancelForClose();
+        await install;
+
+        Assert.Equal(0, shutdownCalls);
+        Assert.Equal(0, updater.Applies);
+        Assert.False(viewModel.CanCheck);
+        Assert.False(viewModel.CanInstall);
+    }
+
+    [Fact]
+    public async Task ShutdownFailureMarksEngineReleasedAndBlocksBothCheckAndRetryEvenWhenVerified()
+    {
+        var updater = new FakeUpdater { Available = "1.1.0", MarkVerifiedOnDownload = true };
+        var shutdownCalls = 0;
+        var viewModel = New(updater, shutdown: () =>
+        {
+            shutdownCalls++;
+            throw new InvalidOperationException("GPU teardown failed");
+        });
+        await viewModel.CheckOnLaunchAsync();
+
+        await viewModel.InstallCommand.ExecuteAsync(null);
+
+        Assert.Equal(1, shutdownCalls);
+        Assert.Equal(0, updater.Applies);
+        Assert.False(viewModel.CanCheck);
+        Assert.False(viewModel.CanInstall);
+        Assert.True(viewModel.ShowBanner);
+        Assert.Contains("already shut its engine down", viewModel.Status, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was changed", viewModel.Status, StringComparison.Ordinal);
+
+        // A second Install invocation must not bypass the failed shutdown.
+        await viewModel.InstallCommand.ExecuteAsync(null);
+        Assert.Equal(0, updater.Applies);
+    }
+
+    [Fact]
+    public async Task PostShutdownApplyFailureAllowsRetryingVerifiedInstallerWithoutRedownloading()
+    {
+        var updater = new FakeUpdater
+        {
+            Available = "1.1.0",
+            MarkVerifiedOnDownload = true,
+            ApplyThrows = new InvalidOperationException("Launch blocked"),
+        };
+        var shutdownCalls = 0;
+        var viewModel = New(updater, shutdown: () =>
+        {
+            shutdownCalls++;
+            return Task.CompletedTask;
+        });
+        await viewModel.CheckOnLaunchAsync();
+
+        await viewModel.InstallCommand.ExecuteAsync(null);
+        Assert.Equal(1, updater.Downloads);
+        Assert.Equal(1, shutdownCalls);
+        Assert.Equal(1, updater.Applies);
+        Assert.False(viewModel.CanCheck);
+        Assert.True(viewModel.CanInstall);
+        Assert.True(viewModel.ShowBanner);
+        Assert.Equal("Restart and install", viewModel.InstallActionLabel);
+
+        updater.ApplyThrows = null;
+        await viewModel.InstallCommand.ExecuteAsync(null);
+        Assert.Equal(1, updater.Downloads);
+        Assert.Equal(1, shutdownCalls);
+        Assert.Equal(2, updater.Applies);
     }
 
     [Fact]
@@ -145,7 +362,7 @@ public class UpdatesViewModelTests
     [Fact]
     public async Task ACopyThatNoInstallerPutThereChecksNothing()
     {
-        var updater = new FakeUpdater { IsInstalled = false, Available = "1.1.0" };
+        var updater = new FakeUpdater { IsInstalled = false, Channel = null, Available = "1.1.0" };
         var viewModel = New(updater);
 
         await viewModel.CheckOnLaunchAsync();
@@ -168,6 +385,7 @@ public class UpdatesViewModelTests
 
         Assert.False(viewModel.IsUpdateAvailable);
         Assert.False(viewModel.IsBusy);
+        Assert.False(viewModel.ShowBanner);
         Assert.Contains("Could not check for updates", viewModel.Status, StringComparison.Ordinal);
         Assert.Contains("no route to host", viewModel.Status, StringComparison.Ordinal);
     }
@@ -187,11 +405,6 @@ public class UpdatesViewModelTests
     [Fact]
     public async Task TheInstallOfferTurnsOnWhenACheckFindsSomethingAndOffWhileItIsWorking()
     {
-        // The bug this exists for: the commands were generated with a CanExecute, which is only
-        // re-queried when the command is told to and nothing was telling it — so the button was
-        // disabled at construction and stayed disabled after a check found an update. Every test
-        // here called ExecuteAsync directly, which does not consult CanExecute, so all of them
-        // passed while the button a user has to press did nothing. Assert the bound property.
         var updater = new FakeUpdater { Available = "1.1.0" };
         var viewModel = New(updater);
 
@@ -214,6 +427,8 @@ public class UpdatesViewModelTests
         var checking = viewModel.CheckCommand.ExecuteAsync(null);
 
         Assert.True(viewModel.IsBusy);
+        Assert.True(viewModel.IsChecking);
+        Assert.False(viewModel.IsDownloading);
         Assert.False(viewModel.CanCheck);
         Assert.False(viewModel.CanInstall);
 
@@ -221,14 +436,13 @@ public class UpdatesViewModelTests
         await checking;
 
         Assert.False(viewModel.IsBusy);
+        Assert.False(viewModel.IsChecking);
         Assert.True(viewModel.CanCheck);
     }
 
     [Fact]
     public async Task InstallingWithNothingToInstallDoesNothing()
     {
-        // The command is no longer gated by a generated CanExecute, so the guard has to be in the
-        // method: a binding that fires before the notice exists must not reach the updater.
         var updater = new FakeUpdater { Available = null };
         var viewModel = New(updater);
         await viewModel.CheckOnLaunchAsync();
@@ -250,10 +464,6 @@ public class UpdatesViewModelTests
 
         Assert.Equal(1, updater.Downloads);
         Assert.Equal(1, updater.Applies);
-
-        // The bar gets a sink. Not that it reaches a particular number here: Progress<T> posts to
-        // the synchronization context it was built on, so on the UI thread it lands on the UI
-        // thread and in a test with no context it lands whenever the thread pool gets to it.
         Assert.True(updater.ProgressWasSupplied);
     }
 
@@ -277,9 +487,6 @@ public class UpdatesViewModelTests
     [Fact]
     public async Task TheEngineIsShutDownBeforeTheProcessIsReplaced()
     {
-        // Applying an update exits the process without a Closing event, so the backend release that
-        // avoids the CUDA teardown abort (gotcha 19) has to be reached from here as well — and it
-        // has to happen BEFORE the restart, which is what the ordering below asserts.
         var updater = new FakeUpdater { Available = "1.1.0" };
         var viewModel = New(updater, shutdown: () =>
         {
@@ -308,24 +515,19 @@ public class UpdatesViewModelTests
 
         Assert.Equal(0, updater.Applies);
         Assert.False(viewModel.IsBusy);
+        Assert.True(viewModel.ShowBanner);
         Assert.Contains("could not be installed", viewModel.Status, StringComparison.Ordinal);
         Assert.Contains("the disk is full", viewModel.Status, StringComparison.Ordinal);
     }
 
     [Theory]
-    // A release candidate can find newer release candidates and stable versions.
     [InlineData("1.0.0-rc.9", true)]
     [InlineData("1.0.0-rc.10", true)]
     [InlineData("2.1.3-beta.1", true)]
-    // The prerelease label ends at the build metadata, and metadata is not a label. `1.0.0+<sha>`
-    // is the shape this project's own assemblies carry, and it is stable.
     [InlineData("1.0.0-rc.9+5fb4a10", true)]
     [InlineData("1.0.0+5fb4a10e85f00e91ab5b2b8d3512c62441b8a68e", false)]
-    // A stable build stays on stable, which is the whole reason this is not simply `true`: somebody
-    // who installed 1.0.0 is not offered the next candidate.
     [InlineData("1.0.0", false)]
     [InlineData("2.0.1", false)]
-    // Not installed, so no version and no train. A run from source behaves as it always did.
     [InlineData(null, false)]
     [InlineData("", false)]
     [InlineData("   ", false)]

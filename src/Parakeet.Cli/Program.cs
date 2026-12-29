@@ -193,7 +193,9 @@ namespace Parakeet.Cli
 
         internal static void WriteUsage(CliContext context)
         {
-            context.WriteLine($"uindosill {Version()}: local file transcription with NVIDIA Parakeet");
+            context.WriteLine($"uindosill {Version()}: local file transcription with Cohere Transcribe 2");
+            context.WriteLine("For transcription, including upgrades from Parakeet, download the 2.19 GiB model with");
+            context.WriteLine("  uindosill models download cohere-transcribe-2.0-q8_0");
             context.WriteLine();
             context.WriteLine("Usage: uindosill <command> [options]");
             context.WriteLine();

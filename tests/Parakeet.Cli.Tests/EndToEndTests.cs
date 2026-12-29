@@ -746,6 +746,8 @@ public class EndToEndTests
 
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("transcribe", output, StringComparison.Ordinal);
+        Assert.Contains("with Cohere Transcribe 2", output, StringComparison.Ordinal);
+        Assert.Contains("models download cohere-transcribe-2.0-q8_0", output, StringComparison.Ordinal);
         Assert.DoesNotContain("\n  probe ", output, StringComparison.Ordinal);
     }
 

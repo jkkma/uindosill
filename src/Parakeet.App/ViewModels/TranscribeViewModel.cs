@@ -1291,9 +1291,22 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// </summary>
     public string? StartHint =>
         _session?.IsBusy == true && !IsRunning ? "Wait for the model to finish loading."
-        : !IsModelLoaded && !IsModelInstalled ? "No model is installed: open the Models tab and download one."
+        : !IsModelLoaded && !IsModelInstalled ? MissingModelHint(_selection())
         : HasJobs && !HasWorkToDo ? "Every file here is transcribed. 'Run again' runs them a second time; Clear empties the queue."
         : null;
+
+    private static string MissingModelHint(EngineSelection selection)
+    {
+        if (selection.ModelPath is { Length: > 0 })
+        {
+            return "The selected speech model file is unavailable. Check its path or download a speech model in Models.";
+        }
+
+        var model = selection.Model ?? ModelCatalog.Default.Recommended;
+        return model is { TotalSizeBytes: { } bytes }
+            ? $"Open Models and download {model.DisplayName} ({ByteSize.Describe(bytes)}) to transcribe."
+            : "Open Models and download a speech model to transcribe.";
+    }
 
     /// <summary>
     /// Re-asks the questions the buttons and their hints are computed from, all of which move
@@ -1659,7 +1672,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             {
                 if (!_engines.IsModelAvailable(selection))
                 {
-                    StatusMessage = "No model is installed. Open the Models tab and download one first.";
+                    StatusMessage = MissingModelHint(selection);
                     return;
                 }
 
@@ -1694,7 +1707,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         }
         else if (!_engines.IsModelAvailable(selection))
         {
-            StatusMessage = "No model is installed. Open the Models tab and download one first.";
+            StatusMessage = MissingModelHint(selection);
             return;
         }
 

@@ -39,6 +39,12 @@ public sealed partial class AboutViewModel : ObservableObject
     /// <summary>The build's own version, as the updater reports it.</summary>
     public string Version { get; }
 
+    /// <summary>Formatted version label for the About header without saying "Version not installed".</summary>
+    public string VersionDisplay =>
+        string.Equals(Version, "not installed", StringComparison.OrdinalIgnoreCase)
+            ? "Not installed"
+            : $"Version {Version}";
+
     /// <summary>Where weights are downloaded to, named because a bug report needs it.</summary>
     public string ModelDirectory { get; }
 

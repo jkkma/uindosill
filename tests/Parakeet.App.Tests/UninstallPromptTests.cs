@@ -1,123 +1,81 @@
 using Parakeet.App.Services;
+using Choice = Parakeet.App.Services.UninstallCleanup.Choice;
+using static Parakeet.App.Tests.UninstallCleanupTests;
 
 namespace Parakeet.App.Tests;
 
-/// <summary>
-/// What the uninstall dialog decides before it draws anything, and what it says when it does.
-/// </summary>
-/// <remarks>
-/// <para>
-/// <b>The dialog itself is not exercised and cannot be.</b> It is a <c>MessageBoxW</c>, it blocks
-/// on a human, and a test suite has no interactive desktop. What is here is everything either side
-/// of it: whether asking is warranted at all, and the wording, which is the part that decides
-/// whether somebody reinstalling loses tens of gigabytes to a hurried click.
-/// </para>
-/// <para>
-/// The prompt directs people who want to keep their files to choose No.
-/// </para>
-/// </remarks>
 public class UninstallPromptTests
 {
-    private static string StageBytes(long bytes)
+    [Fact]
+    public void UnknownLargeModelsDoNotTriggerTheDownloadsQuestion()
     {
-        var directory = TestTemp.NewDirectory("uindosill-uninstall-ask");
-        var models = Path.Combine(directory, "models");
-        Directory.CreateDirectory(models);
-        if (bytes > 0)
+        var root = DataRoot();
+        var model = Write(root, "models/manual.gguf", "");
+        using (var file = File.OpenWrite(model))
         {
-            using var file = File.Create(Path.Combine(models, "weights.gguf"));
-            file.SetLength(bytes);
+            file.SetLength(64L * 1024 * 1024 + 1);
         }
 
-        return directory;
+        Assert.Equal(Choice.Keep, Inspect(root).Ask((_, _) => throw new InvalidOperationException("Unexpected prompt")));
     }
 
     [Fact]
-    public void ADirectoryThatIsNotThereIsNotWorthAsking()
+    public void SmallSettingsAndAStoredTokenTriggerSeparateChoices()
     {
-        var missing = Path.Combine(TestTemp.NewDirectory("uindosill-uninstall-ask"), "gone");
+        var root = DataRoot();
+        Write(root, "settings.json", """{"backend":"cpu","huggingFaceToken":"hf_fixture"}""");
+        var prompts = new List<string>();
+        var choices = Inspect(root).Ask((caption, message) =>
+        {
+            prompts.Add(caption);
+            Assert.Contains(root, message, StringComparison.Ordinal);
+            Assert.DoesNotContain("hf_fixture", message, StringComparison.Ordinal);
+            Assert.Contains("Choose No", message, StringComparison.Ordinal);
+            return caption.Contains("token", StringComparison.OrdinalIgnoreCase);
+        });
 
-        Assert.Equal(UninstallChoice.NothingToAsk, UninstallPrompt.Ask(missing));
+        Assert.Equal(Choice.Token, choices);
+        Assert.Collection(prompts,
+            caption => Assert.Contains("preferences", caption, StringComparison.OrdinalIgnoreCase),
+            caption => Assert.Contains("token", caption, StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public void AFewMegabytesIsNotWorthAsking()
+    public void KnownDownloadsCanBeKeptIndependentlyOfPreferences()
     {
-        // A dialog nobody needed is its own defect, and somebody uninstalling is not on that screen
-        // worrying about 4 MiB. Below the threshold the uninstall is silent, as it was before.
-        var small = StageBytes(4L * 1024 * 1024);
+        var root = DataRoot();
+        var weights = Write(root, "models/known.gguf", "verified");
+        var settings = Write(root, "settings.json", "{\"backend\":\"cpu\"}");
+        var plan = Inspect(root, Pin("models/known.gguf", "verified"));
+        var choices = plan.Ask((caption, message) =>
+        {
+            if (caption.Contains("downloads", StringComparison.Ordinal))
+            {
+                Assert.Contains(root, message, StringComparison.Ordinal);
+                Assert.Contains("8 B", message, StringComparison.Ordinal);
+                Assert.Contains("command-line tool", message, StringComparison.Ordinal);
+                Assert.Contains("matching files", message, StringComparison.Ordinal);
+            }
 
-        Assert.Equal(UninstallChoice.NothingToAsk, UninstallPrompt.Ask(small));
+            return caption.Contains("preferences", StringComparison.OrdinalIgnoreCase);
+        });
+
+        Assert.Equal(Choice.Preferences, choices);
+        Assert.True(plan.Apply(choices));
+        Assert.True(File.Exists(weights));
+        Assert.False(File.Exists(settings));
     }
 
     [Fact]
-    public void TheThresholdIsWellBelowASingleModel()
+    public void DecliningAllQuestionsKeepsEverything()
     {
-        // The smallest thing the catalogue installs is a couple of megabytes and the largest is
-        // tens of gigabytes. The threshold has to sit above the noise and far below one real model,
-        // or it either asks about nothing or fails to ask about something that matters.
-        Assert.True(UninstallPrompt.AskAboveBytes >= 16L * 1024 * 1024);
-        Assert.True(UninstallPrompt.AskAboveBytes <= 256L * 1024 * 1024);
-    }
+        var root = DataRoot();
+        var downloads = Write(root, "models/known.gguf", "verified");
+        var settings = Write(root, "settings.json", """{"backend":"cpu","huggingFaceToken":"hf_fixture"}""");
+        var plan = Inspect(root, Pin("models/known.gguf", "verified"));
 
-    [Fact]
-    public void TheQuestionNamesTheSizeAndWhereItIs()
-    {
-        // Somebody deciding whether to reclaim disk needs the number, and somebody who wants to go
-        // and look needs the path. Both, or the dialog is asking them to guess.
-        var message = UninstallPrompt.Message(25_670_000_000, @"C:\Users\someone\AppData\Local\Uindosill");
-
-        Assert.Contains("GiB", message, StringComparison.Ordinal);
-        Assert.Contains(@"C:\Users\someone\AppData\Local\Uindosill", message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheQuestionNudgesAwayFromDeletingWhenReinstalling()
-    {
-        // The whole reason this is a question and not a deletion. Uninstall-then-reinstall is the
-        // first thing people try when something is wrong, and it was silently costing a
-        // multi-gigabyte re-download when this hook last existed.
-        var message = UninstallPrompt.Message(25_670_000_000, @"C:\x\Uindosill");
-
-        Assert.Contains("reinstalling", message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("No", message, StringComparison.Ordinal);
-        Assert.Contains("not download them again", message, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void TheQuestionSaysWhichAnswerIsTheDestructiveOne()
-    {
-        // The buttons are Yes and No, which say nothing on their own. The text has to carry which
-        // one throws the files away, because the dialog defaults to the other.
-        var message = UninstallPrompt.Message(25_670_000_000, @"C:\x\Uindosill");
-
-        Assert.Contains("Yes only if", message, StringComparison.Ordinal);
-        Assert.Contains("Delete them?", message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheTitleAsksTheSameQuestionAsTheBody()
-    {
-        // The title, the body and the buttons all have to ask the same question. MB_YESNO cannot
-        // relabel its buttons, and the title is the line a reader skims, so a title asking whether
-        // to *keep* the files over buttons where Yes deletes them would be an inverted control:
-        // the skimming reader presses Yes meaning the opposite of what happens, and what happens
-        // is irreversible. This keeps the three in step.
-        var message = UninstallPrompt.Message(25_670_000_000, @"C:\x\Uindosill");
-
-        Assert.EndsWith("Delete them?", message, StringComparison.Ordinal);
-        Assert.Contains("delete", UninstallPrompt.Caption, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("keep", UninstallPrompt.Caption, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void KeepAndDeleteAreDistinctAndNothingToAskIsNeither()
-    {
-        // Collapsing NothingToAsk into Keep would read the same at the call site today and would
-        // stop the caller ever knowing the difference between "asked and told to keep" and "never
-        // asked", which is the distinction the register entry turns on.
-        Assert.NotEqual(UninstallChoice.Keep, UninstallChoice.Delete);
-        Assert.NotEqual(UninstallChoice.NothingToAsk, UninstallChoice.Keep);
-        Assert.NotEqual(UninstallChoice.NothingToAsk, UninstallChoice.Delete);
+        Assert.True(plan.Apply(plan.Ask((_, _) => false)));
+        Assert.True(File.Exists(downloads));
+        Assert.Contains("hf_fixture", File.ReadAllText(settings), StringComparison.Ordinal);
     }
 }

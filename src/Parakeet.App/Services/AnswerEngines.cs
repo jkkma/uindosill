@@ -184,8 +184,7 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
             try
             {
                 found.AddRange(Directory.EnumerateFiles(directory, "*.gguf", SearchOption.TopDirectoryOnly)
-                    .Where(path => !DraftModelLocator.IsDraftHead(path))
-                    .Where(path => !IsAnotherJobsWeights(Path.GetFileName(path)))
+                    .Where(IsPotentialAnswerModel)
                     .Select(path => new FileInfo(path)));
             }
             catch (IOException)
@@ -201,35 +200,11 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
         return [.. found.OrderByDescending(file => file.Length)];
     }
 
-    /// <summary>
-    /// Whether this file name is one the catalogue installs for some job other than answering —
-    /// the recogniser's weights above all, which are a <c>.gguf</c> in the same folder and can
-    /// answer nothing.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// **By name against the catalogue, and only against the catalogue.** A file nobody's manifest
-    /// has heard of is still offered, because the models folder is not this application's alone
-    /// and refusing someone's own weights on a guess about their contents would be the worse
-    /// error. What is excluded is the narrow, certain case: this application put that file there,
-    /// for a job that is not this one.
-    /// </para>
-    /// <para>
-    /// Added 2026-08-28, when the answering default stopped being "the largest file present".
-    /// The old rule hid this — a 1.34 GiB recogniser never outweighed a 12.66 GiB answering model,
-    /// so it could not be reached by accident. It was still in the picker, where choosing it set
-    /// <see cref="AppSettings.AskModelFileName"/> to weights that cannot serve an answer and bought
-    /// a load failure instead of a refusal.
-    /// </para>
-    /// <para>
-    /// A name that some answering entry also claims is not excluded. The question this asks is who
-    /// owns the name, and a name two entries share is not evidence against it.
-    /// </para>
-    /// </remarks>
-    private static bool IsAnotherJobsWeights(string fileName) =>
-        OtherJobsFileNames.Contains(fileName);
+    internal static bool IsPotentialAnswerModel(string path) =>
+        path.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
+        && !DraftModelLocator.IsDraftHead(path)
+        && !OtherJobsFileNames.Contains(Path.GetFileName(path));
 
-    /// <inheritdoc cref="IsAnotherJobsWeights"/>
     private static readonly HashSet<string> OtherJobsFileNames = BuildOtherJobsFileNames();
 
     private static HashSet<string> BuildOtherJobsFileNames()
@@ -249,7 +224,7 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
             .SelectMany(model => model.Files)
             .Select(file => file.FileName)
             // Upgrades leave previously downloaded speech models in this folder.
-            .Concat(["tdt-0.6b-v3-f16.gguf", "parakeet-tdt_ctc-0.6b-ja.q8_0.gguf", "cohere-transcribe-2.0-F16.gguf"])
+            .Concat(RetiredSpeechModels.FileNames)
             .Where(name => !answering.Contains(name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }

@@ -19,13 +19,37 @@ internal static class Program
             return 0;
         }
 
+        // Held until this process exits, so Setup and Uninstall can tell that an installed copy is running.
+        using var running = installation is null ? null : HoldRunningMutex();
         if (installation is not null)
         {
             GitHubReleaseUpdater.RemoveStaleDownloads();
             App.Updater = new GitHubReleaseUpdater(installation, PackagingIdentity.Version);
         }
 
-        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        try
+        {
+            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        finally
+        {
+            // Removes an update that was downloaded but not installed.
+            (App.Updater as IDisposable)?.Dispose();
+        }
+    }
+
+    private static Mutex? HoldRunningMutex()
+    {
+        try
+        {
+            return new Mutex(initiallyOwned: false, PackagingIdentity.AppMutexName);
+        }
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException)
+        {
+            // Setup also checks the installed files, so a missing mutex must not stop the app.
+            return null;
+        }
     }
 
     /// <summary>Used by the visual designer and by the headless test host.</summary>

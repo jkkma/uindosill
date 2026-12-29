@@ -267,12 +267,14 @@ public sealed class SideloadedItemViewModel
     /// <summary>Whether this file is a known model in the wrong folder rather than a stray.</summary>
     public bool IsMisplaced => ClaimedBy is not null && !ClaimedEntryInstalled;
 
+    public string? RetiredSpeechLabel => IsDirectory || ClaimedBy is not null ? null : RetiredSpeechModels.LabelFor(Name);
+
     /// <summary>
     /// What the row says about itself under its name: the entry it belongs to, or nothing at all
     /// when the catalogue has never heard of it.
     /// </summary>
     public string PlacementLabel => ClaimedBy is not { } model
-        ? string.Empty
+        ? RetiredSpeechLabel ?? string.Empty
         : ClaimedEntryInstalled
             ? $"a second copy of “{model.DisplayName}”, which is installed"
             : $"belongs to “{model.DisplayName}”: wrong folder";
@@ -1000,16 +1002,6 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// frames the survival as a feature.
     /// </para>
     /// <para>
-    /// <b>It stayed when the uninstaller learned to ask, later the same day.</b> The hook built and
-    /// withdrawn on 2026-08-23 deleted silently; the one that replaced it asks first
-    /// (<see cref="UninstallPrompt"/>). This button is still the route that does not depend on any
-    /// of that: it is for somebody already looking at the folder, it works below the prompt's
-    /// <see cref="UninstallPrompt.AskAboveBytes"/> threshold where nothing is asked at all, and it
-    /// is the only route left on a machine where the callback does the nothing it was once measured
-    /// doing. The rule both obey is unchanged: nothing this product does unattended deletes a user's
-    /// files. A button is attended, and so is a dialog.
-    /// </para>
-    /// <para>
     /// <b>Catalogue entries only.</b> What else is in the folder is offered separately by
     /// <see cref="RemoveSideloadedCommand"/>, because this application did not put it there and
     /// cannot say what it is. A loaded model is skipped rather than deleted from under the engine,
@@ -1205,35 +1197,33 @@ public sealed partial class ModelsViewModel : ObservableObject
                 return string.Empty;
             }
 
-            // **Three groups, because the one sentence used to describe all of them was false for
-            // two.** "No entry above accounts for" was written when nothing here could be a
-            // catalogue entry's file, and a multi-file entry made that untrue: its weights are
-            // looked for under its own directory, so a copy in the root matched nothing and was
-            // announced as belonging to nothing — directly beneath the entry that declares it, by
-            // name and to the byte, reading Not installed and offering to download it again.
-            var strays = Sideloaded.Where(f => f.ClaimedBy is null).ToList();
+            var retired = Sideloaded.Where(f => f.RetiredSpeechLabel is not null).ToList();
+            var strays = Sideloaded.Where(f => f.ClaimedBy is null && f.RetiredSpeechLabel is null).ToList();
             var misplaced = Sideloaded.Where(f => f.IsMisplaced).ToList();
             var duplicates = Sideloaded.Where(f => f.ClaimedBy is not null && f.ClaimedEntryInstalled).ToList();
 
             var sentences = new List<string>();
+
+            if (retired.Count > 0)
+            {
+                var summary = $"Retired speech models: {DescribeCount(retired)} "
+                    + $"({ByteSize.Describe(retired.Sum(f => f.SizeBytes))}). These files are safe to keep for an older build or remove individually here.";
+                if (_catalog.Recommended is { TotalSizeBytes: { } bytes } replacement && !_store.IsInstalled(replacement))
+                {
+                    summary += $" Download {replacement.DisplayName} ({ByteSize.Describe(bytes)}) to transcribe with this version.";
+                }
+
+                sentences.Add(summary);
+            }
 
             if (strays.Count > 0)
             {
                 var summary = $"Outside the catalogue: {DescribeCount(strays)} "
                     + $"({ByteSize.Describe(strays.Sum(f => f.SizeBytes))}). These may include older models or manually added files.";
 
-                // **It used to end "Nothing uses them", and that became untrue.** The Ask tab picks
-                // the model it answers with by looking in this folder, not by catalogue id, so a
-                // .gguf here can be the model in use — and this sentence sits directly above a
-                // Delete button. Said only when there is a .gguf among them, because for a leftover
-                // that is not one the original sentence was right.
-                // A head is a .gguf and is never the model the panel answers with, so it does not
-                // make the sentence about the Ask tab true — only a model the panel could load does.
-                sentences.Add(strays.Any(f =>
-                    f.Name.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)
-                    && !DraftModelLocator.IsDraftHead(f.Name))
+                sentences.Add(strays.Any(f => f.IsDirectory || LlamaAnswerEngineProvider.IsPotentialAnswerModel(f.Name))
                     ? summary + " An answering model may be in use; check the selected model in Settings before deleting it."
-                    : summary + " Uindosill does not use these files.");
+                    : summary + " Review these files before deleting them.");
             }
 
             if (misplaced.Count > 0)
@@ -1307,50 +1297,12 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// What becomes of the models folder, with the size read off the folder rather than written
     /// into the window.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// It said "the three of them come to over 3 GiB" — a count of catalogue entries and a total
-    /// that were both true when they were typed. The count is wrong for anyone who has installed
-    /// one or two of the three, and the total is wrong for anyone carrying weights the catalogue no
-    /// longer lists, which on this maintainer's machine put nearly 3 GiB outside the sentence. A
-    /// figure a window states about the user's own disk can simply be measured.
-    /// </para>
-    /// <para>
-    /// For one night it said the opposite — an uninstall hook deleted the folder, and this line was
-    /// rewritten to match. Then the hook came back on 2026-08-29 *asking* first, so the sentence
-    /// changed a third time, and this is why it is now three sentences rather than one.
-    /// </para>
-    /// <para>
-    /// <b>The threshold is <see cref="UninstallPrompt.AskAboveBytes"/> and not a number typed
-    /// here.</b> Below it the uninstaller says nothing and deletes nothing, so a window promising a
-    /// question that will not be asked would be a worse lie than the one this replaced. Above it the
-    /// implication holds in the direction that matters: the models are inside the directory the
-    /// prompt measures, so a models total over the threshold puts the directory over it too, and the
-    /// question is certain to be asked. A redirected <c>UINDOSILL_MODELS_DIR</c> can break that the
-    /// other way, and errs towards warning about a deletion that will not reach them.
-    /// </para>
-    /// </remarks>
     public string UninstallNotice => NoticeFor(_installedBytes);
 
-    /// <summary>
-    /// The notice for a given folder total, separated from the property so the three branches can
-    /// be exercised without writing 64 MiB to a test's disk.
-    /// </summary>
-    internal static string NoticeFor(long installedBytes)
-    {
-        if (installedBytes == 0)
-        {
-            return "Downloaded models are kept separately from the application and survive updates and reinstalls. "
-                + "No models are stored here yet.";
-        }
-
-        var here = $"This folder uses {ByteSize.Describe(installedBytes)}. ";
-
-        return installedBytes > UninstallPrompt.AskAboveBytes
-            ? here + "Models survive updates and reinstalls. Uninstalling asks before deleting them and keeps them unless "
-              + "you answer Yes. You can also remove them here to free space."
-            : here + "Models survive updates and reinstalls. Remove them here to free space.";
-    }
+    internal static string NoticeFor(long installedBytes) => installedBytes == 0
+        ? "Downloaded models survive updates and reinstalls. No models are stored here yet."
+        : $"Models here use {ByteSize.Describe(installedBytes)} and survive updates and reinstalls. "
+          + "Remove them here to free space. Interactive uninstall offers to remove verified downloads in the default folder.";
 
     /// <summary>Whether there is a sideloaded file selected to delete.</summary>
     public bool CanRemoveSideloaded => SelectedSideloaded is { } file && !IsTranscribing

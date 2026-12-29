@@ -322,7 +322,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Updates = new UpdatesViewModel(
             appUpdater,
             _settings,
-            shutdown: ShutdownAsync);
+            shutdown: () => ShutdownCoreAsync(cancelUpdates: false));
 
         // Everything the About window says, built here because this is the only place that knows
         // all three of the version, the model directory and the settings file. It is handed the
@@ -369,8 +369,46 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// exit abort this exists to prevent comes back. The window stays open with a status line for
     /// that long, and a second close request while this is in progress closes it regardless.
     /// </remarks>
-    public async Task ShutdownAsync()
+    private Task? _shutdownCoreTask;
+
+    public Task ShutdownAsync() => ShutdownCoreAsync(cancelUpdates: true);
+
+    private async Task ShutdownCoreAsync(bool cancelUpdates)
     {
+        if (cancelUpdates)
+        {
+            Updates.CancelForClose();
+        }
+
+        // Guard against overlapping or repeated shutdown (for example, an update shutdown whose
+        // installer launch fails followed by closing the window) so Ask and Session are never
+        // disposed twice.
+        _shutdownCoreTask ??= RunShutdownOnceAsync();
+        await _shutdownCoreTask.ConfigureAwait(true);
+
+        if (cancelUpdates)
+        {
+            await Updates.WaitForCancellationAsync().ConfigureAwait(true);
+        }
+    }
+
+    private async Task RunShutdownOnceAsync()
+    {
+        // Cancel background downloads and tool updates cleanly so neither keeps writing into user
+        // data during exit or update replacement. Stopping the CUDA pack here does not record a
+        // user refusal so the next launch can resume it.
+        Models.CancelDownloadCommand.Execute(null);
+        if (IsInstallingCudaPack)
+        {
+            _cudaPackShutdownCancel = true;
+            InstallCudaPackCommand.Cancel();
+        }
+
+        if (IsUpdatingTools)
+        {
+            UpdateToolsCommand.Cancel();
+        }
+
         if (Transcribe.IsRunning || Transcribe.IsFetchingUrl)
         {
             Transcribe.StatusMessage = "Closing: waiting for current work to finish…";
@@ -389,6 +427,28 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Ask.Dispose();
 
         await Session.DisposeAsync().ConfigureAwait(true);
+
+        await WaitQuietlyAsync(Models.DownloadCommand.ExecutionTask).ConfigureAwait(true);
+        await WaitQuietlyAsync(InstallCudaPackCommand.ExecutionTask).ConfigureAwait(true);
+        await WaitQuietlyAsync(UpdateToolsCommand.ExecutionTask).ConfigureAwait(true);
+    }
+
+    private static async Task WaitQuietlyAsync(Task? task)
+    {
+        if (task is null || task.IsCompleted)
+        {
+            return;
+        }
+
+        try
+        {
+            await task.ConfigureAwait(true);
+        }
+#pragma warning disable CA1031 // Shutdown waits for cancelled background tasks to settle without aborting exit.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+        }
     }
 
     /// <summary>
@@ -1194,11 +1254,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
-            // The only thing that cancels this is the Stop button, and Stop records the refusal
-            // the launch start honours — so the sentence can promise quiet without checking who
-            // asked. See StopCudaPackInstall.
-            CudaPackMessage = "Stopped. Downloaded parts are kept. Resume with Set up graphics acceleration in Settings; "
-                + "it will not restart automatically.";
+            CudaPackMessage = _cudaPackShutdownCancel
+                ? "Stopped while closing. Downloaded parts are kept and will resume next time."
+                : "Stopped. Downloaded parts are kept. Resume with Set up graphics acceleration in Settings; "
+                  + "it will not restart automatically.";
         }
         catch (Exception exception) when (exception is CudaPackException or ModelInstallException
                                               or IOException or HttpRequestException)
@@ -1207,6 +1266,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         finally
         {
+            _cudaPackShutdownCancel = false;
             IsInstallingCudaPack = false;
             RefreshCudaPack();
         }
@@ -1254,11 +1314,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// </remarks>
     public bool WouldInstallCudaPackOnLaunch =>
         Updates.IsSupported
+        && string.Equals(Updates.Channel, "win-cuda", StringComparison.Ordinal)
         && HasCudaBackendOnDisk
         && CanInstallCudaPack
         && !_settings.Load().CudaPackAutoInstallDeclined;
 
     private bool _cudaPackLaunchStarted;
+    private bool _cudaPackShutdownCancel;
 
     /// <summary>
     /// Whether to draw the window-level strip: true once this launch has started the install by

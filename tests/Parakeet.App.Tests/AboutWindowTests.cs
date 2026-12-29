@@ -207,4 +207,18 @@ public class AboutWindowTests
         var dismiss = Drawn<Button>(window, "Dismiss");
         Assert.True(dismiss.IsCancel);
     }
+
+    [AvaloniaTheory]
+    [InlineData("1.2.3", "Version 1.2.3")]
+    [InlineData("not installed", "Not installed")]
+    public void TheVersionHeaderFormatsInstalledAndUninstalledBuildsCleanly(string version, string expected)
+    {
+        var viewModel = new AboutViewModel(version, @"C:\models", @"C:\settings\settings.json");
+        var window = new AboutWindow { DataContext = viewModel };
+        window.Show();
+        window.UpdateLayout();
+
+        var versionText = Drawn<SelectableTextBlock>(window, "Version");
+        Assert.Equal(expected, versionText.Text);
+    }
 }

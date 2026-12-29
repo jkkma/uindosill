@@ -6,9 +6,11 @@ folder redirection and roaming profiles keep working. `UINDOSILL_MODELS_DIR` ove
 
 ## Speech recognition
 
-Download **Cohere Transcribe 2 Q8_0** once (2.19 GiB). It runs locally with the
-[transcribe.cpp native library](NATIVE-BINARIES.md). Upgrading from F16 or Parakeet requires
-the new download. The old files stay on disk until you remove them.
+Download **Cohere Transcribe 2 Q8_0** once (2.19 GiB) in **Models**. It runs locally with the
+[transcribe.cpp native library](NATIVE-BINARIES.md). Version 1.0.3 and earlier use Parakeet.
+Upgrading from those versions or a Cohere F16 source build requires the new download, which
+starts when you request it. **Models** labels retired speech files and lets you remove them
+individually. Keep them if you also run an older build.
 
 The [model card](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) lists Arabic
 (`ar`), Dutch (`nl`), English (`en`), French (`fr`), German (`de`), Greek (`el`), Italian
@@ -40,13 +42,19 @@ tab meaningful — the entry it installs, updates and removes is the one the app
 and `scripts/package-windows.ps1` verifies each bundled file against the same SHA-256 in
 `models.json` that a download is checked against, so the two copies are the same bytes either way.
 
-**Uninstalling the application asks about this folder, and keeps it unless you say otherwise.**
-Nothing Uindosill does unattended deletes anything on your disk: the folder is one people keep
-their own files in, and uninstall-then-reinstall is a repair people try — it should not silently
-cost gigabytes. So an update and a reinstall never touch it, and an uninstall puts the question to
-you, naming the size and the path with keeping as the default. Below 64 MiB it does not ask.
-Clearing it out is otherwise a thing you do on the Models tab, which shows what is there and what
-it costs, or by deleting the folder.
+**Uninstall keeps user data by default.** An interactive uninstall offers separate choices for
+known downloads, app preferences and the Hugging Face token saved by Uindosill. The downloads
+choice covers complete files at catalogue or pinned NVIDIA download paths that match the published
+size and checksum, including the two previously shipped Parakeet weights. The CLI shares this
+folder. Keep the downloads if you also use the CLI or plan to reinstall.
+
+Sideloaded files outside those paths, unpacked runtimes, incomplete downloads and other unknown
+files remain in `%LOCALAPPDATA%\Uindosill`. Silent uninstall keeps all of this data. Redirected
+paths and linked files or folders remain in place. If a selected file is locked, changed or
+inaccessible, cleanup reports that some data remains. A Hugging Face token stored in the
+environment or by another application stays available. An unreadable settings file can only be
+removed when you choose both preferences and token removal. The **Models** tab also lets you
+review and remove model files individually.
 
 A hook that removed the folder **without asking** shipped for one night in `v1.0.0-rc.3` and was
 withdrawn; the one that asks arrived on 2026-08-29. `docs/GOTCHAS.md` gotcha 8 says why the

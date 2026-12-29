@@ -273,6 +273,65 @@ public class StartupShutdownTests
         Assert.Equal("q8_0", json.RootElement.GetProperty("quantisation").GetString());
     }
 
+    [Fact]
+    public async Task ShutdownCancelsInFlightUpdateDownloadAndNeverAppliesAfterClose()
+    {
+        var gate = new TaskCompletionSource();
+        var updater = new FakeUpdater { Available = "1.2.0", DownloadGate = gate.Task };
+        var directory = TestTemp.NewDirectory("uindosill-shutdown-update");
+        var settings = new AppSettingsStore(Path.Combine(directory, "settings.json"));
+        var main = new MainWindowViewModel(
+            new FakeEngineProvider(),
+            new LocalModelStore(Path.Combine(directory, "models")),
+            ModelCatalog.Default,
+            updater: updater,
+            settings: settings,
+            backendsOnDisk: () => [ComputeBackend.Cpu],
+            player: new FakeMediaPlayer());
+
+        await main.Updates.CheckOnLaunchAsync();
+        var install = main.Updates.InstallCommand.ExecuteAsync(null);
+        Assert.True(main.Updates.IsDownloading);
+
+        await main.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await install.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, updater.Applies);
+        Assert.False(main.Updates.IsDownloading);
+        Assert.False(settings.Load().CudaPackAutoInstallDeclined);
+    }
+
+    [Fact]
+    public async Task RepeatedShutdownFromUpdateFailureAndWindowCloseReleasesBackendOnlyOnce()
+    {
+        var provider = new GatedProvider();
+        provider.Engine.FinishLoad.TrySetResult();
+        var updater = new FakeUpdater
+        {
+            Available = "1.2.0",
+            MarkVerifiedOnDownload = true,
+            ApplyThrows = new InvalidOperationException("Launch blocked"),
+        };
+        var directory = TestTemp.NewDirectory("uindosill-double-shutdown");
+        var main = new MainWindowViewModel(
+            provider,
+            new LocalModelStore(Path.Combine(directory, "models")),
+            ModelCatalog.Default,
+            updater: updater,
+            settings: new AppSettingsStore(Path.Combine(directory, "settings.json")),
+            backendsOnDisk: () => [ComputeBackend.Cpu],
+            player: new FakeMediaPlayer());
+
+        await main.Session.LoadAsync(new EngineSelection());
+        await main.Updates.CheckOnLaunchAsync();
+        await main.Updates.InstallCommand.ExecuteAsync(null);
+        await main.ShutdownAsync();
+
+        Assert.Equal(1, provider.ReleaseCount);
+        Assert.True(provider.Engine.Disposed);
+        Assert.False(main.Session.IsLoaded);
+    }
+
     private static (MainWindowViewModel Main, string Tone) Create(GatedProvider provider, IMediaUrlFetcher? fetcher = null)
     {
         var directory = TestTemp.NewDirectory("uindosill-startup-shutdown");

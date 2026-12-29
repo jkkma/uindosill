@@ -114,7 +114,89 @@ public class PackagingIdentityTests
         {
             Assert.Equal(directory, installation!.RootDirectory);
             Assert.Equal(channel, installation.Channel);
+            Assert.True(installation.NeedsRepair);
         }
+    }
+
+    [Fact]
+    public void ACompleteInstallationWithValidManifestNeedsNoRepair()
+    {
+        var directory = CreateInstalledCopy("win", out var executable);
+
+        var installation = PackagingIdentity.FindInstallation(
+            directory, directory, executable, isSetupRunning: () => false);
+
+        Assert.NotNull(installation);
+        Assert.False(installation!.NeedsRepair);
+        Assert.Null(installation.RepairReason);
+    }
+
+    [Fact]
+    public void APendingInventoryMarksRepairNeededOnlyWhenSetupIsNotRunning()
+    {
+        var directory = CreateInstalledCopy("win", out var executable);
+        File.WriteAllText(Path.Combine(directory, PackagingIdentity.PendingInventoryFile), "Uindosill.exe\r\n");
+
+        var interrupted = PackagingIdentity.FindInstallation(
+            directory, directory, executable, isSetupRunning: () => false);
+        Assert.NotNull(interrupted);
+        Assert.True(interrupted!.NeedsRepair);
+        Assert.Contains("did not finish", interrupted.RepairReason, StringComparison.OrdinalIgnoreCase);
+
+        var whileSetupRuns = PackagingIdentity.FindInstallation(
+            directory, directory, executable, isSetupRunning: () => true);
+        Assert.NotNull(whileSetupRuns);
+        Assert.False(whileSetupRuns!.NeedsRepair);
+    }
+
+    [Fact]
+    public void MissingPayloadFilesAndInvalidManifestEntriesMarkRepairNeeded()
+    {
+        var directory = CreateInstalledCopy("win-cuda", out var executable);
+        var nativeDll = Path.Combine(directory, "native", "win-x64", "cohere.dll");
+        File.Delete(nativeDll);
+
+        var missing = PackagingIdentity.FindInstallation(
+            directory, directory, executable, isSetupRunning: () => false);
+        Assert.NotNull(missing);
+        Assert.True(missing!.NeedsRepair);
+        Assert.Contains("missing", missing.RepairReason, StringComparison.OrdinalIgnoreCase);
+
+        // Restore the missing file, then corrupt the manifest with a traversal entry.
+        Directory.CreateDirectory(Path.GetDirectoryName(nativeDll)!);
+        File.WriteAllText(nativeDll, "stub");
+        File.WriteAllText(
+            Path.Combine(directory, PackagingIdentity.PayloadInventoryFile),
+            "Uindosill.exe\r\ninstall-channel.txt\r\n..\\outside.dll\r\n");
+
+        var invalid = PackagingIdentity.FindInstallation(
+            directory, directory, executable, isSetupRunning: () => false);
+        Assert.NotNull(invalid);
+        Assert.True(invalid!.NeedsRepair);
+        Assert.Contains("manifest", invalid.RepairReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PackagingVersionReadsAssemblyMetadata()
+    {
+        Assert.NotNull(ReleaseVersion.Parse(PackagingIdentity.Version));
+    }
+
+    private static string CreateInstalledCopy(string channel, out string executable)
+    {
+        var directory = TestTemp.NewDirectory("uindosill-health");
+        executable = Path.Combine(directory, "Uindosill.exe");
+        var nativeDll = Path.Combine(directory, "native", "win-x64", "cohere.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(nativeDll)!);
+        File.WriteAllText(executable, "stub");
+        File.WriteAllText(nativeDll, "stub");
+        File.WriteAllText(Path.Combine(directory, "install-channel.txt"), $"{channel}\r\n");
+        File.WriteAllText(Path.Combine(directory, "unins000.exe"), "stub");
+        File.WriteAllText(Path.Combine(directory, "unins000.dat"), "stub");
+        File.WriteAllText(
+            Path.Combine(directory, PackagingIdentity.PayloadInventoryFile),
+            string.Join("\r\n", ["Uindosill.exe", "install-channel.txt", "install-files.txt", @"native\win-x64\cohere.dll"]) + "\r\n");
+        return directory;
     }
 
     [Fact]

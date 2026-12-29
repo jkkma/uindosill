@@ -1054,6 +1054,7 @@ public partial class MainWindow : Window
         }
 
         _shutdownRequested = true;
+        viewModel.Updates.CancelForClose();
         e.Cancel = true;
         _ = ShutdownThenCloseAsync(viewModel);
     }

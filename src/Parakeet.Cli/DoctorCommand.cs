@@ -57,7 +57,7 @@ internal static class DoctorCommand
         }
 
         context.WriteLine();
-        context.WriteLine("Python (speaker labelling and translation run in it)");
+        context.WriteLine("Python (for pyannote speaker labelling and English translation)");
 
         // Which of the three places answered, printed rather than left to be inferred. A figure
         // taken against an unknown interpreter is a figure nobody can reproduce, and until this

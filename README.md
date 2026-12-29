@@ -57,9 +57,10 @@ apostrophes match alike. Accents stay significant, with equivalent Unicode forms
 
 ## Try Uindosill
 
-**Cohere Transcribe 2 is in the source build.** The v1.0.3 downloads still use Parakeet.
-[Build from source](#build-and-try-the-pipeline) for Cohere and download the 2.19 GiB
-Q8_0 model in **Models**. Existing speech model files remain on disk.
+**Upgrading from v1.0.3 or earlier?** Uindosill v1.1.0 replaces Parakeet with Cohere Transcribe 2.
+Before transcribing, open **Models** and download **Cohere Transcribe 2 Q8_0** (2.19 GiB).
+The download starts when you request it. The **Models** tab labels retired speech files and lets
+you remove them individually after upgrading.
 
 **Windows x64. Choose the standard installer unless you specifically want NVIDIA CUDA.**
 
@@ -69,8 +70,8 @@ Q8_0 model in **Models**. Existing speech model files remain on disk.
 | [**CUDA installer**](https://github.com/jkkma/uindosill/releases/latest/download/UindosillDesktop-win-cuda-Setup.exe) | The same app with NVIDIA's CUDA runtime added. |
 | [**Command-line ZIP**](https://github.com/jkkma/uindosill/releases/latest/download/uindosill-cli-win-x64.zip) | Batch transcription, subtitle exports, diagnostics and measurement commands. Unzip and add it to your PATH. |
 
-1. Install the app. **The installers are unsigned**; Windows will show an unknown-publisher warning.
-2. Open **Models** and download a speech-recognition model. For speaker labels, download Nemotron
+1. Install the app. **The installers are unsigned.** Windows will show an unknown-publisher warning.
+2. Open **Models** and download **Cohere Transcribe 2 Q8_0**. For speaker labels, download Nemotron
    3 Diarization Q8_0 or pyannote. Choose **Use this one for speakers** to change the active model,
    then enable **Label speakers** on **Transcribe**. Nemotron is a public download. Pyannote
    requires a Hugging Face account, an accepted user agreement and a token.
@@ -81,12 +82,15 @@ separate downloads. Local inference needs no cloud AI service; model downloads, 
 updates use the network. The startup update check can be disabled in **Updates**.
 
 Downloaded models live in `%LOCALAPPDATA%\Uindosill`, outside the application folder, and survive
-updates and reinstalls. Interactive uninstall asks before removing large downloads. Stable installations stay
-on stable releases and retain their standard or CUDA update channel.
+updates and reinstalls. Interactive uninstall offers separate choices for verified downloads,
+preferences and the saved Hugging Face token. Keep downloads if you also use the CLI. Silent
+uninstall keeps user data. Stable installations retain their standard or CUDA update channel.
 
-**Moving from a Velopack release.** When upgrading to the first Inno Setup release, download the installer for your flavour, close
-Uindosill, then uninstall the old copy from Windows Settings. If asked to delete downloaded models,
-choose **No**. Run the new installer. Future updates use the full installer for the same flavour.
+**Moving from v1.0.2 or earlier (Velopack).** Open the latest GitHub release to get the installer
+for your existing standard or CUDA flavour. Close Uindosill, then uninstall the old copy from
+Windows Settings. Choose **No** if asked to delete downloaded models. Run the new installer.
+v1.0.3 already uses Inno Setup and can update in the app. Future updates use the full installer
+for the same flavour.
 
 The [release guide](https://github.com/jkkma/uindosill/releases/latest) covers optional CUDA for
 pyannote and the CLI's Python setup for pyannote and translation.
@@ -132,7 +136,7 @@ The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeof
 
 | Evidence | What it establishes |
 |---|---|
-| **Current source: 2163 tests** | Release build with zero warnings or errors; 2154 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
+| **Current source: 2389 tests** | Release build with zero warnings or errors; 2154 passed, 9 skipped. The suite runs without model weights or a display. CI also checks that documented counts match TRX results. |
 | [**Linux CI for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290354876) | Core isolation, build/tests, Python launch/provider checks, and Windows cross-publishing at the released source commit. |
 | [**Windows bundle checks for v1.0.0**](https://github.com/jkkma/uindosill/actions/runs/39290973886) | Actual CPU and CUDA-overlay package imports, pyannote Pipeline import, CPU tensor arithmetic, and libmpv DLL/API/create/init checks. These do not exercise GPU inference or video playback. |
 | [**Release verification for v1.0.0**](https://github.com/jkkma/uindosill/releases/download/v1.0.0/release-verification.json) | Application asset sizes and hashes, updater feeds, and the exact source commit. Uploaded assets were checked against their local evidence before publication. |

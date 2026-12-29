@@ -39,16 +39,40 @@ public class CudaPackLaunchStartTests
 
     private static MainWindowViewModel NewViewModel(
         AppSettingsStore settings, params ComputeBackend[] onDisk) =>
-        NewViewModel(settings, installedCopy: true, onDisk);
+        NewViewModel(settings, installedCopy: true, channel: "win-cuda", onDisk);
 
     private static MainWindowViewModel NewViewModel(
         AppSettingsStore settings, bool installedCopy, params ComputeBackend[] onDisk) =>
+        NewViewModel(settings, installedCopy, channel: installedCopy ? "win-cuda" : null, onDisk);
+
+    private static MainWindowViewModel NewViewModel(
+        AppSettingsStore settings, bool installedCopy, string? channel, params ComputeBackend[] onDisk) =>
         new(new FakeEngineProvider(),
             new LocalModelStore(TestTemp.NewDirectory("uindosill-cudapack-launch")),
             ModelCatalog.Default,
-            updater: new FakeUpdater { IsInstalled = installedCopy },
+            updater: new FakeUpdater { IsInstalled = installedCopy, Channel = channel },
             settings: settings,
             backendsOnDisk: () => onDisk);
+
+    [Fact]
+    public void TheStandardChannelNeverStartsCudaPackEvenWithCudaNativesOnDisk()
+    {
+        // A standard win install with CUDA natives reachable via an environment override or stray
+        // folder must never auto-start the 1.8 GB CUDA pack download meant for the win-cuda channel.
+        var viewModel = NewViewModel(
+            NewSettings(),
+            installedCopy: true,
+            channel: "win",
+            ComputeBackend.Cpu,
+            ComputeBackend.Vulkan,
+            ComputeBackend.Cuda);
+
+        Assert.True(viewModel.HasCudaBackendOnDisk);
+        Assert.False(viewModel.WouldInstallCudaPackOnLaunch);
+        Assert.False(viewModel.InstallCudaPackOnLaunch());
+        Assert.False(viewModel.IsInstallingCudaPack);
+        Assert.False(viewModel.ShowCudaPackLaunchNotice);
+    }
 
     [Fact]
     public void TheDefaultFlavourNeverStartsByItself()

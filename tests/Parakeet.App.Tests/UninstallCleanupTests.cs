@@ -1,234 +1,210 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Parakeet.App.Services;
 using Parakeet.Core.Models;
+using Choice = Parakeet.App.Services.UninstallCleanup.Choice;
 
 namespace Parakeet.App.Tests;
 
-/// <summary>
-/// The uninstall hook's delete, held to its guards.
-/// </summary>
-/// <remarks>
-/// <para>
-/// <see cref="UninstallCleanup"/> is the one piece of this product that deletes a directory it
-/// did not create this run. The guards are exercised against a rebuilt tree.
-/// </para>
-/// <para>
-/// Two of these tests are halves of a platform pair, like the Media Foundation pair in
-/// <c>Parakeet.Audio.Tests</c>: the locked-file test needs Windows sharing semantics, and the
-/// link test needs a platform where creating one requires no privilege. Each skips where the
-/// other runs, so the suite's skip count stays the same number on every machine — which is what
-/// lets a document CI checks quote it.
-/// </para>
-/// </remarks>
 public class UninstallCleanupTests
 {
-    [Fact]
-    public void TheDataDirectoryGoesWholeAndItsNeighbourStays()
+    internal static string DataRoot() => Path.Combine(TestTemp.NewDirectory("uninstall"), UserDataPaths.DirectoryName);
+
+    internal static string Write(string root, string relative, string contents)
     {
-        var root = NewScratchRoot();
-        try
-        {
-            // The tree the application actually leaves behind: weights, settings, and an unpacked
-            // bundle — including a read-only file, because archives ship those and a plain delete
-            // refuses them on Windows.
-            var data = Path.Combine(root, UserDataPaths.DirectoryName);
-            var weights = Path.Combine(data, "models", "parakeet-tdt-0.6b-v3-f16.gguf");
-            var settings = Path.Combine(data, "settings.json");
-            var readOnly = Path.Combine(data, "python", "lib", "frozen.pyd");
-
-            Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(readOnly)!);
-            File.WriteAllText(weights, "weights");
-            File.WriteAllText(settings, "{}");
-            File.WriteAllText(readOnly, "frozen");
-            File.SetAttributes(readOnly, FileAttributes.ReadOnly);
-
-            // The install root beside it, as on a real machine — the delete must not wander.
-            var install = Path.Combine(root, "UindosillDesktop");
-            Directory.CreateDirectory(install);
-            var updater = Path.Combine(install, "Update.exe");
-            File.WriteAllText(updater, "stub");
-
-            UninstallCleanup.DeleteUserData(data, install);
-
-            Assert.False(Directory.Exists(data), "The data directory survived its own uninstall.");
-            Assert.True(File.Exists(updater), "The delete crossed into the install root.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
-        }
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, contents);
+        return path;
     }
 
-    [Fact]
-    public void ADirectoryNotNamedForTheProductIsRefused()
+    internal static UninstallCleanup.DownloadPin Pin(string relative, string contents)
     {
-        // The path arrives through UserDataPaths today and through whatever a refactor makes of it
-        // tomorrow. A last segment that is not the product's directory name means the delete is
-        // pointed somewhere it was never meant to go, and the answer is to delete nothing at all.
-        var root = NewScratchRoot();
-        try
-        {
-            var data = Path.Combine(root, "Documents");
-            var hostage = Path.Combine(data, "thesis.docx");
-            Directory.CreateDirectory(data);
-            File.WriteAllText(hostage, "irreplaceable");
-
-            UninstallCleanup.DeleteUserData(data, Path.Combine(root, "UindosillDesktop"));
-
-            Assert.True(File.Exists(hostage), "A directory that is not this product's was deleted.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
-        }
+        var bytes = Encoding.UTF8.GetBytes(contents);
+        return new(relative, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
+    internal static UninstallCleanup.Plan Inspect(string root, params UninstallCleanup.DownloadPin[] pins) =>
+        Assert.IsType<UninstallCleanup.Plan>(UninstallCleanup.Inspect(root, root + "Desktop", pins));
+
     [Fact]
-    public void AnInstallRootInsideTheDataDirectoryStopsTheDelete()
+    public void OnlyCompleteMatchingDownloadsAreRemoved()
     {
-        // The disjointness of the two roots is held by PackagingIdentityTests at build time, but
-        // this code runs on machines where the environment decides the paths. If they ever nest,
-        // deleting the data root would take the running uninstaller with it — so nothing happens.
-        var root = NewScratchRoot();
-        try
-        {
-            var data = Path.Combine(root, UserDataPaths.DirectoryName);
-            var install = Path.Combine(data, "app");
-            Directory.CreateDirectory(install);
-            var weights = Path.Combine(data, "models", "weights.gguf");
-            Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
-            File.WriteAllText(weights, "weights");
+        var root = DataRoot();
+        var known = Write(root, "models/known/model.gguf", "verified");
+        var altered = Write(root, "models/known/altered.gguf", "different");
+        var manual = Write(root, "models/known/manual.gguf", "verified");
+        var partial = Write(root, "models/known/model.gguf.part", "partial");
+        var settings = Write(root, "settings.json", "{\"backend\":\"cpu\"}");
 
-            UninstallCleanup.DeleteUserData(data, install);
-
-            Assert.True(File.Exists(weights), "The delete proceeded around an install root nested inside it.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
-        }
+        var plan = Inspect(root, Pin("models/known/model.gguf", "verified"), Pin("models/known/altered.gguf", "published"));
+        Assert.Equal(2, plan.Downloads.Count);
+        Assert.False(plan.Apply(Choice.Downloads));
+        Assert.False(File.Exists(known));
+        Assert.All(new[] { altered, manual, partial, settings }, path => Assert.True(File.Exists(path)));
     }
 
-    [Fact]
-    public void AMissingDirectoryIsNothingToDoRatherThanSomethingToCreate()
+    [Theory]
+    [InlineData((int)Choice.Keep, true, true)]
+    [InlineData((int)Choice.Preferences, false, true)]
+    [InlineData((int)Choice.Token, true, false)]
+    [InlineData((int)(Choice.Preferences | Choice.Token), false, false)]
+    public void PreferencesAndTokenAreIndependentInBothSettingsCopies(int choices, bool preferences, bool token)
     {
-        var root = NewScratchRoot();
-        try
+        var root = DataRoot();
+        const string contents = """{"futurePreference":{"name":"arbitrary"},"huggingFaceToken":"hf_fixture"}""";
+        var current = Write(root, "settings.json", contents);
+        var staged = Write(root, "settings.json.tmp", contents);
+        var unknown = Write(root, "settings-backup.json", contents);
+
+        Assert.True(Inspect(root).Apply((Choice)choices));
+        Assert.Equal(contents, File.ReadAllText(unknown));
+        foreach (var path in new[] { current, staged })
         {
-            var data = Path.Combine(root, UserDataPaths.DirectoryName);
-
-            UninstallCleanup.DeleteUserData(data, Path.Combine(root, "UindosillDesktop"));
-
-            // UserDataPaths.RootDirectory resolves its special folder with Create, so an uninstall
-            // on a machine that never downloaded anything must not end by planting the directory.
-            Assert.False(Directory.Exists(data), "Cleaning up a directory that was not there created it.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
-        }
-    }
-
-    [Fact]
-    public void ALockedFileStrandsOnlyItself()
-    {
-        // Windows half of the platform pair: POSIX deletes open files without complaint, so only
-        // Windows can show a lock stranding — or failing to strand — its neighbours.
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to delete an open file.");
-
-        var root = NewScratchRoot();
-        try
-        {
-            var data = Path.Combine(root, UserDataPaths.DirectoryName);
-            var weights = Path.Combine(data, "models", "weights.gguf");
-            var settings = Path.Combine(data, "settings.json");
-            Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
-            File.WriteAllText(weights, "weights");
-            File.WriteAllText(settings, "{}");
-
-            using (new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.None))
+            if (!preferences && !token)
             {
-                UninstallCleanup.DeleteUserData(data, Path.Combine(root, "UindosillDesktop"));
+                Assert.False(File.Exists(path));
+                continue;
             }
 
-            // The open file stays, and so must its chain of parents — but nothing else. The whole
-            // point of deleting entry by entry is that a held settings.json cannot strand four
-            // gigabytes of weights beside it.
-            Assert.True(File.Exists(settings), "An open file was deleted out from under its handle.");
-            Assert.False(File.Exists(weights), "One locked file stopped the rest of the cleanup.");
-            Assert.False(Directory.Exists(Path.Combine(data, "models")), "An emptied subdirectory was left standing.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
+            using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            Assert.Equal(token, json.RootElement.TryGetProperty("huggingFaceToken", out var value));
+            if (token)
+            {
+                Assert.Equal("hf_fixture", value.GetString());
+            }
+
+            Assert.Equal(preferences, json.RootElement.TryGetProperty("futurePreference", out value));
+            if (preferences)
+            {
+                Assert.Equal("arbitrary", value.GetProperty("name").GetString());
+            }
         }
     }
 
     [Fact]
-    public void ALinkInsideIsUnlinkedWithoutEmptyingItsTarget()
+    public void UnknownPathsAndAnOverlappingInstallationAreRefused()
     {
-        // Non-Windows half of the platform pair: creating a symbolic link needs no privilege here,
-        // where on Windows it takes developer mode — a machine-dependent skip, which is the thing
-        // a checked count cannot contain. The code under test is the same attribute check and the
-        // same Delete() on every platform.
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating a link on Windows requires developer mode.");
+        var root = DataRoot();
+        var outside = Write(Path.GetDirectoryName(root)!, "Documents/owned.gguf", "verified");
+        var manual = Write(root, "models/manual.gguf", "verified");
+        var settings = Write(root, "settings.json", "{}");
+        var pathPins = new[] {
+            Pin(outside, "verified"), Pin("../Documents/owned.gguf", "verified"), Pin("models/../models/manual.gguf", "verified"),
+            Pin("settings.json", "{}"),
+        };
 
-        var root = NewScratchRoot();
-        try
-        {
-            // Someone short of disk points models at a bigger drive. Uninstall must remove the
-            // link — it is this product's — and not one byte of what it points at.
-            var elsewhere = Path.Combine(root, "big-drive", "models");
-            var weights = Path.Combine(elsewhere, "weights.gguf");
-            Directory.CreateDirectory(elsewhere);
-            File.WriteAllText(weights, "weights");
-
-            var data = Path.Combine(root, UserDataPaths.DirectoryName);
-            Directory.CreateDirectory(data);
-            Directory.CreateSymbolicLink(Path.Combine(data, "models"), elsewhere);
-
-            UninstallCleanup.DeleteUserData(data, Path.Combine(root, "UindosillDesktop"));
-
-            Assert.False(Directory.Exists(data), "The data directory survived because of the link inside it.");
-            Assert.True(File.Exists(weights), "The delete followed a link and emptied its target.");
-        }
-        finally
-        {
-            DeleteScratchRoot(root);
-        }
+        Assert.Empty(Inspect(root, pathPins).Downloads);
+        Assert.Null(UninstallCleanup.Inspect(Path.GetDirectoryName(outside)!, root + "Desktop", pathPins));
+        Assert.Null(UninstallCleanup.Inspect(root, Path.Combine(root, "install"), pathPins));
+        Assert.Null(UninstallCleanup.Inspect(root, Path.GetDirectoryName(root)!, pathPins));
+        Assert.True(File.Exists(manual));
+        Assert.True(File.Exists(settings));
+        Assert.True(File.Exists(outside));
     }
 
-    private static string NewScratchRoot()
+    [Fact]
+    public void MissingAndChangedFilesStayOutsideTheRequestedCleanup()
     {
-        var root = Path.Combine(Path.GetTempPath(), "uindosill-cleanup-tests", Guid.NewGuid().ToString("n"));
+        var root = DataRoot();
+        Assert.Null(UninstallCleanup.Inspect(root, root + "Desktop", []));
+        Assert.False(Directory.Exists(root));
+
+        var file = Write(root, "settings.json", "{\"backend\":\"cpu\"}");
+        var plan = Inspect(root);
+        File.WriteAllText(file, "{\"backend\":\"vulkan\"}");
+        Assert.False(plan.Apply(Choice.Preferences));
+        Assert.Contains("vulkan", File.ReadAllText(file), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnreadableSettingsRequireBothChoices()
+    {
+        var root = DataRoot();
+        var file = Write(root, "settings.json", "truncated JSON");
+        var plan = Inspect(root);
+        Assert.False(plan.Apply(Choice.Token));
+        Assert.False(plan.Apply(Choice.Preferences));
+        Assert.Equal("truncated JSON", File.ReadAllText(file));
+        Assert.True(plan.Apply(Choice.Preferences | Choice.Token));
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public void AFileLockedOnWindowsStrandsOnlyItself()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to delete an open file.");
+
+        var root = DataRoot();
+        var settings = Write(root, "settings.json", "{\"backend\":\"cpu\"}");
+        var weights = Write(root, "models/known.gguf", "verified");
+        var plan = Inspect(root, Pin("models/known.gguf", "verified"));
+        using (new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.False(plan.Apply(Choice.Downloads | Choice.Preferences));
+        }
+
+        Assert.True(File.Exists(settings));
+        Assert.False(File.Exists(weights));
+    }
+
+    [Fact]
+    public void LinkedFilesAndAncestorsAreNotTraversedOrUnlinked()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating symbolic links on Windows requires privilege.");
+
+        var root = DataRoot();
+        var other = TestTemp.NewDirectory("uninstall-linked");
+        var weights = Write(other, "known.gguf", "verified");
+        var settings = Write(other, "settings.json", "{}");
         Directory.CreateDirectory(root);
-        return root;
-    }
+        var link = Directory.CreateSymbolicLink(Path.Combine(root, "models"), other);
+        var settingsLink = File.CreateSymbolicLink(Path.Combine(root, "settings.json"), settings);
+        var plan = Inspect(root, Pin("models/known.gguf", "verified"));
+        Assert.Empty(plan.Downloads);
+        Assert.Empty(plan.Settings);
 
-    private static void DeleteScratchRoot(string root)
-    {
-        if (!Directory.Exists(root))
-        {
-            return;
-        }
-
-        // The read-only file from the first test refuses a recursive delete if it survived.
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-        {
-            File.SetAttributes(file, FileAttributes.Normal);
-        }
-
-        Directory.Delete(root, recursive: true);
+        var profile = TestTemp.NewDirectory("profile");
+        var realProfile = TestTemp.NewDirectory("profile-target");
+        Directory.CreateDirectory(Path.Combine(realProfile, UserDataPaths.DirectoryName));
+        var aliasedProfile = Directory.CreateSymbolicLink(Path.Combine(profile, "alias"), realProfile);
+        var aliasedRoot = Path.Combine(aliasedProfile.FullName, UserDataPaths.DirectoryName);
+        Assert.Null(UninstallCleanup.Inspect(aliasedRoot, root + "Desktop", []));
+        Assert.True(link.Exists);
+        Assert.True(settingsLink.Exists);
+        Assert.True(File.Exists(weights));
+        Assert.True(File.Exists(settings));
     }
 
     [Fact]
-    public void AGuardThatRefusesYieldsNoTarget()
+    public void WindowsJunctionsAreNotTraversedOrUnlinked()
     {
-        var root = TestTemp.NewDirectory("uindosill-refused");
-        var wrongName = Path.Combine(root, "NotTheProduct");
-        Directory.CreateDirectory(wrongName);
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Creating a junction requires Windows.");
 
-        Assert.Null(UninstallCleanup.ResolvedTarget(wrongName, Path.Combine(root, "UindosillDesktop")));
-        Assert.Null(UninstallCleanup.ResolvedTarget(Path.Combine(root, "Uindosill"), root));
+        var root = DataRoot();
+        var outside = TestTemp.NewDirectory("uninstall-junction");
+        var weights = Write(outside, "known.gguf", "verified");
+        Directory.CreateDirectory(root);
+        var link = Path.Combine(root, "models");
+
+        // A junction, unlike a Windows symbolic link, requires neither Developer Mode nor elevation.
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var token in new[] { "/d", "/c", "mklink", "/J", link, outside })
+        {
+            start.ArgumentList.Add(token);
+        }
+
+        using var process = Process.Start(start)!;
+        Assert.True(process.WaitForExit(10_000));
+        Assert.Equal(0, process.ExitCode);
+
+        Assert.Empty(Inspect(root, Pin("models/known.gguf", "verified")).Downloads);
+        Assert.True(Directory.Exists(link));
+        Assert.True(File.Exists(weights));
     }
 }

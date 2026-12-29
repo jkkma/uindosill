@@ -243,18 +243,27 @@
          and an update is a v1 thing. -->
     <Border DockPanel.Dock="Top"
             Name="UpdateNotice"
-            IsVisible="{Binding Updates.IsUpdateAvailable}"
+            IsVisible="{Binding Updates.ShowBanner}"
             Background="{DynamicResource Matcha50Brush}"
             BorderBrush="{DynamicResource Matcha200Brush}"
             BorderThickness="0,0,0,1"
             Padding="16,10">
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Grid.Column="0" Text="{Binding Updates.Notice}"
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+        <TextBlock Grid.Column="0" Name="UpdateBannerText" Text="{Binding Updates.BannerText}"
                    Foreground="{DynamicResource Matcha700Brush}"
                    VerticalAlignment="Center" TextWrapping="Wrap" />
-        <Button Grid.Column="1" Classes="primary" Content="Download and restart"
+        <ProgressBar Grid.Column="1" Name="UpdateBannerProgress" Width="140" VerticalAlignment="Center"
+                     Margin="12,0,0,0" Minimum="0" Maximum="100"
+                     Value="{Binding Updates.Progress}"
+                     IsVisible="{Binding Updates.IsDownloading}" />
+        <Button Grid.Column="2" Classes="primary" Name="InstallUpdateBanner"
+                Content="{Binding Updates.InstallActionLabel}"
                 Command="{Binding Updates.InstallCommand}"
-                IsEnabled="{Binding Updates.CanInstall}" Margin="12,0,0,0" />
+                IsEnabled="{Binding Updates.CanInstall}"
+                IsVisible="{Binding Updates.CanInstall}" Margin="12,0,0,0" />
+        <Button Grid.Column="3" Content="Cancel" Name="CancelUpdateBanner"
+                Command="{Binding Updates.CancelCommand}"
+                IsVisible="{Binding Updates.CanCancel}" Margin="12,0,0,0" />
       </Grid>
     </Border>
 
@@ -994,9 +1003,9 @@
                   <!-- The notice was true and useless without this: it told a reader the
                        weights outlive an uninstall and left them to select and Remove each
                        entry in turn. It stayed when the uninstaller learned to ask on
-                       2026-08-29, because this route does not depend on that callback firing
-                       and reaches below the 64 MiB under which nothing is asked at all. A
-                       button is attended, and so is a dialog. -->
+                       2026-08-29, because this route works directly from Models without
+                       waiting for an interactive uninstall. A button is attended, and so is
+                       a dialog. -->
                   <Button Name="RemoveAllModels" Classes="onPage"
                           Content="Remove all downloaded models"
                           HorizontalAlignment="Left"
@@ -1207,15 +1216,19 @@
                                    Foreground="{DynamicResource Matcha700Brush}" />
             </Border>
 
-            <ProgressBar Minimum="0" Maximum="100" Value="{Binding Progress}"
+            <ProgressBar Name="UpdateProgress" Minimum="0" Maximum="100" Value="{Binding Progress}"
+                         IsIndeterminate="{Binding IsChecking}"
                          IsVisible="{Binding IsBusy}" Height="6" />
 
             <StackPanel Orientation="Horizontal" Spacing="8">
               <Button Classes="primary onPage" Content="Check now" Command="{Binding CheckCommand}"
                       IsEnabled="{Binding CanCheck}" />
-              <Button Classes="onPage" Content="Download and restart" Name="InstallUpdate"
+              <Button Classes="onPage" Content="{Binding InstallActionLabel}" Name="InstallUpdate"
                       Command="{Binding InstallCommand}"
                       IsEnabled="{Binding CanInstall}" />
+              <Button Classes="onPage" Content="Cancel" Name="CancelUpdate"
+                      Command="{Binding CancelCommand}"
+                      IsVisible="{Binding CanCancel}" />
             </StackPanel>
 
             <CheckBox Content="Check for updates when Uindosill starts"
@@ -1227,7 +1240,7 @@
                        Text="The startup check contacts GitHub for a newer version. Updates download when you choose Download and restart." />
 
             <TextBlock TextWrapping="Wrap" Classes="secondary" FontSize="12" LineHeight="19.8"
-                       Text="Updates keep your downloaded models. During uninstall, Uindosill asks before deleting stored models." />
+                       Text="Updates keep your downloaded models. Interactive uninstall offers separate choices for verified downloads, preferences and the saved Hugging Face token. It keeps data by default." />
 
           </StackPanel>
         </ScrollViewer>
