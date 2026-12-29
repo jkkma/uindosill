@@ -40,7 +40,7 @@ if (-not $IsWindows) { throw 'The installer check requires Windows.' }
 
 # The installers each group needs. Setup and uninstall wait this long for files in use.
 $groups = [ordered]@{
-    upgrade  = 'old', 'new', 'cuda'
+    upgrade  = 'old', 'new', 'cuda', 'wizard'
     blocked  = 'old', 'new', 'cuda'
     recovery = 'old', 'new', 'large'
     foreign  = 'old', 'new'
@@ -52,25 +52,6 @@ if (-not ('UindosillInstallerCheck.Windows' -as [type])) {
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string type, string caption);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
-[DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
-[DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int length);
-delegate bool Visit(IntPtr window, IntPtr state);
-[DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr state);
-public static void PressForward(IntPtr wizard)
-{
-    EnumChildWindows(wizard, (window, state) =>
-    {
-        var text = new System.Text.StringBuilder(64);
-        GetWindowText(window, text, text.Capacity);
-        var label = text.ToString().Replace("&", "");
-        if (!IsWindowEnabled(window) || (label != "Next" && label != "Install" && label != "Finish")) return true;
-        // WM_COMMAND to the button's parent. BM_CLICK would need an active window, which a build
-        // machine without a visible desktop does not have.
-        PostMessage(GetParent(window), 0x111, IntPtr.Zero, window);
-        return false;
-    }, IntPtr.Zero);
-}
 '@
 }
 
@@ -115,6 +96,7 @@ static class Stub
             new   = @{ version = '1.1.0'; channel = 'win'; files = $shared + 'asr/cohere.dll' }
             cuda  = @{ version = '1.1.0'; channel = 'win-cuda'; files = $shared + 'asr/cohere.dll', 'native/cuda/ggml-cuda.dll' }
             large = @{ version = '1.1.0'; channel = 'win'; files = $shared + 'asr/cohere.dll' }
+            wizard = @{ version = '1.1.0'; channel = 'win'; files = $shared + 'asr/cohere.dll' }
         }
         foreach ($name in $payloads.Keys) {
             $payload = $payloads[$name]
@@ -131,6 +113,50 @@ static class Stub
                 Set-Content -LiteralPath (Join-Path $publish 'install-files.txt') -Encoding utf8
         }
 
+        # Interactive Setup needs someone to press its buttons. This includes the installer script unchanged
+        # and presses the wizard's own button, once per page and only while the wizard offers it. Doing it
+        # from inside Setup needs no visible desktop and cannot press a page twice.
+        $installerScript = Join-Path $repo 'build/uindosill.iss'
+        $wizardScript = Join-Path $root 'wizard.iss'
+        [IO.File]::WriteAllText($wizardScript, "#include `"$installerScript`"`n" + @'
+
+[Code]
+var
+  PressTimer, PressedPage: Integer;
+  Pressing: Boolean;
+
+function SetTimer(Window, Event, Elapse, Callback: Longword): Longword;
+  external 'SetTimer@user32.dll stdcall';
+function KillTimer(Window, Event: Longword): Boolean;
+  external 'KillTimer@user32.dll stdcall';
+
+procedure PressButton(Window, Message, Event, Time: Longword);
+var
+  Button: TNewButton;
+begin
+  Button := WizardForm.NextButton;
+  if Pressing or (WizardForm.CurPageID = PressedPage) or not Button.Visible or not Button.Enabled then
+    exit;
+  Pressing := True;
+  PressedPage := WizardForm.CurPageID;
+  if PressedPage = wpFinished then
+    KillTimer(0, PressTimer);
+  Log('Wizard button: ' + Button.Caption);
+  Button.OnClick(Button);
+  Pressing := False;
+end;
+
+procedure InitializeWizard;
+begin
+  PressTimer := SetTimer(0, 0, 100, CreateCallback(@PressButton));
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  Log('Wizard page: ' + IntToStr(CurPageID));
+end;
+'@)
+
         # One at a time: compilers that start together can fail with an I/O error.
         $icon = Join-Path $repo 'brand/uindosill.ico'
         $count = 0
@@ -144,7 +170,7 @@ static class Stub
                     "/DProductVersion=$version" "/DNumericVersion=$version.0" "/DBrandIcon=$icon" `
                     "/DPublishDir=$root\payload\$payload" "/DAppMutexName=Local\${id}Application" `
                     "/DPayloadBytes=$needed" "/DBusyWaitSeconds=$busyWaitSeconds" `
-                    "/DIsolatedRoot=$root\$name" (Join-Path $repo 'build/uindosill.iss') 2>&1
+                    "/DIsolatedRoot=$root\$name" ($payload -eq 'wizard' ? $wizardScript : $installerScript) 2>&1
                 if ($LASTEXITCODE -ne 0) { throw "Could not compile $name/${payload}:`n$($output -join "`n")" }
                 $count++
             }
@@ -158,7 +184,10 @@ static class Stub
         $expected = 0
         foreach ($result in $results) {
             Write-Host ("  {0}  {1,-9} {2} ({3:N1} s)" -f ($result.error ? 'FAIL' : 'pass'), $result.group, $result.name, $result.seconds)
-            if ($result.error) { Write-Host "        $($result.error)" }
+            if ($result.error) {
+                Write-Host "        $($result.error)"
+                foreach ($line in $result.log) { Write-Host "        | $line" }
+            }
         }
         $failed = @($results | Where-Object error)
         $after = @(Get-ChildItem -LiteralPath $uninstallKey -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
@@ -241,7 +270,9 @@ function Start-Uninstall([string[]] $Switches = $silent) {
 
 function Invoke-Uninstall {
     $code = Wait-Program (Start-Uninstall)
-    # Inno Setup finishes from a temporary copy, so that it can remove its own program.
+    # Inno Setup finishes from a temporary copy, so that it can remove its own program. That copy still has
+    # work to do once the program has exited and gone. Closing the log is the last thing it does.
+    Wait-Until 'the uninstaller to finish' { (Get-Content -LiteralPath $script:lastLog -Tail 1) -like '*Log closed.' }
     if ($code -eq 0) { Wait-Until 'the uninstaller to remove itself' { -not (Test-Path (Join-Path $app 'unins000.exe')) } }
     $code
 }
@@ -261,21 +292,6 @@ function Close-Dialog([string] $Caption, [int] $Button) {
         [void] [UindosillInstallerCheck.Windows]::PostMessage($script:window, 0x111, [IntPtr] $Button, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 100
         -not [UindosillInstallerCheck.Windows]::IsWindow($script:window)
-    }
-}
-
-# Presses Next, Install and Finish until the wizard closes. The message goes to the button itself, so
-# the mouse and keyboard are not involved.
-function Close-Wizard {
-    Wait-Until 'the wizard to open' {
-        [UindosillInstallerCheck.Windows]::FindWindow('TWizardForm', "Setup - $id") -ne [IntPtr]::Zero
-    }
-    Wait-Until 'the wizard to finish' {
-        $wizard = [UindosillInstallerCheck.Windows]::FindWindow('TWizardForm', "Setup - $id")
-        if ($wizard -eq [IntPtr]::Zero) { return $true }
-        [UindosillInstallerCheck.Windows]::PressForward($wizard)
-        Start-Sleep -Milliseconds 200
-        $false
     }
 }
 
@@ -397,6 +413,7 @@ function Reset-Install([switch] $Empty) {
 function Test-Case([string] $Name, [scriptblock] $Body, [switch] $Empty) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $problem = $null
+    $log = @()
     try {
         Reset-Install -Empty:$Empty
         & $Body
@@ -407,9 +424,10 @@ function Test-Case([string] $Name, [scriptblock] $Body, [switch] $Empty) {
         foreach ($process in Get-Process -Id $script:started -ErrorAction SilentlyContinue) {
             if ($process.Path -like "$home_\*") { $process.Kill($true) }
         }
+        if ($script:lastLog -and (Test-Path -LiteralPath $script:lastLog)) { $log = @(Get-Content -LiteralPath $script:lastLog -Tail 15) }
     }
     $script:started = @()
-    [pscustomobject]@{ group = $Group; name = $Name; error = $problem; seconds = $watch.Elapsed.TotalSeconds }
+    [pscustomobject]@{ group = $Group; name = $Name; error = $problem; log = $log; seconds = $watch.Elapsed.TotalSeconds }
 }
 
 switch ($Group) {
@@ -453,9 +471,10 @@ switch ($Group) {
             Assert-Removed
         }
         Test-Case 'interactive install offers to open the app' -Empty {
-            $setup = Start-Program (Join-Path $home_ 'setup/new.exe') '/SP-', (New-Log 'interactive')
-            Close-Wizard
+            $setup = Start-Program (Join-Path $home_ 'setup/wizard.exe') '/SP-', (New-Log 'interactive')
             Assert-Code (Wait-Program $setup) 0
+            $pressed = [regex]::Matches((Read-Log), 'Wizard button: &?(\w+)').ForEach({ $_.Groups[1].Value }) -join ', '
+            Assert ($pressed -eq 'Next, Install, Finish') "The wizard went through these buttons: $pressed."
             Assert-Installed 'new'
             Wait-Until 'the app to open' { [IO.File]::ReadAllText($launches) -eq "launched `n" }
         }

@@ -185,13 +185,31 @@ jobs:
           "compiler=$compiler" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Exercise installer recovery
+        id: recovery
         shell: pwsh
         timeout-minutes: 5
         env:
           INNO_SETUP_COMPILER: ${{ steps.inno.outputs.compiler }}
+          RECOVERY_TEMP: ${{ runner.temp }}/uindosill-recovery
         run: |
+          New-Item -ItemType Directory -Path $env:RECOVERY_TEMP -Force | Out-Null
+          $env:TEMP = $env:RECOVERY_TEMP
+          $env:TMP = $env:RECOVERY_TEMP
           pwsh -NoProfile -File scripts/check-installer-recovery.ps1 -InnoSetupCompiler $env:INNO_SETUP_COMPILER
           if ($LASTEXITCODE -ne 0) { throw 'The installer recovery smoke failed.' }
+
+      - name: Retain failed installer recovery logs
+        if: failure() && steps.recovery.conclusion == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-recovery-${{ needs.prepare.outputs.version }}
+          path: |
+            ${{ runner.temp }}/uindosill-recovery/uindosill-installer-check-*/upgrade/*.log
+            ${{ runner.temp }}/uindosill-recovery/uindosill-installer-check-*/blocked/*.log
+            ${{ runner.temp }}/uindosill-recovery/uindosill-installer-check-*/recovery/*.log
+            ${{ runner.temp }}/uindosill-recovery/uindosill-installer-check-*/foreign/*.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       # Use a fresh process and the product's NativeLibrary.TryLoad overload. A runner SDK must
       # not hide libmpv's required Vulkan loader: the probe checks the loaded sibling's path.
