@@ -84,6 +84,47 @@ function Score-AnswerRecallQuestion {
     }
 }
 
+function Invoke-RetrieveCli {
+    param([string] $Executable, [string[]] $Arguments)
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $Executable
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    foreach ($arg in $Arguments) { $null = $psi.ArgumentList.Add($arg) }
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $psi
+    try {
+        if (-not $process.Start()) { throw "Could not start $Executable." }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Stdout   = $stdoutTask.GetAwaiter().GetResult()
+            Stderr   = $stderrTask.GetAwaiter().GetResult()
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function Test-LegacyMultiTopRejection {
+    param([int] $ExitCode, [string] $Stdout, [string] $Stderr, [int[]] $Depths, [string] $DepthArg)
+    # Match only the exact exit-2 usage error emitted by pre-multi-depth `uindosill retrieve`
+    # when every requested depth is already a valid integer in 1..1000. Any other usage,
+    # runtime, or model failure must propagate without retrying.
+    if ($ExitCode -ne 2 -or $Depths.Count -le 1) { return $false }
+    if (@($Depths | Where-Object { $_ -lt 1 -or $_ -gt 1000 }).Count -gt 0) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace($Stdout) -or [string]::IsNullOrWhiteSpace($Stderr)) { return $false }
+    $expected = "--top needs an integer between 1 and 1000, got '$DepthArg'."
+    return $Stderr.Trim() -ceq $expected
+}
+
 function Measure-AnswerRecall {
     param([int[]] $Depths, [int] $PrimaryDepth, [string] $Selection, [string] $Executable)
     $legacyKinds = @('pointed', 'paraphrase', 'who-said')
@@ -101,28 +142,60 @@ function Measure-AnswerRecall {
     $uniqueDepths = @($Depths | Select-Object -Unique)
     if ($eligible.Count -eq 0 -or $uniqueDepths.Count -eq 0 -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) { return }
 
+    function New-RetrieveArgs([string] $TopArg) {
+        $argsList = @('retrieve', $TranscriptPath, '--json', '-k', $TopArg)
+        if ($Selection -eq 'bm25') { $argsList += '--bm25' }
+        foreach ($q in $eligible) { $argsList += @('-q', [string]$q.question) }
+        return , $argsList
+    }
+
     # Pass all requested depths in one `uindosill retrieve` invocation so transcript parsing,
     # windowing, BM25 indexing, and optional local embedding preparation run once instead of N times.
-    $retrieveArgs = @('retrieve', $TranscriptPath, '--json', '-k', ($uniqueDepths -join ','))
-    if ($Selection -eq 'bm25') { $retrieveArgs += '--bm25' }
-    foreach ($q in $eligible) { $retrieveArgs += @('-q', [string]$q.question) }
-    $retrieved = (& $Executable @retrieveArgs) -join [Environment]::NewLine
-    if ($LASTEXITCODE -ne 0) { throw "uindosill retrieve exited $LASTEXITCODE; recall cannot be scored." }
-    $retrievedDoc = $retrieved | ConvertFrom-Json
+    $depthArg = $uniqueDepths -join ','
+    $run = Invoke-RetrieveCli -Executable $Executable -Arguments (New-RetrieveArgs $depthArg)
+    $depthBlocks = @()
+    $windowCount = $null
 
-    if ($uniqueDepths.Count -eq 1) {
-        if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $uniqueDepths[0] -or
-            @($retrievedDoc.results).Count -ne $eligible.Count) {
-            throw 'uindosill retrieve did not report the requested selector, depth and question count.'
+    if ($run.ExitCode -eq 0) {
+        if (-not [string]::IsNullOrEmpty($run.Stderr)) { [Console]::Error.Write($run.Stderr) }
+        $retrievedDoc = $run.Stdout | ConvertFrom-Json
+        $windowCount = [int]$retrievedDoc.windows
+        if ($uniqueDepths.Count -eq 1) {
+            if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $uniqueDepths[0] -or
+                @($retrievedDoc.results).Count -ne $eligible.Count) {
+                throw 'uindosill retrieve did not report the requested selector, depth and question count.'
+            }
+            $depthBlocks = @([pscustomobject]@{ top = [int]$retrievedDoc.top; results = @($retrievedDoc.results) })
         }
-        $depthBlocks = @([pscustomobject]@{ top = [int]$retrievedDoc.top; results = @($retrievedDoc.results) })
+        else {
+            $rawDepths = @(Get-Prop $retrievedDoc 'depths' @())
+            if ($retrievedDoc.selection -ne $Selection -or $rawDepths.Count -ne $uniqueDepths.Count) {
+                throw 'uindosill retrieve did not report the requested selector and depths.'
+            }
+            $depthBlocks = $rawDepths
+        }
+    }
+    elseif (Test-LegacyMultiTopRejection -ExitCode $run.ExitCode -Stdout $run.Stdout -Stderr $run.Stderr -Depths $uniqueDepths -DepthArg $depthArg) {
+        # Archived/baseline CLI builds (passed via -CliPath) only accept one -k integer per call.
+        # Fall back to one invocation per depth only for that exact usage error.
+        $collected = [System.Collections.Generic.List[object]]::new()
+        foreach ($depth in $uniqueDepths) {
+            $singleRun = Invoke-RetrieveCli -Executable $Executable -Arguments (New-RetrieveArgs ([string]$depth))
+            if (-not [string]::IsNullOrEmpty($singleRun.Stderr)) { [Console]::Error.Write($singleRun.Stderr) }
+            if ($singleRun.ExitCode -ne 0) { throw "uindosill retrieve exited $($singleRun.ExitCode); recall cannot be scored." }
+            $singleDoc = $singleRun.Stdout | ConvertFrom-Json
+            if ($singleDoc.selection -ne $Selection -or [int]$singleDoc.top -ne $depth -or
+                @($singleDoc.results).Count -ne $eligible.Count) {
+                throw 'uindosill retrieve did not report the requested selector, depth and question count.'
+            }
+            if ($null -eq $windowCount) { $windowCount = [int]$singleDoc.windows }
+            $collected.Add([pscustomobject]@{ top = [int]$singleDoc.top; results = @($singleDoc.results) })
+        }
+        $depthBlocks = $collected.ToArray()
     }
     else {
-        $rawDepths = @(Get-Prop $retrievedDoc 'depths' @())
-        if ($retrievedDoc.selection -ne $Selection -or $rawDepths.Count -ne $uniqueDepths.Count) {
-            throw 'uindosill retrieve did not report the requested selector and depths.'
-        }
-        $depthBlocks = $rawDepths
+        if (-not [string]::IsNullOrEmpty($run.Stderr)) { [Console]::Error.Write($run.Stderr) }
+        throw "uindosill retrieve exited $($run.ExitCode); recall cannot be scored."
     }
 
     $byDepth = [ordered]@{}
@@ -151,7 +224,7 @@ function Measure-AnswerRecall {
         }
         $byDepth[[string]$depth] = [ordered]@{
             selection = $Selection; scope = 'standalone-retrieval-mode'; k = $depth
-            windows = [int]$retrievedDoc.windows; byKind = $byKind
+            windows = $windowCount; byKind = $byKind
             overallHits = @($scored | Where-Object hit).Count; overallOf = $scored.Count
             allRequiredHits = @($scored | Where-Object allRequired).Count
             meanFractionCovered = ($scored | Measure-Object -Property fractionCovered -Average).Average
