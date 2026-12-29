@@ -223,7 +223,9 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
     {
         if (segment.SampleRate == 16000) return segment.Samples;
         var resampler = new Resampler(segment.SampleRate);
-        var samples = new List<float>();
+
+        // One output for every input position before the end, so this is exact to within one.
+        var samples = new List<float>((int)(segment.Samples.Length * 16000L / segment.SampleRate) + 1);
         resampler.Process(segment.Samples.Span, samples);
         resampler.Complete(samples);
         return samples.ToArray();
