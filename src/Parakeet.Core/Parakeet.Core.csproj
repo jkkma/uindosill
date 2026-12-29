@@ -24,7 +24,9 @@
     If you think you need a package here, you almost certainly want an interface here and
     the package in the project that implements it.
   -->
-  <Target Name="EnsureCoreHasNoPackageDependencies" BeforeTargets="Build">
+  <!-- BeforeTargets="Restore;BeforeBuild" stops a violation before NuGet restores the
+       forbidden package or Roslyn compiles Core, and still fires on no-restore builds. -->
+  <Target Name="EnsureCoreHasNoPackageDependencies" BeforeTargets="Restore;BeforeBuild">
     <Error Condition="'@(PackageReference)' != ''"
            Text="Parakeet.Core must have zero NuGet dependencies (found: @(PackageReference)). Put the dependency behind an interface in Core and implement it elsewhere." />
     <Error Condition="'@(ProjectReference)' != ''"
