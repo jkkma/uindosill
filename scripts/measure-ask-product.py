@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,12 @@ CPU_RAM_COMFORT_MULTIPLIER = 2.0
 GPU_HOST_RAM_WARN_BYTES = 2 * GIB
 DRAFT_PREFIX = "mtp-"
 DRAFT_EXTENSION = ".gguf"
+# Measured on the whole process. Arms that share a process all report the same values.
+PROCESS_WIDE_FIELDS = (
+    "sampledProcessTreePeakRssBytes", "sampledProcessTreePeakSwapBytes",
+    "hostMemAvailableBytesBefore", "hostMemAvailableBytesAfter",
+    "hostSwapUsedBytesBefore", "hostSwapUsedBytesAfter", "hostSwapDeltaBytes",
+)
 
 
 def read_json(path):
@@ -239,37 +246,41 @@ def host_memory_info(meminfo=Path("/proc/meminfo")):
     return None
 
 
+def arm_label(arm):
+    return f"arm-{arm['number']:02}"
+
+
 def plan_arms(models, modes, depths):
-    """Build deduplicated arms; WholeTranscript ignores EvidenceWindows depth."""
-    unique_models = list(dict.fromkeys(models)) if models else [None]
-    unique_modes = list(dict.fromkeys(modes)) if modes else ["Automatic"]
-    unique_depths = list(dict.fromkeys(depths)) if depths else [4, 6, 8]
-    arms = []
-    deduplicated = []
-    number = 0
-    for model in unique_models:
-        for mode in unique_modes:
-            if mode == "WholeTranscript" and len(unique_depths) > 1:
-                chosen = max(unique_depths)
-                for skipped in unique_depths:
-                    if skipped != chosen:
-                        deduplicated.append({
-                            "model": str(model) if model else None,
-                            "mode": mode,
-                            "depth": skipped,
-                            "reason": "WholeTranscript ignores EvidenceWindows depth",
-                        })
-                arm_depths = [chosen]
-            else:
-                arm_depths = unique_depths
-            for depth in arm_depths:
-                number += 1
-                arms.append({"number": number, "model": model, "mode": mode, "depth": depth})
-    return arms, deduplicated
+    """Number the distinct arms, and list each requested arm that repeats one of them."""
+    depths = depths or [4, 6, 8]
+    planned = {}
+    requested = []
+    for model, mode, depth in itertools.product(models or [None], modes or ["Automatic"], depths):
+        # The app reads the evidence depth only when it retrieves, never for a whole transcript.
+        effective = max(depths) if mode == "WholeTranscript" else depth
+        key = (model, mode, effective)
+        requested.append((key, depth))
+        if key not in planned:
+            planned[key] = {"number": len(planned) + 1, "model": model, "mode": mode, "depth": effective}
+    omitted = []
+    ran = set()
+    for key, depth in requested:
+        arm = planned[key]
+        if depth == arm["depth"] and key not in ran:
+            ran.add(key)
+            continue
+        omitted.append({
+            "model": str(arm["model"]) if arm["model"] else None,
+            "mode": arm["mode"],
+            "depth": depth,
+            "coveredBy": arm_label(arm),
+            "reason": "repeated selector" if depth == arm["depth"] else "WholeTranscript ignores evidence depth",
+        })
+    return list(planned.values()), omitted
 
 
 def group_arm_batches(arms, *, batch_per_model=True):
-    """Group contiguous arms sharing the same model so a loaded engine can be reused."""
+    """Group contiguous arms sharing the same model so they can run in one process."""
     if not batch_per_model:
         return [[arm] for arm in arms]
     batches = []
@@ -290,10 +301,27 @@ def supports_batched_arms(repo):
     return "ArmConfig" in text and "config.Arms" in text
 
 
+def _restore_succeeded(project):
+    # A failed restore also writes project.assets.json. Only project.nuget.cache records the outcome.
+    try:
+        return ((project / "obj/project.assets.json").is_file()
+                and read_json(project / "obj/project.nuget.cache").get("success") is True)
+    except (OSError, ValueError):
+        return False
+
+
 def needs_restore(repo):
     root = Path(repo)
-    assets = root / PROJECT / "obj" / "project.assets.json"
-    if not assets.is_file():
+    project = root / PROJECT
+    if not _restore_succeeded(project):
+        return True
+    assets = project / "obj/project.assets.json"
+    try:
+        libraries = read_json(assets).get("libraries", {}).values()
+    except (OSError, ValueError):
+        return True
+    references = [project / library["path"] for library in libraries if library.get("type") == "project"]
+    if not all(_restore_succeeded(reference.parent) for reference in references):
         return True
     assets_mtime = assets.stat().st_mtime
     inputs = [
@@ -302,22 +330,16 @@ def needs_restore(repo):
         root / "Directory.Build.targets",
         root / "Directory.Packages.props",
         root / "tests" / "Directory.Build.props",
-        *(root / PROJECT).glob("*.csproj"),
+        *project.glob("*.csproj"),
         *root.glob("src/*/*.csproj"),
     ]
-    for path in inputs:
-        if path.is_file() and path.stat().st_mtime > assets_mtime:
-            return True
-    return False
+    return any(path.is_file() and path.stat().st_mtime > assets_mtime for path in inputs)
 
 
 def resolve_test_command(repo, dotnet_exe):
-    """Prefer the compiled xUnit v3 executable to avoid dotnet test / VSTest wrapper overhead."""
-    out_dir = Path(repo) / PROJECT / "bin" / "Release" / "net10.0"
-    apphost = out_dir / (f"{TEST_ASSEMBLY}.exe" if os.name == "nt" else TEST_ASSEMBLY)
-    if apphost.is_file() and (os.name == "nt" or os.access(apphost, os.X_OK)):
-        return [str(apphost), "-method", TEST_METHOD], "xunit-direct"
-    dll = out_dir / f"{TEST_ASSEMBLY}.dll"
+    """Run the compiled xUnit v3 assembly directly to avoid dotnet test / VSTest wrapper overhead."""
+    # The apphost beside it starts no faster, and cannot find a runtime that is only on PATH.
+    dll = Path(repo) / PROJECT / "bin" / "Release" / "net10.0" / f"{TEST_ASSEMBLY}.dll"
     if dll.is_file():
         return [dotnet_exe, "exec", str(dll), "-method", TEST_METHOD], "dotnet-exec"
     return [dotnet_exe, "test", PROJECT, "-c", "Release", "--no-build", "--no-restore", "--filter", FILTER], "dotnet-test"
@@ -440,7 +462,7 @@ def linux_rss_bytes(pid, proc=Path("/proc")):
     return None if sample is None else sample[0]
 
 
-def run_logged(args, cwd, env, log, sample=False):
+def run_logged(args, cwd, env, log, sample=False, check=True):
     clock = time.monotonic()
     peak_rss = None
     peak_swap = None
@@ -460,10 +482,11 @@ def run_logged(args, cwd, env, log, sample=False):
                     except subprocess.TimeoutExpired:
                         continue
             code = child.wait()
-    if code:
+    if code and check:
         raise RuntimeError(f"Command exited {code}. See {log}")
     host_after = host_memory_info() if sample else None
     meta = {
+        "exitCode": code,
         "elapsedSeconds": time.monotonic() - clock,
         "sampledProcessTreePeakRssBytes": peak_rss,
         "sampledProcessTreePeakSwapBytes": peak_swap,
@@ -531,6 +554,14 @@ def annotate(turn, segment_count):
     turn["repeatedSectionRequests"] = len(key) - len(set(key)) if key else None
     turn["expectedOutcome"] = "abstain" if turn["gold"].get("abstain") else "answerable" if facts else "diagnostic"
     return turn
+
+
+def read_arm_report(path):
+    """Read an arm's raw report, or None if its process stopped before writing all of it."""
+    try:
+        return read_json(path)
+    except (OSError, ValueError):
+        return None
 
 
 def process_report(path, metadata):
@@ -623,7 +654,9 @@ def main():
     parser.add_argument("--expert-placement", choices=("Automatic", "SystemMemory", "Device"), default="Automatic")
     parser.add_argument("--no-build", action="store_true", help="use the existing Release build of App.Tests")
     parser.add_argument("--force-restore", action="store_true", help="run dotnet restore even when project.assets.json is up to date")
-    parser.add_argument("--fresh-process-per-arm", action="store_true", help="run each arm in its own process instead of reusing a loaded engine across modes/depths")
+    sharing = parser.add_mutually_exclusive_group()
+    sharing.add_argument("--fresh-process-per-arm", action="store_true", help="run each scripted arm in its own process; --model arms already do unless --reuse-loaded-model is set")
+    sharing.add_argument("--reuse-loaded-model", action="store_true", help="keep each --model loaded across its modes and depths; later arms start with a warm engine and prompt cache, so do not compare their timings")
     parser.add_argument("--preflight", action="store_true", help="validate inputs, check RAM feasibility, and print planned arms without building or running")
     parser.add_argument("--hash-models", action="store_true", help="compute SHA-256 digests of requested model and draft GGUF files")
     parser.add_argument("--min-available-ram-gib", type=float, help="override the minimum host MemAvailable (GiB) required before running live model arms")
@@ -633,6 +666,8 @@ def main():
     args = parser.parse_args()
     if args.min_available_ram_gib is not None and args.min_available_ram_gib <= 0:
         parser.error("--min-available-ram-gib must be positive")
+    if args.reuse_loaded_model and not args.model:
+        parser.error("--reuse-loaded-model requires --model")
     server = None
     if args.model:
         if not args.server_root or not all(p.is_file() and p.suffix.lower() == ".gguf" for p in args.model):
@@ -646,9 +681,15 @@ def main():
 
     try:
         _, selected_cases = select_conversations(args.case)
-        planned_arms, deduplicated = plan_arms(args.model, args.mode, args.depth)
+        planned_arms, omitted = plan_arms(args.model, args.mode, args.depth)
         repo = args.repo.resolve()
-        can_batch = not args.fresh_process_per_arm and supports_batched_arms(repo)
+        # llama-server keeps its prompt cache while it runs, and arms repeat most of each other's
+        # prompts. Live arms share a process only on request, so no arm is timed on a warm server.
+        want_batch = args.reuse_loaded_model if args.model else not args.fresh_process_per_arm
+        can_batch = want_batch and supports_batched_arms(repo)
+        if args.reuse_loaded_model and not can_batch:
+            raise ValueError(f"The lab test in {repo / PROJECT} cannot run several arms in one process. "
+                             "Copy the current AskProductEvaluationTests.cs there, or drop --reuse-loaded-model.")
         batches = group_arm_batches(planned_arms, batch_per_model=can_batch)
         preflight = evaluate_memory_preflight(
             args.model, backend=args.backend, draft=args.draft, min_available_ram_gib=args.min_available_ram_gib,
@@ -670,11 +711,11 @@ def main():
                         entry["draftModelSha256"] = sha256_file(Path(entry["draftModel"]))
             preflight["cases"] = [case["id"] for case in selected_cases]
             preflight["arms"] = [
-                {"arm": f"arm-{arm['number']:02}", "model": str(arm["model"].resolve()) if arm["model"] else None,
+                {"arm": arm_label(arm), "model": str(arm["model"].resolve()) if arm["model"] else None,
                  "mode": arm["mode"], "depth": arm["depth"]}
                 for arm in planned_arms
             ]
-            preflight["deduplicated"] = deduplicated
+            preflight["deduplicated"] = omitted
             preflight["processBatches"] = len(batches)
             preflight["batchedPerModel"] = can_batch
             print(json.dumps(preflight, indent=2))
@@ -696,11 +737,20 @@ def main():
             raise RuntimeError("Memory preflight failed before build/launch:\n" + "\n".join(preflight["blockers"]))
         for warning in preflight["warnings"]:
             print(f"warning: {warning}", file=sys.stderr)
+        for skipped in omitted:
+            print(f"note: skipped {skipped['mode']} depth {skipped['depth']}, covered by {skipped['coveredBy']}: "
+                  f"{skipped['reason']}", file=sys.stderr)
+        if args.reuse_loaded_model and len(batches) < len(planned_arms):
+            print("warning: arms after the first for each model reuse its loaded engine and prompt cache. "
+                  "Do not compare their load, elapsed or first-content times.", file=sys.stderr)
+        if want_batch and not can_batch and len(planned_arms) > 1:
+            print(f"note: the lab test in {repo} runs one arm per process. For matching timings, "
+                  "pass --fresh-process-per-arm to the run you compare it with.", file=sys.stderr)
 
         if args.output:
             resolved_output = args.output.resolve()
             for arm in planned_arms:
-                existing = resolved_output / f"arm-{arm['number']:02}" / "results.json"
+                existing = resolved_output / arm_label(arm) / "results.json"
                 if existing.exists():
                     raise ValueError(f"Result already exists at {existing}. Choose a new --output path.")
             output = resolved_output
@@ -732,12 +782,13 @@ def main():
 
         index = []
         failed = []
+        stopped = None
         for batch_index, batch in enumerate(batches, 1):
             model = batch[0]["model"]
             model_resolved = str(model.resolve()) if model else None
             arm_specs = []
             for arm_item in batch:
-                arm_dir = output / f"arm-{arm_item['number']:02}"
+                arm_dir = output / arm_label(arm_item)
                 arm_dir.mkdir(exist_ok=True)
                 results = arm_dir / "results.json"
                 if results.exists():
@@ -770,21 +821,28 @@ def main():
 
             write_json(manifest_path, manifest_payload)
             env["UINDOSILL_ASK_EVAL_MANIFEST"] = str(manifest_path)
-            batch_process = run_logged(test_command, repo, env, log_path, sample=True)
+            batch_process = run_logged(test_command, repo, env, log_path, sample=True, check=False)
+            if batch_process["exitCode"]:
+                stopped = f"Command exited {batch_process['exitCode']}. See {log_path}"
             if shared_process:
                 batch_log_text = log_path.read_text(encoding="utf-8", errors="replace")
                 for _, arm_dir, _ in arm_specs:
                     (arm_dir / "test.log").write_text(batch_log_text, encoding="utf-8")
 
-            for arm_item, arm_dir, results in arm_specs:
-                if not results.exists():
-                    raise RuntimeError(f"Lab produced no result. See {arm_dir / 'test.log'}")
-                raw_report = read_json(results)
+            for position, (arm_item, arm_dir, results) in enumerate(arm_specs, 1):
+                raw_report = read_arm_report(results)
+                if raw_report is None:
+                    stopped = stopped or (
+                        f"Lab produced no result for {arm_label(arm_item)}. See {arm_dir / 'test.log'}"
+                        + (". If the Release build predates this lab test, run without --no-build" if args.no_build else ""))
+                    continue
                 arm_elapsed = raw_report.get("armElapsedSeconds")
                 process = dict(batch_process)
                 process["runner"] = runner_name
                 process["sharedProcess"] = shared_process
                 process["batchArmCount"] = len(arm_specs)
+                process["batchArmPosition"] = position
+                process["batchWideFields"] = [name for name in PROCESS_WIDE_FIELDS if shared_process and name in process]
                 if arm_elapsed is not None:
                     process["armElapsedSeconds"] = arm_elapsed
                     if shared_process:
@@ -812,8 +870,24 @@ def main():
                 if args.verify:
                     failed.extend(f"{results} {key}" for key in verify_candidate(report))
                 index.append({"results": str(results), "model": report["model"], "mode": arm_item["mode"],
-                              "depth": arm_item["depth"], "metrics": report["metrics"]})
+                              "depth": arm_item["depth"], "metrics": report["metrics"],
+                              "sharedProcess": shared_process, "batchArmPosition": position,
+                              "omittedDuplicates": [{"depth": skipped["depth"], "reason": skipped["reason"]}
+                                                    for skipped in omitted if skipped["coveredBy"] == arm_label(arm_item)]})
+            if stopped:
+                break
+        if stopped:
+            # index.json always means a complete run.
+            done = {row["results"] for row in index}
+            unfinished = [arm for arm in planned_arms if str(output / arm_label(arm) / "results.json") not in done]
+            partial = output / "index.partial.json"
+            write_json(partial, {"error": stopped, "completed": index, "unfinished": [
+                {"arm": arm_label(arm), "model": str(arm["model"].resolve()) if arm["model"] else None,
+                 "mode": arm["mode"], "depth": arm["depth"]} for arm in unfinished]})
+            raise RuntimeError("\n".join([
+                stopped, f"{len(index)} of {len(planned_arms)} arms finished. See {partial}", *failed]))
         write_json(output / "index.json", index)
+        (output / "index.partial.json").unlink(missing_ok=True)
         print(output / "index.json")
         if failed:
             parser.exit(1, "Product evaluation failures\n" + "\n".join(failed) + "\n")

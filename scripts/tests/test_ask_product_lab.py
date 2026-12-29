@@ -1,8 +1,10 @@
 """Process-tree sampling for the Ask product evaluation."""
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "measure-ask-product.py"
@@ -246,20 +249,30 @@ class ComputeWorkflowTests(unittest.TestCase):
             self.assertIsNone(lab.find_draft_beside(specific_draft))
 
     def test_plan_arms_deduplicates_whole_transcript_and_selectors(self):
-        arms, dedup = lab.plan_arms(None, ["WholeTranscript", "WholeTranscript"], None)
+        arms, omitted = lab.plan_arms(None, ["WholeTranscript"], None)
         self.assertEqual([(a["mode"], a["depth"]) for a in arms], [("WholeTranscript", 8)])
-        self.assertEqual(len(dedup), 2)
+        self.assertEqual([(o["depth"], o["coveredBy"], o["reason"]) for o in omitted], [
+            (4, "arm-01", "WholeTranscript ignores evidence depth"),
+            (6, "arm-01", "WholeTranscript ignores evidence depth"),
+        ])
 
-        mixed_arms, mixed_dedup = lab.plan_arms(
+        # Every requested combination either runs or is listed with the arm that covers it.
+        arms, omitted = lab.plan_arms(
             [Path("a.gguf"), Path("a.gguf")],
             ["Automatic", "WholeTranscript"],
-            [4, 6, 8, 8],
+            [8, 4, 8],
         )
         self.assertEqual(
-            [(a["number"], a["mode"], a["depth"]) for a in mixed_arms],
-            [(1, "Automatic", 4), (2, "Automatic", 6), (3, "Automatic", 8), (4, "WholeTranscript", 8)],
+            [(a["number"], a["mode"], a["depth"]) for a in arms],
+            [(1, "Automatic", 8), (2, "Automatic", 4), (3, "WholeTranscript", 8)],
         )
-        self.assertEqual(len(mixed_dedup), 2)
+        self.assertEqual(len(arms) + len(omitted), 2 * 2 * 3)
+        self.assertEqual({(o["mode"], o["depth"], o["coveredBy"], o["reason"]) for o in omitted}, {
+            ("Automatic", 8, "arm-01", "repeated selector"),
+            ("Automatic", 4, "arm-02", "repeated selector"),
+            ("WholeTranscript", 8, "arm-03", "repeated selector"),
+            ("WholeTranscript", 4, "arm-03", "WholeTranscript ignores evidence depth"),
+        })
 
     def test_group_arm_batches_groups_per_model_or_isolates_per_arm(self):
         arms, _ = lab.plan_arms([Path("a.gguf"), Path("b.gguf")], ["Automatic", "WholeTranscript"], [4, 8])
@@ -305,27 +318,50 @@ class ComputeWorkflowTests(unittest.TestCase):
             self.assertTrue(gpu["feasible"])
             self.assertEqual(gpu["warnings"], [])
 
-    def test_needs_restore_detects_missing_fresh_and_stale_assets(self):
+    def test_needs_restore_detects_missing_stale_and_failed_restores(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            (repo / "Directory.Packages.props").write_text("<Project />", encoding="utf-8")
+            packages = repo / "Directory.Packages.props"
+            packages.write_text("<Project />", encoding="utf-8")
+            os.utime(packages, (1000, 1000))
             project = repo / lab.PROJECT
-            (project / "obj").mkdir(parents=True)
-            csproj = project / "Parakeet.App.Tests.csproj"
-            csproj.write_text("<Project />", encoding="utf-8")
+            reference = repo / "src/Parakeet.App"
+
+            def restored(folder, success=True, libraries=None):
+                (folder / "obj").mkdir(parents=True, exist_ok=True)
+                assets = folder / "obj/project.assets.json"
+                assets.write_text(json.dumps({"libraries": libraries or {}}), encoding="utf-8")
+                os.utime(assets, (2000, 2000))
+                (folder / "obj/project.nuget.cache").write_text(json.dumps({"success": success}), encoding="utf-8")
+
+            def restore_tests(success=True):
+                restored(project, success, {
+                    "Uindosill/1.0.0": {"type": "project", "path": "../../src/Parakeet.App/Parakeet.App.csproj"},
+                    "xunit.v3/3.2.2": {"type": "package", "path": "xunit.v3/3.2.2"},
+                })
 
             self.assertTrue(lab.needs_restore(repo))
-            assets = project / "obj" / "project.assets.json"
-            assets.write_text("{}", encoding="utf-8")
-            os.utime(repo / "Directory.Packages.props", (1000, 1000))
-            os.utime(csproj, (1000, 1000))
-            os.utime(assets, (2000, 2000))
+            restore_tests()
+            self.assertTrue(lab.needs_restore(repo), "a referenced project has no assets")
+            restored(reference)
             self.assertFalse(lab.needs_restore(repo))
 
-            os.utime(repo / "Directory.Packages.props", (3000, 3000))
-            self.assertTrue(lab.needs_restore(repo))
+            os.utime(packages, (3000, 3000))
+            self.assertTrue(lab.needs_restore(repo), "an input is newer than the assets")
+            os.utime(packages, (1000, 1000))
 
-    def test_resolve_test_command_prefers_direct_apphost_then_dll_then_dotnet_test(self):
+            # NuGet writes fresh assets even when a package could not be found.
+            restore_tests(success=False)
+            self.assertTrue(lab.needs_restore(repo), "the last restore failed")
+            restore_tests()
+            restored(reference, success=False)
+            self.assertTrue(lab.needs_restore(repo), "a referenced project's last restore failed")
+            restored(reference)
+            self.assertFalse(lab.needs_restore(repo))
+            (project / "obj/project.nuget.cache").write_text("{", encoding="utf-8")
+            self.assertTrue(lab.needs_restore(repo), "the restore outcome is unreadable")
+
+    def test_resolve_test_command_runs_the_assembly_through_dotnet(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
             out_dir = repo / lab.PROJECT / "bin" / "Release" / "net10.0"
@@ -335,19 +371,15 @@ class ComputeWorkflowTests(unittest.TestCase):
             self.assertEqual(runner, "dotnet-test")
             self.assertEqual(cmd[:2], ["dotnet", "test"])
 
+            # An apphost needs DOTNET_ROOT or a registered install, so it is never launched directly.
+            for name in ("Parakeet.App.Tests", "Parakeet.App.Tests.exe"):
+                (out_dir / name).write_bytes(b"bin")
+                (out_dir / name).chmod(0o755)
             dll = out_dir / "Parakeet.App.Tests.dll"
             dll.write_bytes(b"dll")
             cmd, runner = lab.resolve_test_command(repo, "dotnet")
             self.assertEqual(runner, "dotnet-exec")
             self.assertEqual(cmd[:3], ["dotnet", "exec", str(dll)])
-
-            apphost = out_dir / ("Parakeet.App.Tests.exe" if os.name == "nt" else "Parakeet.App.Tests")
-            apphost.write_bytes(b"bin")
-            if os.name != "nt":
-                apphost.chmod(0o755)
-            cmd, runner = lab.resolve_test_command(repo, "dotnet")
-            self.assertEqual(runner, "xunit-direct")
-            self.assertEqual(cmd[0], str(apphost))
 
     def test_preflight_cli_reports_hashes_plan_and_fails_fast_without_side_effects(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -378,7 +410,8 @@ class ComputeWorkflowTests(unittest.TestCase):
             self.assertFalse(payload["feasible"])
             self.assertEqual(len(payload["arms"]), 4)
             self.assertEqual(len(payload["deduplicated"]), 2)
-            self.assertEqual(payload["processBatches"], 1)
+            self.assertEqual(payload["processBatches"], 4)
+            self.assertFalse(payload["batchedPerModel"])
             self.assertEqual(payload["models"][0]["modelSha256"], hashlib.sha256(b"synthetic-model").hexdigest())
             self.assertEqual(payload["models"][0]["draftModelSha256"], hashlib.sha256(b"synthetic-draft").hexdigest())
             self.assertEqual(payload["server"]["sha256"], hashlib.sha256(b"synthetic-server").hexdigest())
@@ -390,11 +423,15 @@ class ComputeWorkflowTests(unittest.TestCase):
             self.assertEqual(allowed.returncode, 0, allowed.stderr)
             self.assertFalse(unused_out.exists())
 
+            reused = subprocess.run(
+                [*base, "--allow-low-memory", "--reuse-loaded-model"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(reused.returncode, 0, reused.stderr)
+            self.assertEqual(json.loads(reused.stdout)["processBatches"], 1)
+
     def test_batched_scripted_arms_match_fresh_process_arms(self):
-        apphost = REPO_ROOT / lab.PROJECT / "bin" / "Release" / "net10.0" / (
-            "Parakeet.App.Tests.exe" if os.name == "nt" else "Parakeet.App.Tests"
-        )
-        if not apphost.is_file():
+        if not (REPO_ROOT / lab.PROJECT / "bin/Release/net10.0/Parakeet.App.Tests.dll").is_file():
             self.skipTest("Requires a Release build of Parakeet.App.Tests")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -418,10 +455,138 @@ class ComputeWorkflowTests(unittest.TestCase):
                 f_rep = json.loads(Path(f_row["results"]).read_text(encoding="utf-8"))
                 self.assertTrue(b_rep["process"]["sharedProcess"])
                 self.assertFalse(f_rep["process"]["sharedProcess"])
-                self.assertEqual(b_rep["process"]["runner"], "xunit-direct")
+                self.assertEqual(b_rep["process"]["runner"], "dotnet-exec")
                 self.assertTrue((Path(b_row["results"]).parent / "test.log").is_file())
                 for b_conv, f_conv in zip(b_rep["conversations"], f_rep["conversations"]):
                     for b_turn, f_turn in zip(b_conv["turns"], f_conv["turns"]):
                         self.assertEqual(b_turn["disposition"], f_turn["disposition"])
                         self.assertEqual(b_turn["playableCitationFactCoverage"], f_turn["playableCitationFactCoverage"])
                         self.assertEqual(b_turn["historyMatches"], f_turn["historyMatches"])
+
+
+FAKE_RUNNER = """
+import json, os, sys
+manifest = json.load(open(os.environ["UINDOSILL_ASK_EVAL_MANIFEST"], encoding="utf-8"))
+for arm in manifest.get("arms") or [manifest]:
+    with open(arm["resultsPath"], "w", encoding="utf-8") as results:
+        if str(arm["depth"]) == os.environ.get("FAKE_STOP_AT"):
+            results.write('{"model"')
+            sys.exit(3)
+        json.dump({"model": {"file": manifest["modelPath"], "backend": "Cpu"}, "depth": arm["depth"],
+                   "mode": arm["mode"], "armElapsedSeconds": 0.01, "conversations": [], "engineLoads": []}, results)
+"""
+
+
+class ArmProcessTests(unittest.TestCase):
+    """Drive the whole script with a stand-in for the .NET runner, so no model is ever loaded."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.output = self.root / "out"
+        self.runner = self.root / "runner.py"
+        self.runner.write_text(FAKE_RUNNER, encoding="utf-8")
+        self.harness = self.root / lab.PROJECT / "AskProductEvaluationTests.cs"
+        self.harness.parent.mkdir(parents=True)
+        self.harness.write_text("ArmConfig config.Arms", encoding="utf-8")
+        model = self.root / "model.gguf"
+        model.write_bytes(b"model")
+        server = self.root / "llm/cpu" / ("llama-server.exe" if os.name == "nt" else "llama-server")
+        server.parent.mkdir(parents=True)
+        server.write_bytes(b"server")
+        self.live = ("--model", str(model), "--server-root", str(self.root / "llm"), "--allow-low-memory")
+
+    def run_lab(self, *args, stop_at=""):
+        """Run the script and return its exit code, stderr and the number of processes it started."""
+        starts = []
+        run_logged = lab.run_logged
+
+        def counted(*call, **options):
+            starts.append(call)
+            return run_logged(*call, **options)
+
+        argv = [str(SCRIPT), "--no-build", "--repo", str(self.root), "--output", str(self.output), *args]
+        errors = io.StringIO()
+        code = 0
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"FAKE_STOP_AT": stop_at}), \
+                mock.patch.object(lab, "run_logged", counted), \
+                mock.patch.object(lab.shutil, "which", return_value="dotnet"), \
+                mock.patch.object(lab, "resolve_test_command",
+                                  return_value=([sys.executable, str(self.runner)], "fake")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            try:
+                lab.main()
+            except SystemExit as stop:
+                code = stop.code
+        return code, errors.getvalue(), len(starts)
+
+    def read(self, name):
+        return json.loads((self.output / name).read_text(encoding="utf-8"))
+
+    def test_live_arms_get_their_own_process_by_default(self):
+        code, errors, starts = self.run_lab(*self.live)
+        self.assertEqual((code, errors, starts), (0, "", 3))
+        self.assertEqual([row["sharedProcess"] for row in self.read("index.json")], [False] * 3)
+        process = self.read("arm-02/results.json")["process"]
+        self.assertEqual((process["batchArmPosition"], process["batchWideFields"]), (1, []))
+
+    def test_reusing_a_loaded_model_is_explicit_and_labelled(self):
+        code, errors, starts = self.run_lab(*self.live, "--reuse-loaded-model")
+        self.assertEqual((code, starts), (0, 1))
+        self.assertIn("Do not compare", errors)
+        self.assertEqual([(row["sharedProcess"], row["batchArmPosition"]) for row in self.read("index.json")],
+                         [(True, 1), (True, 2), (True, 3)])
+        process = self.read("arm-02/results.json")["process"]
+        self.assertEqual(process["batchWideFields"], [name for name in lab.PROCESS_WIDE_FIELDS if name in process])
+
+    def test_reuse_needs_a_model_and_a_harness_that_supports_it(self):
+        self.assertEqual(self.run_lab("--reuse-loaded-model")[0], 2)
+        self.assertEqual(self.run_lab(*self.live, "--reuse-loaded-model", "--fresh-process-per-arm")[0], 2)
+        self.harness.write_text("an older lab test", encoding="utf-8")
+        code, errors, starts = self.run_lab(*self.live, "--reuse-loaded-model")
+        self.assertEqual((code, starts), (1, 0))
+        self.assertIn("cannot run several arms in one process", errors)
+        self.assertFalse(self.output.exists())
+
+    def test_older_harness_gets_the_same_live_isolation_and_a_scripted_note(self):
+        self.harness.write_text("an older lab test", encoding="utf-8")
+        self.assertEqual(self.run_lab(*self.live), (0, "", 3))
+        self.output = self.root / "scripted"
+        code, errors, starts = self.run_lab()
+        self.assertEqual((code, starts), (0, 3))
+        self.assertIn("runs one arm per process", errors)
+
+    def test_skipped_arms_are_reported_in_a_normal_run(self):
+        code, errors, starts = self.run_lab(*self.live, "--mode", "Automatic", "--mode", "WholeTranscript", "--depth", "4", "--depth", "8")
+        self.assertEqual((code, starts), (0, 3))
+        self.assertIn("skipped WholeTranscript depth 4, covered by arm-03", errors)
+        self.assertEqual([row["omittedDuplicates"] for row in self.read("index.json")],
+                         [[], [], [{"depth": 4, "reason": "WholeTranscript ignores evidence depth"}]])
+
+    def test_a_batch_that_stops_early_keeps_and_reports_finished_arms(self):
+        code, errors, starts = self.run_lab(stop_at="6")
+        self.assertEqual((code, starts), (1, 1))
+        self.assertIn("Command exited 3", errors)
+        self.assertIn("1 of 3 arms finished", errors)
+        self.assertFalse((self.output / "index.json").exists())
+        partial = self.read("index.partial.json")
+        self.assertEqual([Path(row["results"]).parent.name for row in partial["completed"]], ["arm-01"])
+        self.assertEqual([row["arm"] for row in partial["unfinished"]], ["arm-02", "arm-03"])
+        report = self.read("arm-01/results.json")
+        self.assertIn("metrics", report)
+        self.assertEqual(report["process"]["exitCode"], 3)
+
+    def test_separate_processes_stop_at_the_first_failure(self):
+        code, _, starts = self.run_lab(*self.live, stop_at="6")
+        self.assertEqual((code, starts), (1, 2))
+        self.assertEqual([row["arm"] for row in self.read("index.partial.json")["unfinished"]], ["arm-02", "arm-03"])
+
+    def test_a_missing_result_points_at_a_stale_build(self):
+        # A build from before batching reads only the first arm and exits successfully.
+        self.runner.write_text(FAKE_RUNNER.replace('manifest.get("arms") or [manifest]', "[manifest]"), encoding="utf-8")
+        code, errors, _ = self.run_lab()
+        self.assertEqual(code, 1)
+        self.assertIn("Lab produced no result for arm-02", errors)
+        self.assertIn("run without --no-build", errors)
