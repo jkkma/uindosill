@@ -17,41 +17,36 @@ on:
         type: boolean
         default: false
 
+# Serialize this version's draft writes with the separate CUDA download workflow.
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+  cancel-in-progress: false
+
 env:
   DOTNET_NOLOGO: "true"
   DOTNET_CLI_TELEMETRY_OPTOUT: "true"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
 
 jobs:
-  package:
-    runs-on: windows-latest
+  prepare:
+    runs-on: ubuntu-latest
     permissions:
-      contents: write
-
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      already_published: ${{ steps.publication.outputs.already_published }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
-
-      # The bundled Python the installer carries is assembled by scripts/bundle-python.ps1, which
-      # installs the pinned wheels with the HOST interpreter's pip and refuses to run unless that
-      # interpreter is the same feature version as the bundle. `pip install --target` resolves wheels
-      # for whatever is running it, so a 3.13 runner would put cp313 wheels into a cp312 bundle and
-      # the failure would be an ImportError on a user's machine rather than an error here.
-      #
-      # Pinned to 3.12 for that reason, and it must move whenever the version in bundle-python.ps1
-      # does. The runner image's default Python is not relied on: it changes without warning.
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
+          persist-credentials: false
 
       # The dispatch input reaches bash as an environment variable, never as ${{ }} inside the
       # script body: expression substitution happens before the shell parses the line, so an input
       # containing a quote would break the step and one containing a semicolon would run on a
       # runner holding contents: write.
-      - name: The version comes from the tag
+      - name: Validate the requested version and commit
         id: version
         shell: bash
         env:
@@ -66,23 +61,67 @@ jobs:
             version="${REF_NAME#v}"
           fi
 
-          # It becomes a filename and a package version, so it has to look like one.
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::'$version' is not a version this can package (expected 1.2.3 or 1.2.3-rc.1)."
-            exit 1
-          fi
+          python3 scripts/check-release-assets.py --validate-version="$version"
 
           commit=$(git rev-parse --verify HEAD)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           # A hyphen means a prerelease, and GitHub does not infer that from the tag: without it an
           # rc could become Latest and be offered to users of the stable channel.
-          if printf '%s' "$version" | grep -q -- '-'; then
+          if [[ "$version" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "Packaging $version"
+          echo "Checked version $version from $commit."
+
+      - name: Check for a published release
+        if: github.event_name == 'push' || inputs.draft
+        id: publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+          COMMIT_SHA: ${{ steps.version.outputs.commit }}
+          TAG_PUSH: ${{ github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          public=$(jq -c --arg tag "$TAG" 'flatten | map(select(.tag_name == $tag and .draft == false)) |
+            if length > 1 then error("multiple published releases for the tag") else first // empty end' <<< "$releases")
+          if [ -z "$public" ]; then
+            exit 0
+          fi
+          # Promoting a verified immutable draft may create the tag and trigger this workflow.
+          if [ "$TAG_PUSH" = true ] && jq -e --arg commit "$COMMIT_SHA" \
+            '.immutable == true and .target_commitish == $commit' <<< "$public" > /dev/null; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is already immutable and points to $COMMIT_SHA."
+            exit 0
+          fi
+          echo "::error::$TAG is already published. Use a new version."
+          exit 1
+
+  package:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      # The embedded Python and build interpreter must share a feature version so pip selects
+      # wheels that load in the shipped bundle. Pair this with scripts/bundle-python.ps1.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
 
       # This is the only build and test that runs for a tag. ci.yml is `on: push: branches: ["**"]`,
       # and a tag ref matches no branch pattern — so pushing v1.0.0 starts this workflow and nothing
@@ -123,10 +162,19 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: release-test-results-${{ steps.version.outputs.version }}
+          name: release-test-results-${{ needs.prepare.outputs.version }}
           path: "**/TestResults/*.trx"
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Check installer smoke prerequisites
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+            throw 'Installer migration checks require a GitHub-hosted runner.'
+          }
+          pwsh -NoProfile -File scripts/check-installed-release.ps1 -SelfCheck
+          if ($LASTEXITCODE -ne 0) { throw 'The installer smoke self-check failed.' }
 
       - name: Stage the pinned Inno Setup compiler
         id: inno
@@ -135,6 +183,15 @@ jobs:
         run: |
           $compiler = ./scripts/stage-inno-setup.ps1
           "compiler=$compiler" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Exercise installer recovery
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          INNO_SETUP_COMPILER: ${{ steps.inno.outputs.compiler }}
+        run: |
+          pwsh -NoProfile -File scripts/check-installer-recovery.ps1 -InnoSetupCompiler $env:INNO_SETUP_COMPILER
+          if ($LASTEXITCODE -ne 0) { throw 'The installer recovery smoke failed.' }
 
       # Use a fresh process and the product's NativeLibrary.TryLoad overload. A runner SDK must
       # not hide libmpv's required Vulkan loader: the probe checks the loaded sibling's path.
@@ -149,7 +206,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mpv-smoke-${{ steps.version.outputs.version }}
+          name: mpv-smoke-${{ needs.prepare.outputs.version }}
           path: packaging/mpv-smoke.json
           if-no-files-found: ignore
           retention-days: 7
@@ -157,7 +214,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mpv-release-inputs-${{ steps.version.outputs.version }}
+          name: mpv-release-inputs-${{ needs.prepare.outputs.version }}
           path: |
             native/archives/mpv-dev-x86_64-*.7z
             native/archives/VulkanRT-X64-*-Components.zip
@@ -169,8 +226,8 @@ jobs:
         shell: pwsh
         env:
           INNO_SETUP_COMPILER: ${{ steps.inno.outputs.compiler }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           ./scripts/package-windows.ps1 -Version $env:RELEASE_VERSION -InnoSetupCompiler $env:INNO_SETUP_COMPILER
           ./scripts/check-installed-release.ps1 -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT -CapturePayload
@@ -214,7 +271,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: bundled-python-notices-${{ steps.version.outputs.version }}
+          name: bundled-python-notices-${{ needs.prepare.outputs.version }}
           path: |
             packaging/python-notices.md
             packaging/python-notices.json
@@ -224,42 +281,10 @@ jobs:
       - name: Publish the CLI for the zip beside the installer
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           dotnet publish src/Parakeet.Cli --configuration Release -r win-x64 -o packaging/cli-win-x64 "-p:Version=$env:RELEASE_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'CLI publish failed.' }
-
-          [string] $reportedVersion = & ./packaging/cli-win-x64/uindosill.exe --version
-          if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -ne $env:RELEASE_VERSION) {
-            throw "Published CLI reports version '$reportedVersion'; expected '$env:RELEASE_VERSION'."
-          }
-
-          # Exercise the shipped CLI's real WAV pipeline without downloading recognition weights.
-          $smoke = Join-Path $env:RUNNER_TEMP 'uindosill-cli-smoke'
-          New-Item -ItemType Directory -Force -Path $smoke | Out-Null
-          $env:UINDOSILL_CLI_SMOKE_DIR = $smoke
-          $fixture = @'
-          import math, os, struct, wave
-          from pathlib import Path
-          path = Path(os.environ['UINDOSILL_CLI_SMOKE_DIR']) / 'clip.wav'
-          with wave.open(str(path), 'wb') as audio:
-              audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
-              audio.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(16000)))
-          '@
-          python -c $fixture
-          if ($LASTEXITCODE -ne 0) { throw 'Could not create the CLI smoke WAV.' }
-          $sentinel = Join-Path $smoke 'clip.txt.tmp'
-          'Keep this unrelated temporary file.' | Set-Content -LiteralPath $sentinel -NoNewline
-          & ./packaging/cli-win-x64/uindosill.exe transcribe --fake --no-vad -f txt,json --out $smoke (Join-Path $smoke 'clip.wav')
-          if ($LASTEXITCODE -ne 0) { throw 'Published CLI fake transcription failed.' }
-          $transcript = Get-Content -Raw -LiteralPath (Join-Path $smoke 'clip.json') | ConvertFrom-Json
-          if (@($transcript.segments).Count -eq 0 -or -not (Get-Content -Raw -LiteralPath (Join-Path $smoke 'clip.txt')).Trim()) {
-            throw 'Published CLI fake transcription produced no words.'
-          }
-          if ((Get-Content -Raw -LiteralPath $sentinel) -ne 'Keep this unrelated temporary file.') {
-            throw 'Published CLI changed an unrelated temporary file.'
-          }
-          Write-Host "Published CLI $reportedVersion passed the WAV/JSON/TXT smoke and preserved the temporary-file sentinel."
 
       # The step above ran after the win-cuda channel was vendored, and build/NativeAssets.targets
       # globs native/** unfiltered — so the CLI publish carries the CUDA drop as well, which would
@@ -303,6 +328,46 @@ jobs:
             throw "The CLI zip is $([math]::Round($size / 1MB, 1)) MB. That is the CUDA drop coming along again."
           }
 
+      - name: Verify the extracted CLI zip
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'uindosill-cli-smoke'
+          $extracted = Join-Path $smoke 'extracted'
+          Expand-Archive -LiteralPath packaging/releases/uindosill-cli-win-x64.zip -DestinationPath $extracted
+          $cli = Join-Path $extracted 'uindosill.exe'
+          [string] $reportedVersion = & $cli --version
+          if ($LASTEXITCODE -ne 0 -or $reportedVersion.Trim() -cne $env:RELEASE_VERSION) {
+            throw "Extracted CLI reports version '$reportedVersion', expected '$env:RELEASE_VERSION'."
+          }
+
+          # Exercise the shipped CLI's WAV pipeline without downloading recognition weights.
+          $env:UINDOSILL_CLI_SMOKE_DIR = $smoke
+          $fixture = @'
+          import math, os, struct, wave
+          from pathlib import Path
+          path = Path(os.environ['UINDOSILL_CLI_SMOKE_DIR']) / 'clip.wav'
+          with wave.open(str(path), 'wb') as audio:
+              audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+              audio.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 220 * i / 16000))) for i in range(16000)))
+          '@
+          python -c $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the CLI smoke WAV.' }
+          $sentinel = Join-Path $smoke 'clip.txt.tmp'
+          'Keep this unrelated temporary file.' | Set-Content -LiteralPath $sentinel -NoNewline
+          & $cli transcribe --fake --no-vad -f txt,json --out $smoke (Join-Path $smoke 'clip.wav')
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted CLI fake transcription failed.' }
+          $transcript = Get-Content -Raw -LiteralPath (Join-Path $smoke 'clip.json') | ConvertFrom-Json
+          if (@($transcript.segments).Count -eq 0 -or -not (Get-Content -Raw -LiteralPath (Join-Path $smoke 'clip.txt')).Trim()) {
+            throw 'Extracted CLI fake transcription produced no words.'
+          }
+          if ((Get-Content -Raw -LiteralPath $sentinel) -ne 'Keep this unrelated temporary file.') {
+            throw 'Extracted CLI changed an unrelated temporary file.'
+          }
+          Write-Host "Extracted CLI $reportedVersion passed the WAV/JSON/TXT smoke."
+          Remove-Item -LiteralPath $smoke -Recurse -Force
+
       - name: Smoke-import the actual Python bundle and CUDA overlay
         shell: pwsh
         timeout-minutes: 10
@@ -322,32 +387,70 @@ jobs:
             --output packaging/python-import-smoke.json
           if ($LASTEXITCODE -ne 0) { throw 'The actual Python packages failed their import smoke check.' }
 
+          # The source Python bundle is already in both installers and the standalone ZIP.
+          $bundle = Get-Item -LiteralPath packaging/python-bundle -Force
+          $expected = Join-Path (Resolve-Path -LiteralPath packaging).Path 'python-bundle'
+          if ($bundle.FullName -ine $expected -or -not $bundle.PSIsContainer -or
+              ($bundle.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected Python staging directory: $($bundle.FullName)"
+          }
+          Remove-Item -LiteralPath $bundle.FullName -Recurse -Force
+
       - name: Retain actual Python import diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: python-import-smoke-${{ steps.version.outputs.version }}
+          name: python-import-smoke-${{ needs.prepare.outputs.version }}
           path: packaging/python-import-smoke.json
           if-no-files-found: ignore
           retention-days: 7
 
-      # Run after the import check frees the large publish/native staging trees. The private
-      # installations are sequential and uninstalled, so both flavours fit on the hosted runner.
-      - name: Install, replace and uninstall the built flavours
+      # Run after the import check frees staging space. Exercise both flavours sequentially.
+      - name: Install, upgrade, replace and uninstall the built flavours
         shell: pwsh
-        timeout-minutes: 25
+        timeout-minutes: 70
         env:
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
+          $volumeRoots = (Get-Location).Path, $env:RUNNER_TEMP, $env:LOCALAPPDATA |
+            ForEach-Object { [IO.Path]::GetPathRoot($_) } | Select-Object -Unique
+          foreach ($volumeRoot in $volumeRoots) {
+            $volume = [IO.DriveInfo]::new($volumeRoot)
+            Write-Host "$volumeRoot has $([Math]::Round($volume.AvailableFreeSpace / 1GB, 1)) GiB free before installer smoke."
+          }
           pwsh -NoProfile -File scripts/check-installed-release.ps1 -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT
           if ($LASTEXITCODE -ne 0) { throw 'The actual Windows installer smoke failed.' }
+
+      - name: Require both hosted installer migrations
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          $report = Get-Content -LiteralPath packaging/installer-smoke.json -Raw | ConvertFrom-Json -AsHashtable
+          if ($report.version -cne $env:RELEASE_VERSION -or $report.commit -cne $env:RELEASE_COMMIT -or
+              $report.passed -isnot [bool] -or -not $report.passed -or
+              $report.migrationRan -isnot [bool] -or -not $report.migrationRan) {
+            throw 'The installer smoke report must record a successful hosted migration run for this release and commit.'
+          }
+          $migrations = @($report.migrations)
+          if ($migrations.Count -ne 2) { throw 'Expected exactly two installer migrations in the smoke report.' }
+          foreach ($channel in 'win', 'win-cuda') {
+            $verified = @($migrations | Where-Object { $_.channel -ceq $channel })
+            if ($verified.Count -ne 1 -or ($verified[0].productVersion -split '\+')[0] -cne $env:RELEASE_VERSION -or
+                $verified[0].verifiedFiles -le 0 -or $verified[0].reopenedPid -le 0 -or $verified[0].reopenedExitCode -ne 0 -or
+                $verified[0].userDataPreserved -ne $true -or $verified[0].retiredModelPreserved -ne $true -or
+                $verified[0].uninstalled -ne $true) {
+              throw "The installer smoke report does not verify the $channel migration."
+            }
+          }
 
       - name: Retain actual installer diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: installer-smoke-${{ steps.version.outputs.version }}
+          name: installer-smoke-${{ needs.prepare.outputs.version }}
           path: |
             packaging/installer-smoke.json
             packaging/installer-smoke-*.log
@@ -357,8 +460,8 @@ jobs:
       - name: Check the release files
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          COMMIT_SHA: ${{ steps.version.outputs.commit }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
           python scripts/check-release-assets.py --root packaging/releases --version "$VERSION" \
@@ -366,7 +469,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: uindosill-release-${{ steps.version.outputs.version }}
+          name: uindosill-release-${{ needs.prepare.outputs.version }}
           path: |
             packaging/releases/UindosillDesktop-win-Setup.exe
             packaging/releases/UindosillDesktop-win-cuda-Setup.exe
@@ -376,36 +479,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # A tag push publishes. A dispatch can rehearse publication using a private draft.
-      - name: Publish the release
+      # Always upload to a private draft, even when the requested action is publication.
+      - name: Stage and verify the draft release
         if: >-
           (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
           || (github.event_name == 'workflow_dispatch' && inputs.draft)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', steps.version.outputs.version) }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
-          DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
-          COMMIT_SHA: ${{ steps.version.outputs.commit }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          PUBLISH: ${{ github.event_name == 'push' }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
-          cd packaging/releases
+          tag="v$VERSION"
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
 
-          # A dispatch may name a version that already has a tag. The assets must describe that
-          # exact commit, including when the tag is annotated and needs peeling.
-          refs=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
-          if [ -n "$refs" ]; then
-            tagged_commit=$(awk -v tag="refs/tags/$TAG" '
-              $2 == tag { direct = $1 }
-              $2 == tag "^{}" { peeled = $1 }
+          check_tag() {
+            local refs tagged_commit
+            refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            tagged_commit=$(awk -v ref="refs/tags/$tag" '
+              $2 == ref { direct = $1 }
+              $2 == ref "^{}" { peeled = $1 }
               END { print (peeled ? peeled : direct) }
             ' <<< "$refs")
-            if [ "$tagged_commit" != "$COMMIT_SHA" ]; then
-              echo "::error::$TAG resolves to $tagged_commit, but these assets were built from $COMMIT_SHA."
+            if [[ "$tagged_commit" != "$COMMIT_SHA" && ( -n "$tagged_commit" || "$PUBLISH" == true ) ]]; then
+              echo "::error::$tag must resolve to the build commit $COMMIT_SHA. Found '${tagged_commit:-no tag}'."
               exit 1
             fi
-          fi
+          }
+          check_tag
 
           assets=(
             UindosillDesktop-win-Setup.exe
@@ -414,60 +518,89 @@ jobs:
             uindosill-python-win-x64.zip
             release-verification.json
           )
-          for asset in "${assets[@]}"; do
-            if [ ! -s "$asset" ]; then
-              echo "::error::$asset was not produced, so this release would be incomplete."
+
+          # A failed API request must never be interpreted as an absent release.
+          releases=$(gh api --paginate --slurp "$endpoint?per_page=100")
+          release=$(jq -c --arg tag "$tag" 'flatten | map(select(.tag_name == $tag)) |
+            if length > 1 then error("multiple releases for the tag") else first // empty end' <<< "$releases")
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat .github/release-notes.md > "$notes"
+          printf '\n' >> "$notes"
+          gh api "$endpoint/generate-notes" -f tag_name="$tag" -f target_commitish="$COMMIT_SHA" --jq .body >> "$notes"
+
+          assert_draft() {
+            local state
+            state=$(gh api "$endpoint/$release_id")
+            if ! jq -e --arg tag "$tag" '.draft == true and .tag_name == $tag' <<< "$state" > /dev/null; then
+              echo "::error::$tag is no longer a draft."
               exit 1
             fi
-            size=$(wc -c < "$asset")
-            if [ "$size" -ge 2147483648 ]; then
-              echo "::error::$asset is at or above GitHub's 2 GiB asset limit."
-              exit 1
-            fi
-          done
+          }
 
-          printf 'uploading %s\n' "${assets[@]}"
-
-          # Use the download guide and generated changelog on both creation and retry.
-          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-            -f tag_name="$TAG" -f target_commitish="$COMMIT_SHA" --jq .body \
-            > "$RUNNER_TEMP/generated-release-notes.md"
-          cat "$GITHUB_WORKSPACE/.github/release-notes.md" "$RUNNER_TEMP/generated-release-notes.md" \
-            > "$RUNNER_TEMP/release-notes.md"
-          flags=(--notes-file "$RUNNER_TEMP/release-notes.md" --target "$COMMIT_SHA" \
-            --prerelease="$PRERELEASE")
-
-          if [ "$DRAFT" = "true" ]; then
-            # No --verify-tag on this path: a draft names a tag that need not exist yet, and GitHub
-            # creates it only if a human publishes the draft.
-            flags+=(--draft)
-            echo "::notice::Creating a DRAFT release for $TAG. Nothing is public and no tag is created."
+          if [ -n "$release" ]; then
+            release_id=$(jq -er '.id' <<< "$release")
+            assert_draft
+            # A CUDA-only preparation draft can predate the final application commit.
+            gh api --method PATCH "$endpoint/$release_id" -f name="$tag" -F body="@$notes" \
+              -f target_commitish="$COMMIT_SHA" -F prerelease="$PRERELEASE" > /dev/null
           else
-            flags+=(--verify-tag)
+            release_id=$(gh api "$endpoint" -f tag_name="$tag" -f name="$tag" -F body="@$notes" \
+              -f target_commitish="$COMMIT_SHA" -F prerelease="$PRERELEASE" -F draft=true --jq .id)
           fi
 
-          # Idempotent, because the alternative is losing half an hour of packaging to a dropped
-          # connection on the last step and then having to delete the release by hand to re-run.
-          if gh release view "$TAG" --json isDraft,assets > "$RUNNER_TEMP/release-state.json" 2>/dev/null; then
-            if [ "$DRAFT" = "true" ] && ! jq -e '.isDraft == true' "$RUNNER_TEMP/release-state.json" > /dev/null; then
-              echo "::error::$TAG is already public; a rehearsal cannot replace it."
-              exit 1
-            fi
-            echo "::notice::$TAG already has a release; uploading the assets into it."
-            gh release upload "$TAG" --clobber "${assets[@]}"
-            if jq -e '.isDraft == true' "$RUNNER_TEMP/release-state.json" > /dev/null; then
-              # Earlier rehearsals uploaded Velopack packages and feeds. A prepared CUDA
-              # manifest and its numbered parts are separate downloads and stay on the draft.
-              jq -r '.assets[].name | select(test("^UindosillDesktop-.*\\.nupkg$|^releases\\.(win|win-cuda)\\.json$|^RELEASES(-win(-cuda)?)?$|^UindosillDesktop-Setup\\.exe$"; "i"))' \
-                "$RUNNER_TEMP/release-state.json" > "$RUNNER_TEMP/stale-installer-assets.txt"
-              while IFS= read -r asset; do
-                gh release delete-asset "$TAG" "$asset" --yes
-              done < "$RUNNER_TEMP/stale-installer-assets.txt"
-            fi
-            # A CUDA-only preparation draft can predate the final application commit and notes.
-            # Retrying must update metadata too, rather than silently retaining an obsolete target.
-            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" \
-              --target "$COMMIT_SHA" --draft="$DRAFT" --prerelease="$PRERELEASE"
-          else
-            gh release create "$TAG" --title "$TAG" "${flags[@]}" "${assets[@]}"
+          # Rebuilds can replace their own draft assets and remove obsolete Velopack files.
+          # Leave the separately prepared CUDA pack and its manifest in place.
+          assert_draft
+          remote_assets=$(gh api --paginate --slurp "$endpoint/$release_id/assets?per_page=100")
+          asset_names=$(printf '%s\n' "${assets[@]}" | jq -R . | jq -sc .)
+          stale=$(jq -r --argjson names "$asset_names" 'flatten | .[] | .name as $name |
+            select(($names | index($name)) or ($name | test("^UindosillDesktop-.*\\.nupkg$|^releases\\.(win|win-cuda)\\.json$|^RELEASES(-win(-cuda)?)?$|^UindosillDesktop-Setup\\.exe$"; "i"))) | .id' <<< "$remote_assets")
+          if [ -n "$stale" ]; then
+            while IFS= read -r asset_id; do
+              assert_draft
+              gh api --method DELETE "$endpoint/assets/$asset_id"
+            done <<< "$stale"
           fi
+
+          assert_draft
+          files=("${assets[@]/#/packaging/releases/}")
+          gh release upload "$tag" "${files[@]}"
+
+          verify_uploads() {
+            local state="packaging/release-state.json"
+            gh api "$endpoint/$release_id" > "$state"
+            local extra=()
+            if jq -e 'any(.assets[]; .name == "manifest.json")' "$state" > /dev/null; then
+              local manifest="$RUNNER_TEMP/uindosill-cuda-manifest.json"
+              local manifest_id
+              manifest_id=$(jq -er '.assets[] | select(.name == "manifest.json") | .id' "$state")
+              gh api "$endpoint/assets/$manifest_id" -H 'Accept: application/octet-stream' > "$manifest"
+              extra+=(--cuda-manifest "$manifest")
+            fi
+            python scripts/check-release-assets.py --root packaging/releases --version "$VERSION" \
+              --commit "$COMMIT_SHA" --repo "$GITHUB_REPOSITORY" --release-state "$state" "${extra[@]}" "$@"
+          }
+
+          verify_uploads
+          if [ "$PUBLISH" = true ]; then
+            check_tag
+            assert_draft
+            latest=true
+            if [ "$PRERELEASE" = true ]; then latest=false; fi
+            gh api --method PATCH "$endpoint/$release_id" -F draft=false -f make_latest="$latest" > /dev/null
+            verify_uploads --published
+            gh api "$endpoint/$release_id" --jq .html_url
+          else
+            echo "::notice::$tag remains a verified draft."
+          fi
+
+      - name: Retain the release verification receipt
+        if: github.event_name == 'push' || inputs.draft
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-verification-${{ needs.prepare.outputs.version }}
+          path: |
+            packaging/release-state.json
+            packaging/releases/release-verification.json
+          if-no-files-found: error
+          retention-days: 90

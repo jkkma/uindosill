@@ -194,6 +194,19 @@ if ($dataDirectoryName -in @('Programs', $packId)) {
 }
 Write-Note "checked: application files and %LOCALAPPDATA%\$dataDirectoryName have separate roots"
 
+# Setup and Uninstall look for the mutex that a running copy holds. The application names it.
+$identitySource = Join-Path $repo 'src/Parakeet.App/Services/PackagingIdentity.cs'
+$mutexMatch = [regex]::Matches(
+    (Get-Content -LiteralPath $identitySource -Raw),
+    'string\s+AppMutexName\s*=>\s*\$@"([^"]+)"')
+if ($mutexMatch.Count -ne 1) {
+    throw "Expected exactly one AppMutexName in $identitySource."
+}
+$appMutexName = $mutexMatch[0].Groups[1].Value.Replace('{PackageId}', $packId)
+if ($appMutexName -notmatch '^Local\\[A-Za-z0-9]+$') {
+    throw "$identitySource gives the installer an unusable mutex name: $appMutexName"
+}
+
 # Which catalogue entries travel inside the installer, read out of the file that decides it rather
 # than repeated here — the same rule as the data directory name above, for the same reason. The pins
 # themselves stay in models.json: this list only says which of them ship, so there is exactly one
@@ -721,6 +734,15 @@ foreach ($channel in $Channels) {
     Set-Content -LiteralPath $channelMarker -Value $channel -Encoding ascii
     $paths | Sort-Object | Set-Content -LiteralPath $inventoryPath -Encoding utf8
 
+    # The installer script compiles these names into its own code as quoted strings.
+    $unusableNames = @($paths | Where-Object { $_ -notmatch '^[\x20-\x7E]+$' -or $_ -match "['{]" })
+    if ($unusableNames) {
+        throw "The installer cannot list these payload files: $($unusableNames -join ', ')."
+    }
+    # Setup unpacks a full copy beside the installed one, and a silent Setup checks no disk space.
+    $payloadBytes = (Get-ChildItem -LiteralPath $publishDir -Recurse -File -Force |
+            Measure-Object -Property Length -Sum).Sum
+
     Write-Step "Packing '$channel' $Version"
     $installerBase = "$packId-$channel-Setup"
     $stagingDir = Join-Path $channelRoot 'installer'
@@ -741,6 +763,8 @@ foreach ($channel in $Channels) {
         "/DNumericVersion=$numericVersion"
         "/DBrandIcon=$brandIcon"
         "/DPublishDir=$publishDir"
+        "/DAppMutexName=$appMutexName"
+        "/DPayloadBytes=$([long] $payloadBytes)"
         $installerScript
     )
     & $InnoSetupCompiler @compilerArgs

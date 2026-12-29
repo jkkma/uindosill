@@ -9,6 +9,10 @@ on:
         description: "Draft release version, without v (for example 1.0.0)."
         required: true
 
+concurrency:
+  group: release-v${{ inputs.version }}
+  cancel-in-progress: false
+
 env:
   PIP_NO_CACHE_DIR: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -30,10 +34,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo '::error::Expected a version such as 1.0.0 or 1.0.0-rc.1.'
-            exit 1
-          fi
+          python scripts/check-release-assets.py --validate-version="$VERSION"
 
       - name: Parse every PowerShell script
         shell: pwsh
@@ -64,16 +65,39 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          if gh release view "$tag" --json isDraft > "$RUNNER_TEMP/cuda-release.json" 2>/dev/null; then
-            if ! jq -e '.isDraft == true' "$RUNNER_TEMP/cuda-release.json" > /dev/null; then
-              echo "::error::$tag is already public; its pinned download must not be replaced."
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
+          releases=$(gh api --paginate --slurp "$endpoint?per_page=100")
+          release=$(jq -c --arg tag "$tag" 'flatten | map(select(.tag_name == $tag)) |
+            if length > 1 then error("multiple releases for the tag") else first // empty end' <<< "$releases")
+
+          assert_draft() {
+            local state
+            state=$(gh api "$endpoint/$release_id")
+            if ! jq -e --arg tag "$tag" '.draft == true and .tag_name == $tag' <<< "$state" > /dev/null; then
+              echo "::error::$tag is already public or missing; its pinned download must not be replaced."
               exit 1
             fi
+          }
+
+          if [ -n "$release" ]; then
+            release_id=$(jq -er '.id' <<< "$release")
           else
-            gh release create "$tag" --draft --target "$COMMIT_SHA" --title "$tag" \
-              --notes 'Release preparation is in progress. The CUDA download is built separately before the application embeds its manifest.'
+            release_id=$(gh api "$endpoint" -f tag_name="$tag" -f name="$tag" -F draft=true \
+              -f target_commitish="$COMMIT_SHA" \
+              -f body='The CUDA download is staged separately before the application embeds its manifest.' --jq .id)
           fi
-          gh release upload "$tag" --clobber packaging/cuda-assets/manifest.json \
+
+          assert_draft
+          remote_assets=$(gh api --paginate --slurp "$endpoint/$release_id/assets?per_page=100")
+          stale=$(jq -r 'flatten | .[] | select(.name | test("^manifest\\.json$|^uindosill-python-cuda-win-x64\\.zip\\.[0-9]{3}$")) | .id' <<< "$remote_assets")
+          if [ -n "$stale" ]; then
+            while IFS= read -r asset_id; do
+              assert_draft
+              gh api --method DELETE "$endpoint/assets/$asset_id"
+            done <<< "$stale"
+          fi
+          assert_draft
+          gh release upload "$tag" packaging/cuda-assets/manifest.json \
             packaging/cuda-assets/uindosill-python-cuda-win-x64.zip.*
 
       - name: Read back every uploaded byte

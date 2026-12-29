@@ -1,9 +1,9 @@
-## Uindosill 1.0
+## Uindosill 1.1.0
 
 Local speech-to-text for 64-bit Windows, with audio and video playback beside the transcript.
 
-- Transcribe European languages or install the optional Japanese recogniser, then export text,
-  Markdown, subtitles or timestamped JSON.
+- Transcribe locally in 14 languages with Cohere Transcribe 2, then export text, Markdown,
+  subtitles or timestamped JSON.
 - Paste a recording's link to download its audio and queue it for transcription.
 - Add optional speaker labels and an English translation beside the spoken transcript.
 - Ask questions about a recording and follow citations back to the relevant moment.
@@ -25,29 +25,40 @@ the application remembers which flavour it came from and keeps updating from tha
 install is never quietly moved onto the default build.
 
 **Both are unsigned**, so Windows will warn you about an unknown publisher and you will have to
-click through it. That is a decision recorded in `docs/PHASES.md` rather than an oversight: v1.0
-ships without a signing identity.
+click through it to continue.
 
-Only 64-bit Windows gets an installer. There is no ARM64 build, because upstream publishes no ARM64
-speech-recognition binary and an installer that cannot transcribe is worse than none.
+The Windows installers are for x64 PCs.
 
-## Upgrading from a Velopack installation
+## Upgrading and downloading Cohere Transcribe 2
 
-Uindosill now uses Inno Setup for both Windows installers.
-Download the installer for your existing flavour. Close Uindosill and uninstall the old copy in
-Windows Settings. Choose **No** if asked to delete downloaded models. Then run the new installer.
-Subsequent updates download and verify the full installer for your flavour from GitHub Releases.
+**v1.0.3** already uses Inno Setup. Update from the **Updates** tab or run the new installer for
+your existing standard or CUDA flavour.
+
+An update needs room on the installation drive for a second unpacked copy of the application plus
+64 MiB. Setup restores replaced files if the swap fails. Silent uninstall preserves user data.
+
+**v1.0.2 and earlier** use Velopack. Download the installer above for your existing flavour. Close
+Uindosill, uninstall the old copy in Windows Settings and choose **No** if asked to delete
+downloaded models. Then run the new installer. Subsequent updates use the installer for your
+flavour from GitHub Releases.
+
+After upgrading from Parakeet, open **Models** and download **Cohere Transcribe 2 Q8_0** (2.19 GiB)
+before transcribing. The download starts when you request it. **Models** labels retired speech files
+and lets you remove them individually. For the CLI, run
+`uindosill models download cohere-transcribe-2.0-q8_0`.
+
+The **Updates** tab reports interrupted or failed setup attempts, can retry with a previously verified
+installer, and offers to repair incomplete installations.
 
 ## Using it from the command line
 
 **`uindosill-cli-win-x64.zip`** is the command-line tool. It is deliberately not inside either
 installer, so unzip it wherever you like and put it on your PATH yourself.
 
-**`uindosill-python-win-x64.zip` is for command-line users only.** Both installers already carry
-this interpreter inside themselves, so you need this one only if you are using the CLI, and only if
-you want `uindosill diarise` or `transcribe --translate` to work. Unzip it into
-`%LOCALAPPDATA%\Uindosill` so that a `python` folder sits directly inside. Without it those two
-verbs refuse to run and say why; everything else in the CLI works without it.
+**`uindosill-python-win-x64.zip`** is for CLI users who want pyannote speaker labels or English
+translation. Unzip it into `%LOCALAPPDATA%\Uindosill` so a `python` folder sits directly inside.
+Both desktop installers include Python. CLI transcription and Nemotron 3 speaker labelling can run
+without Python.
 
 ## Optional: NVIDIA acceleration for speaker labelling
 
@@ -74,32 +85,23 @@ you first open the application.
 
 The other models are downloads from the **Models** tab:
 
-- **European speech recognition**, 1.34 GiB, and **European-to-English translation**, 1.34 GiB.
-  Either one alone would put a release asset past GitHub's 2 GiB limit, which is the whole reason
-  they are not bundled.
-- **Japanese speech recognition** and **Japanese-to-English translation** are separate choices;
-  installing a European model does not add Japanese support.
-- **Speaker labelling**, 31 MiB, which additionally needs a free Hugging Face account and an
-  accepted user agreement, because the weights are gated. That option stays inactive until you
-  fetch it.
+- **Cohere Transcribe 2 Q8_0 speech recognition** (2.19 GiB) covers Arabic, Dutch, English, French,
+  German, Greek, Italian, Japanese, Korean, Mandarin Chinese, Polish, Portuguese, Spanish and
+  Vietnamese.
+- **English translation** uses separate weights. Choose the translation model for your source language.
+- **Speaker labelling** uses Nemotron 3 Diarization Q8_0 or pyannote. Nemotron is a public download.
+  Pyannote requires a Hugging Face account, an accepted user agreement and a token.
 - **Answering questions** and **cleaning up transcripts** use optional Gemma models, also
   downloaded separately.
 
-Everything you download lives in `%LOCALAPPDATA%\Uindosill`, outside the application folder, so
-updating and reinstalling never touch it. Uninstalling asks you first, naming the size and the
-folder, and keeps the files unless you explicitly answer Yes.
+The desktop app and CLI share downloads in `%LOCALAPPDATA%\Uindosill`. Updates and reinstalls keep
+them. Interactive uninstall offers separate choices for verified downloads, preferences and the saved
+Hugging Face token, with **No** selected by default. Keep downloads if you use the CLI. Manually
+added files outside verified download paths and unpacked runtimes stay in that folder.
 
-## Files you should ignore
+## Release verification files
 
 `release-verification.json` records the release files' byte counts, digests and source commit.
 
-`uindosill-python-cuda-win-x64.zip.001` to `.004` and `manifest.json`, when they appear here, are
-the CUDA pack described above — also fetched by the application, never by hand.
-
----
-
-The `mpv-dev-*.7z` and `VulkanRT-*-Components.zip` archives preserve verified player build inputs.
-They are for rebuilding, and are not needed to install the application.
-`source-provenance-evidence.zip` preserves partial source revision and build-log evidence;
-complete exact dependency-source reconstruction remains unproven. It is not a complete
-corresponding-source archive.
+If this release includes `uindosill-python-cuda-win-x64.zip.001` to `.004` and `manifest.json`,
+Uindosill fetches those files when setting up NVIDIA acceleration for pyannote.
