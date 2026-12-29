@@ -63,6 +63,26 @@ public class WavAudioSourceTests
 
         Assert.Equal(48_000, source.SampleRate);
         Assert.Equal(expected, actual);
+
+        // A file written a piece at a time is the same file, header included.
+        var directory = TestTemp.NewDirectory("uindosill-piecewise");
+        try
+        {
+            var path = Path.Combine(directory, "piecewise.wav");
+            using (var writer = new Float32WavFileWriter(path, 48_000))
+            {
+                writer.Write(expected.AsSpan(0, 123));
+                writer.Write([]);
+                writer.Write(expected.AsSpan(123));
+                writer.Complete();
+            }
+
+            Assert.Equal(stream.ToArray(), File.ReadAllBytes(path));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]

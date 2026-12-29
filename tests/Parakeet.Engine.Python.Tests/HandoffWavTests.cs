@@ -128,6 +128,13 @@ public sealed class HandoffWavTests
 
             Assert.Equal(reference.Count, staged.Count);
             Assert.Equal(reference, staged);
+
+            // And the file itself is the one that writing them all at once produces, header included:
+            // it is written as the audio arrives, so its sizes are filled in at the end.
+            var atOnce = Path.Combine(directory.FullName, "at-once.wav");
+            WavWriter.WriteFloat32File(
+                atOnce, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(reference), 16_000);
+            Assert.True(File.ReadAllBytes(atOnce).AsSpan().SequenceEqual(File.ReadAllBytes(handoff)));
         }
         finally
         {
@@ -141,7 +148,7 @@ public sealed class HandoffWavTests
     }
 
     [Fact]
-    public async Task ACancelledStagingStopsBothHalvesRatherThanLeavingOneRunning()
+    public async Task AStagingCutShortStopsBothHalvesAndLeavesNoFile()
     {
         // The two halves are joined by a bounded queue, which is the one structure here that can
         // hang rather than fail: a producer parked on a full queue waits for a consumer, and a
@@ -168,10 +175,73 @@ public sealed class HandoffWavTests
             // Raised rather than hung, and within the test's own patience rather than the runner's.
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => SidecarSpeakerLabeller.WriteResampledWavAsync(audio, cancelled.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+
+            // Part way through is the case with a half-written file and a half still writing it. The
+            // source looks at the disk as it is read, which is also what holds the recording to going
+            // there as it arrives: by the last block, all but the few that can be queued are written.
+            var stagedInto = directory.CreateSubdirectory("staged");
+            const int Blocks = 200;
+            long writtenByTheEnd = 0;
+
+            Task<string> Stage(Action atTheEnd, CancellationToken ct) => SidecarSpeakerLabeller
+                .WriteResampledWavAsync(
+                    new BlocksThen(Blocks, () =>
+                    {
+                        // Refreshed, because Windows lists an open file at the size it last recorded.
+                        var file = Assert.Single(stagedInto.GetFiles());
+                        file.Refresh();
+                        writtenByTheEnd = file.Length;
+                        atTheEnd();
+                    }),
+                    ct,
+                    directory: stagedInto.FullName)
+                .WaitAsync(TimeSpan.FromSeconds(30));
+
+            // The source's own fault is what surfaces, not a cancellation or a closed file.
+            var fault = await Assert.ThrowsAsync<InvalidDataException>(
+                () => Stage(() => throw new InvalidDataException("the recording ends in noise"), CancellationToken.None));
+            Assert.Equal("the recording ends in noise", fault.Message);
+            Assert.True(writtenByTheEnd > (Blocks - 20) * BlocksThen.BlockSamples * sizeof(float), $"{writtenByTheEnd} bytes");
+            Assert.Empty(stagedInto.GetFiles());
+
+            using var partWay = new CancellationTokenSource();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => Stage(() => { partWay.Cancel(); partWay.Token.ThrowIfCancellationRequested(); }, partWay.Token));
+            Assert.Empty(stagedInto.GetFiles());
+
+            // A file that cannot be written is reported as that, and before any audio is decoded.
+            var unread = new BlocksThen(1, () => Assert.Fail("read a recording there is nowhere to put"));
+            var refused = await Assert.ThrowsAsync<PythonSidecarException>(() => SidecarSpeakerLabeller.WriteResampledWavAsync(
+                unread, CancellationToken.None, directory: Path.Combine(directory.FullName, "missing")));
+            Assert.Contains("Could not stage the audio", refused.Message, StringComparison.Ordinal);
         }
         finally
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    /// <summary>A 16 kHz source that hands over blocks one at a time and then does something else.</summary>
+    private sealed class BlocksThen(int blocks, Action atTheEnd) : Parakeet.Core.Audio.IAudioSource
+    {
+        public const int BlockSamples = 16_384;
+
+        public int SampleRate => 16_000;
+
+        public TimeSpan? Duration => TimeSpan.FromSeconds(blocks * BlockSamples / 16_000.0);
+
+        public async IAsyncEnumerable<ReadOnlyMemory<float>> ReadAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.Yield();
+            for (var i = 0; i < blocks; i++)
+            {
+                yield return new float[BlockSamples];
+            }
+
+            atTheEnd();
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }
