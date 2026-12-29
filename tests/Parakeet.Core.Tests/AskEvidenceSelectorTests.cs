@@ -126,7 +126,7 @@ public sealed class AskEvidenceSelectorTests
     }
 
     [Fact]
-    public void AmbiguousEditsShortWordsAndNumbersAreNeverGuessed()
+    public void ConservativeVariantsRequireAnUnambiguousMatch()
     {
         Assert.Empty(AskEvidenceSelector.Select(Cover((0, "The shop closed.", null)), "ship"));
         Assert.Empty(AskEvidenceSelector.Select(Cover((0, "The limit is 199999.", null)), "199998"));
@@ -134,6 +134,11 @@ public sealed class AskEvidenceSelectorTests
         Assert.Empty(AskEvidenceSelector.Select(Cover((0, "Si vuelves.", null)), "sí"));
         var explicitHit = Cover((0, "The label is starling.", null), (600, "The label is starring.", null));
         Assert.Equal(explicitHit[1], Assert.Single(AskEvidenceSelector.Select(explicitHit, "starring")));
+
+        var compounds = Cover((0, "Chain supply was discussed.", null),
+            (600, "A supply or delivery chain.", null), (1200, "The supply chain stopped at the depot.", null));
+        Assert.Same(compounds[2], Assert.Single(AskEvidenceSelector.Select(compounds, "supplychain", maxWindows: 1)));
+        Assert.Empty(AskEvidenceSelector.Select([compounds[0], compounds[1]], "supplychain"));
     }
 
     [Fact]

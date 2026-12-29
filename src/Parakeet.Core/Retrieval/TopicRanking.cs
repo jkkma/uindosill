@@ -25,6 +25,7 @@ internal static class TopicRanking
         var vocabulary = documents.SelectMany(tokens => tokens).ToHashSet(StringComparer.Ordinal);
         var averageLength = Math.Max(1, documents.Average(tokens => tokens.Count));
         var aliases = Aliases(query, vocabulary);
+        var compounds = FindSplitCompounds(query, vocabulary);
         var counts = documents.Select(CountMatches).ToArray();
         var subject = SearchTokenizer.Tokenize(query.Subject ?? "").ToHashSet(StringComparer.Ordinal);
         var topical = query.Terms.Any(term => !subject.Contains(term) && term != "decision");
@@ -76,13 +77,10 @@ internal static class TopicRanking
             for (var i = 0; i < tokens.Count; i++)
             {
                 Add(tokens[i], 1);
-                if (i > 0 && CanJoin(tokens[i - 1], tokens[i]))
+                if (i > 0 && compounds.Count != 0
+                    && compounds.TryGetValue((tokens[i - 1], tokens[i]), out var compound))
                 {
-                    var compound = tokens[i - 1] + tokens[i];
-                    if (query.Terms.Contains(compound))
-                    {
-                        Add(compound, 0.9);
-                    }
+                    Add(compound, 0.9);
                 }
             }
             return result;
@@ -100,6 +98,36 @@ internal static class TopicRanking
                 }
             }
         }
+    }
+
+    private static Dictionary<(string Left, string Right), string> FindSplitCompounds(
+        TopicQuery query, HashSet<string> vocabulary)
+    {
+        // Only query terms can match a joined pair. Find their possible splits once
+        // using the existing vocabulary, so matching adjacent transcript words creates
+        // no temporary strings and keeps the same exact-word and adjacency rules.
+        var compounds = new Dictionary<(string, string), string>();
+        var words = vocabulary.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var term in query.Terms)
+        {
+            if (term.Length is < 6 or > 128)
+            {
+                continue;
+            }
+
+            var text = term.AsSpan();
+            for (var split = 2; split <= text.Length - 2; split++)
+            {
+                if (words.TryGetValue(text[..split], out var left)
+                    && words.TryGetValue(text[split..], out var right)
+                    && CanJoin(left, right))
+                {
+                    compounds[(left, right)] = term;
+                }
+            }
+        }
+
+        return compounds;
     }
 
     /// <summary>Greedy selection rewards unanswered terms and discounts a region once it
