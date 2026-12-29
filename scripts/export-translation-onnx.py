@@ -106,6 +106,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import gc
 import hashlib
 import json
 import platform
@@ -485,17 +486,39 @@ def translate_with_pytorch(sentences: list[str], num_beams: int) -> tuple[list[s
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL)
     model = MarianMTModel.from_pretrained(MODEL)
-    model.eval()
-    return _generate(model, tokenizer, sentences, num_beams)
+    try:
+        model.eval()
+        return _generate(model, tokenizer, sentences, num_beams)
+    finally:
+        # Release PyTorch weights before ONNX Runtime opens the first variant.
+        del model, tokenizer
+        gc.collect()
 
 
-def translate_with_onnx(directory: Path, sentences: list[str], num_beams: int) -> tuple[list[str], float]:
+def load_onnx_translator(directory: Path):
     from optimum.onnxruntime import ORTModelForSeq2SeqLM
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(directory)
     model = ORTModelForSeq2SeqLM.from_pretrained(directory, use_cache=True)
-    return _generate(model, tokenizer, sentences, num_beams)
+    return model, tokenizer
+
+
+def translate_with_onnx(
+    directory: Path,
+    sentences: list[str],
+    num_beams: int,
+    *,
+    loaded=None,
+) -> tuple[list[str], float]:
+    owns_model = loaded is None
+    model, tokenizer = load_onnx_translator(directory) if owns_model else loaded
+    try:
+        return _generate(model, tokenizer, sentences, num_beams)
+    finally:
+        if owns_model:
+            del model, tokenizer
+            gc.collect()
 
 
 def _generate(model, tokenizer, sentences: list[str], num_beams: int) -> tuple[list[str], float]:
@@ -534,80 +557,152 @@ def degenerate_repetition(text: str, unit: int = 2, runs: int = 4) -> str | None
     return None
 
 
-def smoke(directory: Path, num_beams: int, reference_json: Path | None) -> dict:
+def smoke(
+    directory: Path,
+    num_beams: int,
+    reference_json: Path | None,
+    *,
+    pytorch_reference: tuple[list[str], float] | None = None,
+    recorded: dict | None = None,
+) -> dict:
     """Translate the same sentences twice — PyTorch fp32 and these graphs — and diff, verbatim.
 
     An export that loads and produces fluent nonsense is the failure mode that matters here; the
     analogous ONNX int8 export of the ASR model collapsed silently, which is why this repository has
     a WER harness at all. So the diff is reported string by string and never characterised.
+
+    When smoking several variants, pass a precomputed `pytorch_reference` and parsed `recorded`
+    payload so the PyTorch checkpoint is decoded once rather than once per variant, and keep one
+    ONNX Runtime session open across both the smoke sentences and every recorded language.
     """
     sentences = [text for _, text in SMOKE_SENTENCES]
-    pytorch_out, pytorch_seconds = translate_with_pytorch(sentences, num_beams)
-    onnx_out, onnx_seconds = translate_with_onnx(directory, sentences, num_beams)
+    if pytorch_reference is None:
+        pytorch_out, pytorch_seconds = translate_with_pytorch(sentences, num_beams)
+    else:
+        pytorch_out, pytorch_seconds = pytorch_reference
 
-    rows = []
-    for (language, source), reference, hypothesis in zip(SMOKE_SENTENCES, pytorch_out, onnx_out):
-        rows.append({
-            "language": language,
-            "source": source,
-            "pytorchFp32": reference,
-            "onnx": hypothesis,
-            "identical": reference == hypothesis,
-            "degenerate": degenerate_repetition(hypothesis),
-        })
-
-    result = {
-        "variant": directory.name,
-        "numBeams": num_beams,
-        "targetToken": TARGET_TOKEN,
-        "identical": sum(1 for row in rows if row["identical"]),
-        "degenerate": sum(1 for row in rows if row["degenerate"]),
-        "total": len(rows),
-        "pytorchSeconds": round(pytorch_seconds, 2),
-        "onnxSeconds": round(onnx_seconds, 2),
-        "rows": rows,
-    }
-
-    if reference_json is not None and reference_json.exists():
+    if recorded is None and reference_json is not None and reference_json.exists():
         recorded = json.loads(reference_json.read_text(encoding="utf-8"))
-        result["againstRecordedRun"] = diff_against_recorded(directory, recorded, num_beams)
-    return result
+
+    loaded = load_onnx_translator(directory)
+    try:
+        onnx_out, onnx_seconds = translate_with_onnx(directory, sentences, num_beams, loaded=loaded)
+
+        rows = []
+        for (language, source), reference, hypothesis in zip(SMOKE_SENTENCES, pytorch_out, onnx_out):
+            rows.append({
+                "language": language,
+                "source": source,
+                "pytorchFp32": reference,
+                "onnx": hypothesis,
+                "identical": reference == hypothesis,
+                "degenerate": degenerate_repetition(hypothesis),
+            })
+
+        result = {
+            "variant": directory.name,
+            "numBeams": num_beams,
+            "targetToken": TARGET_TOKEN,
+            "identical": sum(1 for row in rows if row["identical"]),
+            "degenerate": sum(1 for row in rows if row["degenerate"]),
+            "total": len(rows),
+            "pytorchSeconds": round(pytorch_seconds, 2),
+            "onnxSeconds": round(onnx_seconds, 2),
+            "rows": rows,
+        }
+
+        if recorded is not None:
+            result["againstRecordedRun"] = diff_against_recorded(
+                directory, recorded, num_beams, loaded=loaded
+            )
+        return result
+    finally:
+        # Free this variant's ONNX Runtime session before the next variant opens its own graphs.
+        del loaded
+        gc.collect()
 
 
-def diff_against_recorded(directory: Path, recorded: dict, num_beams: int) -> dict:
+def diff_against_recorded(
+    directory: Path,
+    recorded: dict,
+    num_beams: int,
+    *,
+    loaded=None,
+) -> dict:
     """Diff these graphs against a decode run recorded earlier, on that run's own sentences.
 
     Shape expected is the 2026-08-19 spike's decode-comparison.json: {"files": {lang: {"pairs":
     [{"source", "greedy", "beam6"}]}}}. Every pair is re-translated through ONNX and compared to the
     `beam6` string the spike's fp32 PyTorch run produced.
     """
+    non_empty = [
+        (language, block.get("pairs", []))
+        for language, block in recorded.get("files", {}).items()
+        if block.get("pairs")
+    ]
+    if not non_empty:
+        return {}
+
+    owns_model = loaded is None
+    translator = load_onnx_translator(directory) if owns_model else loaded
     per_language = {}
-    for language, block in recorded.get("files", {}).items():
-        pairs = block.get("pairs", [])
-        if not pairs:
-            continue
-        sources = [pair["source"] for pair in pairs]
-        hypotheses, seconds = translate_with_onnx(directory, sources, num_beams)
-        rows = []
-        for pair, hypothesis in zip(pairs, hypotheses):
-            reference = pair.get("beam6", "")
-            rows.append({
-                "source": pair["source"],
-                "recordedBeam6": reference,
-                "onnx": hypothesis,
-                "identical": reference == hypothesis,
-                "degenerate": degenerate_repetition(hypothesis),
-                "referenceDegenerate": degenerate_repetition(reference),
-            })
-        per_language[language] = {
-            "segments": len(rows),
-            "identical": sum(1 for row in rows if row["identical"]),
-            "degenerate": sum(1 for row in rows if row["degenerate"]),
-            "referenceDegenerate": sum(1 for row in rows if row["referenceDegenerate"]),
-            "onnxSeconds": round(seconds, 2),
-            "rows": rows,
-        }
-    return per_language
+    try:
+        for language, pairs in non_empty:
+            sources = [pair["source"] for pair in pairs]
+            hypotheses, seconds = translate_with_onnx(
+                directory, sources, num_beams, loaded=translator
+            )
+            rows = []
+            for pair, hypothesis in zip(pairs, hypotheses):
+                reference = pair.get("beam6", "")
+                rows.append({
+                    "source": pair["source"],
+                    "recordedBeam6": reference,
+                    "onnx": hypothesis,
+                    "identical": reference == hypothesis,
+                    "degenerate": degenerate_repetition(hypothesis),
+                    "referenceDegenerate": degenerate_repetition(reference),
+                })
+            per_language[language] = {
+                "segments": len(rows),
+                "identical": sum(1 for row in rows if row["identical"]),
+                "degenerate": sum(1 for row in rows if row["degenerate"]),
+                "referenceDegenerate": sum(1 for row in rows if row["referenceDegenerate"]),
+                "onnxSeconds": round(seconds, 2),
+                "rows": rows,
+            }
+        return per_language
+    finally:
+        if owns_model:
+            del translator
+            gc.collect()
+
+
+def iter_smoke_variants(
+    out_dir: Path,
+    smoke_names: list[str],
+    num_beams: int,
+    reference_json: Path | None,
+):
+    """Run `smoke` across variants while sharing one PyTorch reference decode and parsed reference JSON."""
+    if not smoke_names:
+        return
+
+    sentences = [text for _, text in SMOKE_SENTENCES]
+    pytorch_reference = translate_with_pytorch(sentences, num_beams)
+    recorded = (
+        json.loads(reference_json.read_text(encoding="utf-8"))
+        if reference_json is not None and reference_json.exists()
+        else None
+    )
+    for name in smoke_names:
+        yield name, smoke(
+            out_dir / name,
+            num_beams,
+            reference_json,
+            pytorch_reference=pytorch_reference,
+            recorded=recorded,
+        )
 
 
 # --------------------------------------------------------------------------------------------- #
@@ -806,9 +901,8 @@ def main() -> int:
         smoke_names = ([name.strip() for name in args.smoke_variants.split(",")]
                        if args.smoke_variants else wanted)
         manifest["smoke"] = {}
-        for name in smoke_names:
+        for name, result in iter_smoke_variants(args.out, smoke_names, args.num_beams, args.reference_json):
             print(f"\n=== smoke: {name}, beam-{args.num_beams} against fp32 PyTorch ===", flush=True)
-            result = smoke(args.out / name, args.num_beams, args.reference_json)
             manifest["smoke"][name] = result
             for row in result["rows"]:
                 mark = "same" if row["identical"] else "DIFF"
