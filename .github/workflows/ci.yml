@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded runs on feature branches and PRs without dropping pending master runs
+# (each master run gets a unique group via github.run_id so queued master pushes never cancel
+# one another), mixing push (branch head) with pull_request (merge ref), or colliding across forks.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 env:
   DOTNET_NOLOGO: "true"
   DOTNET_CLI_TELEMETRY_OPTOUT: "true"
@@ -24,11 +31,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      # Parakeet.Cli and Parakeet.App declare RuntimeIdentifiers for self-contained Windows/Linux
+      # publishes. Clearing RuntimeIdentifiers here keeps Linux build-and-test from downloading and
+      # unpacking unused win-x64, win-arm64 and linux-x64 self-contained runtime/host packs.
       - name: Restore
-        run: dotnet restore Uindosill.slnx
+        run: dotnet restore Uindosill.slnx -p:RuntimeIdentifiers=
 
       - name: Build
-        run: dotnet build Uindosill.slnx --configuration Release --no-restore
+        run: dotnet build Uindosill.slnx --configuration Release --no-restore -p:RuntimeIdentifiers=
 
       - name: Test
         run: dotnet test Uindosill.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx"

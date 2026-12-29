@@ -24,7 +24,11 @@
     If you think you need a package here, you almost certainly want an interface here and
     the package in the project that implements it.
   -->
-  <Target Name="EnsureCoreHasNoPackageDependencies" BeforeTargets="Build">
+  <!-- BeforeTargets="Restore;BeforeBuild" stops a violation before independent project restore
+       (e.g. building or restoring Parakeet.Core.csproj directly, as CI's core-isolation job does)
+       and before Core compiles on build or no-restore builds; solution-level restore does not
+       invoke per-project Restore targets, so the guard fires at BeforeBuild there. -->
+  <Target Name="EnsureCoreHasNoPackageDependencies" BeforeTargets="Restore;BeforeBuild">
     <Error Condition="'@(PackageReference)' != ''"
            Text="Parakeet.Core must have zero NuGet dependencies (found: @(PackageReference)). Put the dependency behind an interface in Core and implement it elsewhere." />
     <Error Condition="'@(ProjectReference)' != ''"
