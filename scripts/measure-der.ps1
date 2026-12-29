@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Diarisation error rate of speaker-turn hypotheses against the hand-labelled development
     stretches, and the cutting of those stretches from the episodes — the harness the speaker
@@ -146,28 +146,58 @@ try {
     function Get-PcmSha256 {
         param([string] $Path)
 
-        $bytes = [IO.File]::ReadAllBytes($Path)
-        if ($bytes.Length -lt 12 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'RIFF' -or [Text.Encoding]::ASCII.GetString($bytes, 8, 4) -ne 'WAVE') {
-            throw "$Path is not a RIFF/WAVE file."
-        }
-
-        $offset = 12
-        while ($offset + 8 -le $bytes.Length) {
-            $id = [Text.Encoding]::ASCII.GetString($bytes, $offset, 4)
-            $size = [BitConverter]::ToUInt32($bytes, $offset + 4)
-            if ($id -eq 'data') {
-                $length = [Math]::Min([long] $size, $bytes.Length - $offset - 8)
-                $sha = [Security.Cryptography.SHA256]::Create()
-                try {
-                    return ([BitConverter]::ToString($sha.ComputeHash($bytes, $offset + 8, [int] $length)) -replace '-', '').ToLowerInvariant()
-                }
-                finally { $sha.Dispose() }
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            $header = [byte[]]::new(12)
+            $read = 0
+            while ($read -lt 12) {
+                $n = $stream.Read($header, $read, 12 - $read)
+                if ($n -le 0) { break }
+                $read += $n
             }
-            # Chunks are word-aligned: an odd-sized chunk carries one byte of padding.
-            $offset += 8 + $size + ($size % 2)
-        }
+            if ($read -lt 12 -or [Text.Encoding]::ASCII.GetString($header, 0, 4) -ne 'RIFF' -or [Text.Encoding]::ASCII.GetString($header, 8, 4) -ne 'WAVE') {
+                throw "$Path is not a RIFF/WAVE file."
+            }
 
-        throw "$Path has no data chunk."
+            $chunkHeader = [byte[]]::new(8)
+            while ($stream.Position + 8 -le $stream.Length) {
+                $chunkRead = 0
+                while ($chunkRead -lt 8) {
+                    $n = $stream.Read($chunkHeader, $chunkRead, 8 - $chunkRead)
+                    if ($n -le 0) { break }
+                    $chunkRead += $n
+                }
+                if ($chunkRead -lt 8) { break }
+
+                $id = [Text.Encoding]::ASCII.GetString($chunkHeader, 0, 4)
+                $size = [long] [BitConverter]::ToUInt32($chunkHeader, 4)
+                if ($id -eq 'data') {
+                    $remaining = [Math]::Min($size, $stream.Length - $stream.Position)
+                    $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+                    try {
+                        # 64 KiB stays below the .NET LOH threshold and hashes multi-hundred-MB WAVs in constant memory.
+                        $buffer = [byte[]]::new(65536)
+                        while ($remaining -gt 0) {
+                            $toRead = [int] [Math]::Min([long] $buffer.Length, $remaining)
+                            $n = $stream.Read($buffer, 0, $toRead)
+                            if ($n -le 0) { break }
+                            $hasher.AppendData($buffer, 0, $n)
+                            $remaining -= $n
+                        }
+                        return ([BitConverter]::ToString($hasher.GetHashAndReset()) -replace '-', '').ToLowerInvariant()
+                    }
+                    finally { $hasher.Dispose() }
+                }
+
+                # Chunks are word-aligned: an odd-sized chunk carries one byte of padding.
+                $skip = $size + ($size % 2)
+                if ($stream.Position + $skip -gt $stream.Length) { break }
+                $null = $stream.Seek($skip, [IO.SeekOrigin]::Current)
+            }
+
+            throw "$Path has no data chunk."
+        }
+        finally { $stream.Dispose() }
     }
 
     function Get-FileSha256([string] $Path) {
@@ -318,6 +348,7 @@ try {
             Write-Host ("  output      {0}" -f $OutputDirectory)
 
             $rows = [Collections.Generic.List[object]]::new()
+            $ready = [Collections.Generic.List[object]]::new()
             $unlabelled = [Collections.Generic.List[string]]::new()
             $unscored = [Collections.Generic.List[string]]::new()
 
@@ -326,30 +357,48 @@ try {
                 $hypothesis = Join-Path $Hypotheses ("{0}.rttm" -f $stretch.id)
                 if (-not (Test-Path -LiteralPath $reference)) { $unlabelled.Add($stretch.id); continue }
                 if (-not (Test-Path -LiteralPath $hypothesis)) { $unscored.Add($stretch.id); continue }
+                $ready.Add([PSCustomObject]@{ stretch = $stretch; hypothesis = $hypothesis })
+            }
 
-                $arguments = @('der', '--reference', $reference, '--collar', ([string] $Collar), '--json') + $(if ($SkipOverlap) { @('--skip-overlap') } else { @() }) + @($hypothesis)
+            if ($ready.Count -gt 0) {
+                # Score all ready stretches in one CLI invocation via --reference-dir to avoid N process startups.
+                $arguments = @('der', '--reference-dir', $ReferenceDirectory, '--collar', ([string] $Collar), '--json') +
+                    $(if ($SkipOverlap) { @('--skip-overlap') } else { @() }) +
+                    @($ready | ForEach-Object { $_.hypothesis })
                 $raw = & $exe @arguments
-                if ($LASTEXITCODE -ne 0) { throw "der failed for $($stretch.id) (exit $LASTEXITCODE): $($raw -join ' ')" }
+                if ($LASTEXITCODE -ne 0) { throw "der failed (exit $LASTEXITCODE): $($raw -join ' ')" }
                 $scored = ($raw -join "`n") | ConvertFrom-Json
-                $h = $scored.hypotheses[0]
+                $scoredHypotheses = @($scored.hypotheses)
+                if ($scoredHypotheses.Count -ne $ready.Count) {
+                    throw "der returned $($scoredHypotheses.Count) hypothesis result(s) for $($ready.Count) stretch(es)."
+                }
 
-                $rows.Add([PSCustomObject]@{
-                    id               = $stretch.id
-                    episode          = $stretch.episode
-                    nominalVoices    = $stretch.nominalVoices
-                    referenceSpeakers = @($h.referenceSpeakers).Count
-                    hypothesisSpeakers = @($h.hypothesisSpeakers).Count
-                    headline         = $h.headline
-                    strict           = $h.strict
-                    overlapRegions   = $h.overlapRegions
-                    mapping          = $h.mapping
-                    warnings         = @($h.warnings)
-                })
+                for ($i = 0; $i -lt $ready.Count; $i++) {
+                    $stretch = $ready[$i].stretch
+                    $h = $scoredHypotheses[$i]
+                    $returnedStem = [IO.Path]::GetFileNameWithoutExtension([string] $h.path)
+                    if ($returnedStem -cne [string] $stretch.id) {
+                        throw "der returned results out of order: expected '$($stretch.id)' at index $i, got '$returnedStem'."
+                    }
 
-                Write-Host ("  {0,-28} DER {1,7:F2}%  miss {2,6:F2}%  FA {3,6:F2}%  conf {4,6:F2}%  | collar 0: {5,7:F2}%  | overlap regions: {6,7} DER on {7:F1} s" -f
-                    $stretch.id, (100 * $h.headline.rate), (100 * $h.headline.missedRate), (100 * $h.headline.falseAlarmRate), (100 * $h.headline.confusionRate),
-                    (100 * $h.strict.rate), $(if ($null -eq $h.overlapRegions.rate) { 'n/a' } else { ('{0:F2}%' -f (100 * $h.overlapRegions.rate)) }), $h.overlapRegions.referenceSpeechSeconds)
-                foreach ($w in @($h.warnings)) { Write-Host ("      note: {0}" -f $w) -ForegroundColor Yellow }
+                    $rows.Add([PSCustomObject]@{
+                        id                 = $stretch.id
+                        episode            = $stretch.episode
+                        nominalVoices      = $stretch.nominalVoices
+                        referenceSpeakers  = @($h.referenceSpeakers).Count
+                        hypothesisSpeakers = @($h.hypothesisSpeakers).Count
+                        headline           = $h.headline
+                        strict             = $h.strict
+                        overlapRegions     = $h.overlapRegions
+                        mapping            = $h.mapping
+                        warnings           = @($h.warnings)
+                    })
+
+                    Write-Host ("  {0,-28} DER {1,7:F2}%  miss {2,6:F2}%  FA {3,6:F2}%  conf {4,6:F2}%  | collar 0: {5,7:F2}%  | overlap regions: {6,7} DER on {7:F1} s" -f
+                        $stretch.id, (100 * $h.headline.rate), (100 * $h.headline.missedRate), (100 * $h.headline.falseAlarmRate), (100 * $h.headline.confusionRate),
+                        (100 * $h.strict.rate), $(if ($null -eq $h.overlapRegions.rate) { 'n/a' } else { ('{0:F2}%' -f (100 * $h.overlapRegions.rate)) }), $h.overlapRegions.referenceSpeechSeconds)
+                    foreach ($w in @($h.warnings)) { Write-Host ("      note: {0}" -f $w) -ForegroundColor Yellow }
+                }
             }
 
             foreach ($id in $unlabelled) { Write-Host ("  {0,-28} no reference yet — not labelled" -f $id) -ForegroundColor DarkGray }
