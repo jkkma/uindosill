@@ -10,7 +10,8 @@ What is checked, and against what:
 
   README.md, docs/PHASES.md              "N tests"   the whole suite's total
   docs/PHASES.md                         "N CLI tests"   Parakeet.Cli.Tests alone
-  docs/PHASES.md                         "N passed and M skipped"
+  docs/PHASES.md                         "N passed and M skipped"   Linux and other non-Windows runs
+  docs/PHASES.md                         "Windows run recorded N passed, M skipped"   Windows runs
 
 A claim that matches nothing is a failure too, not a pass. Rewording a sentence out of the reach
 of these patterns would otherwise silently retire the check, which is the failure mode that makes
@@ -58,8 +59,13 @@ CLAIMS: list[tuple[str, str, tuple[str, ...]]] = [
     ("README.md", r"(\d+)\s+tests\b", ("total",)),
     ("docs/PHASES.md", r"(\d+)\s+tests\b", ("total",)),
     ("docs/PHASES.md", r"(\d+)\s+CLI\s+tests\b", ("Parakeet.Cli.Tests",)),
-    ("docs/PHASES.md", r"(\d+)\s+passed\s+and\s+(\d+)\s+skipped", ("passed", "skipped")),
 ]
+LINUX_PASS_SKIP = ("docs/PHASES.md", r"(\d+)\s+passed\s+and\s+(\d+)\s+skipped", ("passed", "skipped"))
+WINDOWS_PASS_SKIP = (
+    "docs/PHASES.md",
+    r"Windows run recorded\s+(\d+)\s+passed,\s+(\d+)\s+skipped",
+    ("passed", "skipped"),
+)
 
 
 def project_dirs(root: Path = ROOT) -> set[Path]:
@@ -251,18 +257,27 @@ def self_check() -> int:
         expect("the orphan contributes no per-assembly line", per_project == {"Live.Tests": 7})
 
         (root / "docs").mkdir()
-        (root / "docs/PHASES.md").write_text(
-            "7 tests, 3 CLI tests, 6 passed and 1 skipped", encoding="utf-8"
-        )
+        phases = root / "docs/PHASES.md"
+        linux_claim = "7 tests, 3 CLI tests, 6 passed and 1 skipped."
+        phases.write_text(linux_claim + "\nThe Windows run recorded 7 passed, 0 skipped.", encoding="utf-8")
         expected = {**totals, "Parakeet.Cli.Tests": 3}
         for text, status in [("7 tests", 0), ("6 tests", 1), ("no count", 1)]:
             (root / "README.md").write_text(text, encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as output:
-                result = check_claims(root, expected)
+                result = check_claims(root, expected, windows=False)
             expect(
                 f"README.md with '{text}' is {'accepted' if status == 0 else 'rejected'}",
                 result == status and "README.md" in output.getvalue(),
             )
+
+        (root / "README.md").write_text("7 tests", encoding="utf-8")
+        windows_expected = {**expected, "passed": 7, "skipped": 0}
+        with contextlib.redirect_stdout(io.StringIO()):
+            expect("Windows checks its own pass and skip counts", check_claims(root, windows_expected, windows=True) == 0)
+            expect("Windows rejects Linux counts", check_claims(root, expected, windows=True) == 1)
+            expect("Linux rejects Windows counts", check_claims(root, windows_expected, windows=False) == 1)
+            phases.write_text(linux_claim, encoding="utf-8")
+            expect("Windows requires its own count claim", check_claims(root, windows_expected, windows=True) == 1)
 
         expect("results newer than their assembly are not stale", stale_trx(files) == [])
 
@@ -365,14 +380,15 @@ def main() -> int:
         print(f"  {count:>5}  {name}")
     print()
 
-    return check_claims(ROOT, {**totals, **per_project})
+    return check_claims(ROOT, {**totals, **per_project}, windows=os.name == "nt")
 
 
-def check_claims(root: Path, expected: dict[str, int]) -> int:
+def check_claims(root: Path, expected: dict[str, int], *, windows: bool) -> int:
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     failures = 0
+    pass_skip = WINDOWS_PASS_SKIP if windows else LINUX_PASS_SKIP
 
-    for relative, pattern, counters in CLAIMS:
+    for relative, pattern, counters in (*CLAIMS, pass_skip):
         path = root / relative
         text = path.read_text(encoding="utf-8")
         matches = list(re.finditer(pattern, text))
