@@ -31,112 +31,37 @@ public sealed class MarkdownFormatter : ITranscriptFormatter
         if (options.IncludeMetadata)
         {
             var rows = new List<(string Key, string Value)>();
-            if (document.AudioDuration is { } duration)
+            void AddRow(string key, string? value)
             {
-                rows.Add(("Duration", Timecode.ToClock(duration)));
+                if (value is not null)
+                {
+                    rows.Add((key, value));
+                }
             }
 
-            if (document.ModelId is { } model)
-            {
-                rows.Add(("Model", model));
-            }
+            AddRow("Duration", document.AudioDuration is { } duration ? Timecode.ToClock(duration) : null);
+            AddRow("Model", document.ModelId);
+            AddRow("Quantisation", document.Quantisation);
+            AddRow("Backend", document.Backend?.ToString().ToLowerInvariant());
+            AddRow("Speech detection", document.SpeechDetector);
+            AddRow("Language", document.Language);
+            AddRow("Real-time factor", document.RealTimeFactor?.ToString("0.###", CultureInfo.InvariantCulture));
+            AddRow("Decode real-time factor", document.DecodeRealTimeFactor?.ToString("0.###", CultureInfo.InvariantCulture));
+            AddRow("Speaker labels", document.SpeakerModelId);
+            AddRow("Speaker backend", document.SpeakerBackend?.ToString().ToLowerInvariant());
+            AddRow("Speaker count requested", document.RequestedSpeakerCount?.ToString(CultureInfo.InvariantCulture));
 
-            if (document.Quantisation is { } quantisation)
-            {
-                rows.Add(("Quantisation", quantisation));
-            }
-
-            if (document.Backend is { } backend)
-            {
-                rows.Add(("Backend", backend.ToString().ToLowerInvariant()));
-            }
-
-            // The same row the JSON carries as speechDetector, present on the same terms.
-            if (document.SpeechDetector is { } speechDetector)
-            {
-                rows.Add(("Speech detection", speechDetector));
-            }
-
-            if (document.Language is { } language)
-            {
-                rows.Add(("Language", language));
-            }
-
-            if (document.RealTimeFactor is { } rtf)
-            {
-                rows.Add(("Real-time factor", rtf.ToString("0.###", CultureInfo.InvariantCulture)));
-            }
-
-            // The model's own, beside the whole pass's: the read and the segmentation are in the
-            // row above and not in this one.
-            if (document.DecodeRealTimeFactor is { } decodeRtf)
-            {
-                rows.Add(("Decode real-time factor", decodeRtf.ToString("0.###", CultureInfo.InvariantCulture)));
-            }
-
-            // Which model named the speakers, beside which model wrote the words, for the same
-            // reason: a label whose source is unknown cannot be re-examined.
-            if (document.SpeakerModelId is { } speakerModel)
-            {
-                rows.Add(("Speaker labels", speakerModel));
-            }
-
-            // And on which provider, because the model does not settle what the labels are: the
-            // same graph scores a different diarisation error rate on each of the three.
-            if (document.SpeakerBackend is { } speakerBackend)
-            {
-                rows.Add(("Speaker backend", speakerBackend.ToString().ToLowerInvariant()));
-            }
-
-            // The count a human supplied, recorded even when the model had already satisfied it:
-            // an archived transcript that folded nothing still had its labels constrained, and a
-            // row that only appeared when a merge happened would hide exactly that case.
-            if (document.RequestedSpeakerCount is { } requestedSpeakers)
-            {
-                rows.Add(("Speaker count requested", requestedSpeakers.ToString(CultureInfo.InvariantCulture)));
-            }
-
-            // And which labels it joined, with the evidence for each. The same sentence the command
-            // line and the window print, built in the one place that builds it.
             if (document.SpeakerFolds.Count > 0)
             {
-                rows.Add(("Speaker folds", string.Join("; ", document.SpeakerFolds.Select(f => f.Describe()))));
+                AddRow("Speaker folds", string.Join("; ", document.SpeakerFolds.Select(fold => fold.Describe())));
             }
 
-            // And which model wrote the English, when this is not what the engine heard. A reader
-            // holding a translation without knowing it is reading a second model's opinion of a
-            // first model's output, which is a different thing to judge.
-            if (document.TranslatedTo is { } target)
-            {
-                rows.Add(("Translated into", target));
-            }
-
-            if (document.TranslationModelId is { } translationModel)
-            {
-                rows.Add(("Translation model", translationModel));
-            }
-
-            // And which model tidied it, when one did: fillers and false starts out, every kept
-            // word a spoken one, and the few replaced ones marked in the JSON.
-            if (document.TidyModelId is { } tidyModel)
-            {
-                rows.Add(("Tidied by", tidyModel));
-            }
-
-            if (document.TidyBackend is { } tidyBackend)
-            {
-                rows.Add(("Tidy backend", tidyBackend.ToString().ToLowerInvariant()));
-            }
-
-            if (document.TranslationBackend is { } translationBackend)
-            {
-                rows.Add(("Translation backend", translationBackend.ToString().ToLowerInvariant()));
-            }
-
-            if (document.TranslationDecode is { } translationDecode)
-            {
-                rows.Add(("Translation decode", translationDecode));
-            }
+            AddRow("Translated into", document.TranslatedTo);
+            AddRow("Translation model", document.TranslationModelId);
+            AddRow("Tidied by", document.TidyModelId);
+            AddRow("Tidy backend", document.TidyBackend?.ToString().ToLowerInvariant());
+            AddRow("Translation backend", document.TranslationBackend?.ToString().ToLowerInvariant());
+            AddRow("Translation decode", document.TranslationDecode);
 
             if (rows.Count > 0)
             {

@@ -51,7 +51,7 @@ internal static class DoctorCommand
         {
             foreach (var model in installed)
             {
-                context.WriteLine($"  {model.Id,-32} {ModelsCommand.Bytes(model.SizeBytes),10}" +
+                context.WriteLine($"  {model.Id,-32} {ByteSize.Describe(model.SizeBytes),10}" +
                                   (model.IsSideloaded ? "  (sideloaded)" : string.Empty));
             }
         }

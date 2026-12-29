@@ -81,17 +81,7 @@ public sealed partial class ModelViewModel : ObservableObject
     /// <summary>
     /// The upstream artefact's own name, shown under the friendly one.
     /// </summary>
-    /// <remarks>
-    /// <see cref="DisplayName"/> answers "which of these do I need" and this answers "which exact
-    /// file is that", which are different questions asked by different people — one choosing a
-    /// download, the other checking that the thing on disk is the thing a licence notice or a
-    /// measurement refers to. The display name used to be this string, so the tab answered the
-    /// second question and left the first one to guesswork.
-    ///
-    /// Not the id: the id is this project's key for the entry, while the family and quantisation
-    /// are what the upstream repository calls the weights, which is what somebody comparing
-    /// against a model card or a run report is holding.
-    /// </remarks>
+    /// <remarks>Family and quantisation identify the upstream artifact. Id is the catalogue key.</remarks>
     public string TechnicalName => $"{Descriptor.Family} · {Descriptor.Quantisation}";
 
     /// <summary>
@@ -110,12 +100,7 @@ public sealed partial class ModelViewModel : ObservableObject
     /// </summary>
     public bool CanUseForSpeakers => IsDiarisationModel && IsInstalled && !IsActiveDiariser;
 
-    /// <summary>
-    /// The badge on an entry that is not the ASR weights. Named per task rather than "not
-    /// transcription": the badge said SPEAKERS for everything that was not an ASR model, which was
-    /// true while diarisation was the only other task and would have labelled the first translation
-    /// entry as a diariser.
-    /// </summary>
+    /// <summary>The task badge for these weights.</summary>
     public string TaskLabel => Descriptor.Task switch
     {
         ModelTask.Diarisation => "SPEAKERS",
@@ -188,14 +173,7 @@ public sealed partial class ModelViewModel : ObservableObject
 /// A weights file in the model directory that no catalogue entry claims.
 /// </summary>
 /// <remarks>
-/// <para>
-/// These are real and they are not small. The four quantisations withdrawn from the catalogue on
-/// 2026-08-20 stayed on the disk of everyone who had installed one — about 3 GiB on this
-/// maintainer's machine — and the tab that manages models did not admit they existed: it lists
-/// catalogue entries, and they stopped being entries. So the folder the tab names at the top of
-/// itself held several gigabytes the tab would neither show nor remove, while
-/// <c>uindosill models</c> listed them under a heading of their own.
-/// </para>
+/// <para>Show unclaimed storage so the user can account for and remove it.</para>
 /// <para>
 /// Deliberately thinner than <see cref="ModelViewModel"/>. There is no licence, no provenance and
 /// no Load button here, because none of those are knowable: what is known about one of these is
@@ -308,22 +286,7 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// <summary>
     /// Whether to draw the recogniser's engine panel at all.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>Only on a transcription entry, since 2026-08-29.</b> The panel is the window's one ASR
-    /// engine and it used to be drawn under every entry, so selecting the translator produced a
-    /// block headed SPEECH RECOGNITION ENGINE with a Backend picker and a dead Load button, none of
-    /// which had anything to do with what had just been clicked. It carried a sentence apologising
-    /// for itself, which is what a control says when it is in the wrong place.
-    /// </para>
-    /// <para>
-    /// <b>Retitling it was not enough and that is worth recording.</b> The first repair named the
-    /// panel honestly, which fixed what it *claimed* to be and left it exactly where it was; the
-    /// complaint was never the title but that it appears at all under a model it cannot load. The
-    /// Unload button goes with it, which is the one thing this costs: unloading now means selecting
-    /// a transcription entry first. That is where somebody looking for the recogniser would click.
-    /// </para>
-    /// </remarks>
+    /// <remarks>The shared ASR session is relevant only while a transcription entry is selected.</remarks>
     public bool ShowEnginePanel => Selected is { IsTranscriptionModel: true };
 
     public bool ShowAnswerEnginePanel => _askChat?.AnswerModelInUse is not null;
@@ -379,11 +342,6 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// <summary>
     /// Where the selected entry actually runs, for entries the engine panel no longer speaks for.
     /// </summary>
-    /// <remarks>
-    /// This is the useful half of the sentence the panel used to carry. It belongs to the entry
-    /// rather than to the engine, so it is shown in the entry's own detail beside "Speaker
-    /// labelling uses this model" and the rest of what that entry has to say about itself.
-    /// </remarks>
     public string? WhereItRuns
     {
         get
@@ -627,11 +585,6 @@ public sealed partial class ModelsViewModel : ObservableObject
 
             if (!_session.IsLoaded)
             {
-                // It said "Choose a model and press Load before transcribing", which stopped being
-                // true on 2026-08-23 when Start began loading for itself. A window telling somebody
-                // to press a button they do not need is the same defect as one that hides a button
-                // they do — and this one had the additional problem of describing a refusal that no
-                // longer happens.
                 return "Transcription loads a speech model automatically. Load it here to choose the model and backend first.";
             }
 
@@ -676,13 +629,6 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This window's rule, stated at every opt-in checkbox in it, is that a
-    /// disabled control says why — because one that quietly does nothing is worse than one that explains
-    /// itself. These two buttons were the exception, and the case that made it visible is a
-    /// diarisation entry: the panel is the transcription engine's, so selecting Speaker labelling
-    /// darkens Load with no way to find out that it was never going to apply.
-    /// </para>
-    /// <para>
     /// Silent while a load is in flight, because <see cref="LoadedSummary"/> already says
     /// "Loading…" directly above and two sentences about one state read as two states.
     /// </para>
@@ -706,12 +652,6 @@ public sealed partial class ModelsViewModel : ObservableObject
                 return "Choose a model on the left.";
             }
 
-            // **Nothing is said here about a non-transcription entry any more.** This branch
-            // explained that the panel was the recogniser's and that the selected model ran
-            // somewhere else, which is a sentence the panel needed only because it was drawn
-            // where it did not belong. The panel is hidden for those entries now (see
-            // ShowEnginePanel) and the useful half of that sentence moved to the entry's own
-            // detail as WhereItRuns, so a hint here would be text under a block nobody sees.
             if (!model.IsTranscriptionModel)
             {
                 return null;
@@ -832,8 +772,6 @@ public sealed partial class ModelsViewModel : ObservableObject
         }
 
         model.IsBusy = true;
-        OnPropertyChanged(nameof(CanRemoveAll));
-        RemoveAllCommand.NotifyCanExecuteChanged();
         model.Status = "Starting";
         StatusMessage = null;
         _cancellation = new CancellationTokenSource();
@@ -866,13 +804,7 @@ public sealed partial class ModelsViewModel : ObservableObject
             SyncActiveDiariser();
             model.Status = "Installed";
             model.Progress = 100;
-            // **The unpinned branch became a normal outcome on 2026-08-27**, when a catalogue entry
-            // arrived whose repository is gated and whose digests therefore cannot be published in
-            // the manifest. It had been unreachable in shipped builds, so it carried a sentence
-            // written for whoever maintains the catalogue — "Pin these in the catalogue" followed by
-            // a list of hashes — which is not something to put in front of somebody who has just
-            // downloaded a model. The digests still matter to the maintainer, so they move to a
-            // developer build rather than disappearing.
+            // Debug builds show computed digests so maintainers can pin catalogue entries.
             if (model.Descriptor.IsFullyPinned)
             {
                 StatusMessage = "Installed and verified.";
@@ -898,17 +830,8 @@ public sealed partial class ModelsViewModel : ObservableObject
             StatusMessage = ex.Message;
         }
 
-        // **The backstop, added 2026-08-29 after this method took the application down with it.**
-        // Hugging Face ended a response after 149 KB of a 6.3 GB file; `HttpIOException` matched
-        // neither clause above, escaped an async command — where nothing is awaiting it and there
-        // is no handler above it — and the process was terminated with the download half-written
-        // and the window gone.
-        //
-        // `ModelInstaller` now retries a dropped connection and turns a persistent one into a
-        // `ModelInstallException`, which is the real fix and is why the clause above still carries
-        // the message a user reads. This clause is here because **a download must never be able to
-        // close the window**, whatever it throws: the partial file survives, the catalogue is
-        // untouched, and the honest outcome of any of these is a row that says it failed.
+        // Turn transport and filesystem failures that escape the installer into status text.
+        // The partial download remains available to resume.
         catch (Exception ex) when (ex is IOException or HttpRequestException
                                       or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -1000,13 +923,6 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// Removes every catalogue entry that still has its final file or directory in one action.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Added 2026-08-29, because the folder notice was true and useless.</b> It stated that the
-    /// weights outlive an uninstall and stopped, leaving a reader who had just decided to uninstall
-    /// with six entries to select and Remove one at a time. Tens of gigabytes stay behind when
-    /// somebody does not know to do that, and "it is in the notice" is not a defence when the notice
-    /// frames the survival as a feature.
-    /// </para>
     /// <para>
     /// <b>Catalogue entries only.</b> What else is in the folder is offered separately by
     /// <see cref="RemoveSideloadedCommand"/>, because this application did not put it there and
@@ -1103,13 +1019,6 @@ public sealed partial class ModelsViewModel : ObservableObject
     /// the whole folder now comes to.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// This existed and nothing called it. Every fact on this tab was therefore established once,
-    /// at construction, and the only things that ever moved afterwards were the ones this view
-    /// model changed itself — so a download finishing in another copy of the application, a file
-    /// deleted in Explorer, or weights left behind by an older version were all invisible until
-    /// the window was restarted.
-    /// </para>
     /// <para>
     /// It is cheap on purpose: file existence and lengths, no hashing. <see cref="IModelStore"/>
     /// says why that is the right trade for something a tab switch runs.
@@ -1389,11 +1298,7 @@ public sealed partial class ModelsViewModel : ObservableObject
                 _ => $"Moved {moved} files into {model.StorageName}. {completion}",
             };
         }
-        catch (IOException ex)
-        {
-            StatusMessage = $"{file.Name} could not be moved: {ex.Message}";
-        }
-        catch (UnauthorizedAccessException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             StatusMessage = $"{file.Name} could not be moved: {ex.Message}";
         }

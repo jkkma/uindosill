@@ -320,7 +320,9 @@ public class GitHubReleaseUpdaterTests
         var ct = TestContext.Current.CancellationToken;
 
         Assert.Equal("2.0.0", await updater.CheckAsync(ct));
-        await Assert.ThrowsAsync<InvalidDataException>(() => updater.DownloadAsync(null, ct));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => updater.DownloadAsync(null, ct));
+        Assert.Equal("The resumed installer range differs from the release metadata.", failure.Message);
+        Assert.Equal(2, assetRequests);
         Assert.False(updater.HasVerifiedInstaller);
         Assert.Throws<InvalidOperationException>(updater.ApplyAndRestart);
     }
@@ -357,6 +359,8 @@ public class GitHubReleaseUpdaterTests
     [Fact]
     public async Task CancellingDownloadCleansUpAndPreventsApply()
     {
+        var tempRoot = TestTemp.NewDirectory("uindosill-updater-cancel");
+        string? partialPath = null;
         using var cts = new CancellationTokenSource();
         using var handler = new StubHttp(request =>
         {
@@ -367,16 +371,22 @@ public class GitHubReleaseUpdaterTests
 
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StreamContent(new StallAfterBytesStream(SetupBytes[..1], onStall: () => cts.Cancel())),
+                Content = new StreamContent(new StallAfterBytesStream(SetupBytes[..1], onStall: () =>
+                {
+                    partialPath = Assert.Single(Directory.EnumerateFiles(tempRoot, "Setup.exe", SearchOption.AllDirectories));
+                    cts.Cancel();
+                })),
             };
             response.Content.Headers.ContentLength = SetupBytes.Length;
             return response;
         });
         using var client = new HttpClient(handler);
-        using var updater = Updater(client, readTimeout: TimeSpan.FromSeconds(5));
+        using var updater = Updater(client, readTimeout: TimeSpan.FromSeconds(5), tempRoot: tempRoot);
 
         Assert.Equal("2.0.0", await updater.CheckAsync(TestContext.Current.CancellationToken));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => updater.DownloadAsync(null, cts.Token));
+        Assert.NotNull(partialPath);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(tempRoot));
         Assert.False(updater.HasVerifiedInstaller);
         Assert.Throws<InvalidOperationException>(updater.ApplyAndRestart);
     }
@@ -433,14 +443,8 @@ public class GitHubReleaseUpdaterTests
     [Fact]
     public void ReconcileHandlesRestartAppSuccessWhileSetupMutexStillClosingAndLocalizedLogs()
     {
-        var installRoot = TestTemp.NewDirectory("uindosill-reconcile-ok");
-        File.WriteAllText(Path.Combine(installRoot, "Uindosill.exe"), "stub");
-        File.WriteAllText(Path.Combine(installRoot, "install-channel.txt"), "win\r\n");
-        File.WriteAllText(Path.Combine(installRoot, "unins000.exe"), "stub");
-        File.WriteAllText(Path.Combine(installRoot, "unins000.dat"), "stub");
-        File.WriteAllText(
-            Path.Combine(installRoot, "install-files.txt"),
-            "Uindosill.exe\r\ninstall-channel.txt\r\ninstall-files.txt\r\n");
+        var installRoot = PackagingIdentityTests.CreateInstalledCopy(
+            "uindosill-reconcile-ok", "win", out var executable, "install-files.txt");
 
         var dataRoot = TestTemp.NewDirectory("uindosill-reconcile-data");
         var store = new UpdateAttemptStore(dataRoot);
@@ -451,7 +455,7 @@ public class GitHubReleaseUpdaterTests
             "2.0.0", "1.0.0", "win", IsRepair: false, installRoot, logPath, DateTimeOffset.UtcNow));
 
         var installation = PackagingIdentity.FindInstallation(
-            installRoot, installRoot, Path.Combine(installRoot, "Uindosill.exe"), isSetupRunning: () => true)!;
+            installRoot, installRoot, executable, isSetupRunning: () => true)!;
         using var updater = new GitHubReleaseUpdater(
             installation, "2.0.0", attemptStore: store, isSetupRunning: () => true);
 
@@ -524,17 +528,9 @@ public class GitHubReleaseUpdaterTests
     [Fact]
     public async Task NeedsRepairIsCachedBetweenPropertyReadsAndRefreshedOnCheck()
     {
-        var installRoot = TestTemp.NewDirectory("uindosill-cached-health");
-        var executable = Path.Combine(installRoot, "Uindosill.exe");
+        var installRoot = PackagingIdentityTests.CreateInstalledCopy(
+            "uindosill-cached-health", "win", out var executable, "install-files.txt", "payload.dll");
         var extra = Path.Combine(installRoot, "payload.dll");
-        File.WriteAllText(executable, "stub");
-        File.WriteAllText(extra, "stub");
-        File.WriteAllText(Path.Combine(installRoot, "install-channel.txt"), "win\r\n");
-        File.WriteAllText(Path.Combine(installRoot, "unins000.exe"), "stub");
-        File.WriteAllText(Path.Combine(installRoot, "unins000.dat"), "stub");
-        File.WriteAllText(
-            Path.Combine(installRoot, "install-files.txt"),
-            "Uindosill.exe\r\ninstall-channel.txt\r\ninstall-files.txt\r\npayload.dll\r\n");
 
         var installation = PackagingIdentity.FindInstallation(
             installRoot, installRoot, executable, isSetupRunning: () => false)!;
@@ -627,14 +623,16 @@ public class GitHubReleaseUpdaterTests
         HttpClient client,
         string version = "1.0.0",
         string channel = "win",
-        TimeSpan? readTimeout = null) =>
+        TimeSpan? readTimeout = null,
+        string? tempRoot = null) =>
         new(new DesktopInstallation(Path.GetTempPath(), channel),
             version,
             client,
             _ => throw new InvalidOperationException("Unexpected installer launch."),
             readTimeout: readTimeout,
             attemptStore: new UpdateAttemptStore(TestTemp.NewDirectory("uindosill-updater-test-data")),
-            isSetupRunning: () => false);
+            isSetupRunning: () => false,
+            tempRoot: tempRoot);
 
     private static object Release(string tag, bool prerelease, params object[] assets) =>
         new { tag_name = tag, draft = false, prerelease, assets };

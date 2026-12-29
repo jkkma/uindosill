@@ -36,11 +36,11 @@
     are per backend and this script names its backend on every line that carries one.
 
 .EXAMPLE
-    # The ladder on CUDA — all five catalogue models, both reference styles.
+    # The default Q8 model on CUDA, with both reference styles.
     .\scripts\measure-wer.ps1 -Backend cuda
 
 .EXAMPLE
-    # The backend control: f16 alone on CPU, to put beside the CUDA f16 row.
+    # The same model on CPU, for comparison with the default CUDA run.
     .\scripts\measure-wer.ps1 -Backend cpu -Models cohere-transcribe-2.0-q8_0
 
 .EXAMPLE
@@ -75,8 +75,7 @@ param(
     [ValidateSet('energy', 'neural', 'none')]
     [string] $Vad,
 
-    # Catalogue ids, in the order they run. The default is the whole ladder, f16 first, so the
-    # reference model's own row is there before anything is judged against it.
+    # Catalogue ids, in the order they run.
     [string[]] $Models = @('cohere-transcribe-2.0-q8_0'),
 
     # Corpus file ids to run, for a quick look; the default is every file in the manifest.
@@ -181,35 +180,14 @@ try {
     # is moved aside rather than deleted, so a bad download can be looked at, and the run stops:
     # scoring against a reference that is not the one the manifest describes would be a
     # measurement of nothing.
-    function Get-Pinned {
-        param([string] $Url, [string] $Destination, $Pin, [string] $What)
-
-        if (Test-Path -LiteralPath $Destination) {
-            if ($SkipVerify) { return }
-        }
-        else {
-            Write-Host ("  fetching {0}" -f $What)
-            $temporary = "$Destination.partial"
-            Invoke-WebRequest -Uri $Url -OutFile $temporary -UseBasicParsing | Out-Null
-            Move-Item -LiteralPath $temporary -Destination $Destination -Force
-        }
-
-        $item = Get-Item -LiteralPath $Destination
-        $digest = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($item.Length -ne [long] $Pin.bytes -or $digest -ne $Pin.sha256) {
-            $aside = "$Destination.bad"
-            Move-Item -LiteralPath $Destination -Destination $aside -Force
-            throw ("{0} does not match the manifest: {1:N0} bytes / {2} against pinned {3:N0} / {4}. Moved to {5}." -f
-                $What, $item.Length, $digest, [long] $Pin.bytes, $Pin.sha256, $aside)
-        }
-    }
+    . (Join-Path $PSScriptRoot 'measure-common.ps1')
 
     $verifyWatch = [Diagnostics.Stopwatch]::StartNew()
     foreach ($entry in $entries) {
         $id = [string] $entry.id
-        Get-Pinned -Url ($manifest.source.media -replace '\{id\}', $id) -Destination (Join-Path $CorpusRoot 'media' "$id.mp3") -Pin $entry.media -What "media/$id.mp3"
+        Get-Pinned -Url ($manifest.source.media -replace '\{id\}', $id) -Destination (Join-Path $CorpusRoot 'media' "$id.mp3") -Pin $entry.media -What "media/$id.mp3" -SkipVerify:$SkipVerify
         foreach ($style in $Styles) {
-            Get-Pinned -Url ($manifest.source.$style -replace '\{id\}', $id) -Destination (Join-Path $CorpusRoot $style "$id.nlp") -Pin $entry.$style -What "$style/$id.nlp"
+            Get-Pinned -Url ($manifest.source.$style -replace '\{id\}', $id) -Destination (Join-Path $CorpusRoot $style "$id.nlp") -Pin $entry.$style -What "$style/$id.nlp" -SkipVerify:$SkipVerify
         }
     }
     $verifyWatch.Stop()
@@ -225,16 +203,7 @@ try {
 
     # ── build and machine ───────────────────────────────────────────────────────────────────────
 
-    if (-not $SkipBuild) {
-        Write-Host ''
-        Write-Host 'Building...' -ForegroundColor Cyan
-        dotnet build src/Parakeet.Cli -c $Configuration --nologo | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-    }
-
-    $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill.exe"
-    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill" }
-    if (-not (Test-Path -LiteralPath $exe)) { throw "Built executable not found. Run without -SkipBuild, or check bin/$Configuration/net10.0." }
+    $exe = Resolve-MeasurementCli -Repo $repo -Configuration $Configuration -SkipBuild:$SkipBuild -LeadingBlankLine
 
     # When the binary that ran was actually written. With -SkipBuild it can be any age, and the
     # revision below is only the tree's — the two together are what say whether this run measured
@@ -247,44 +216,8 @@ try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-    # Named hardware, never a machine name: these summaries get pasted into a public document.
-    $machine = [ordered]@{
-        os        = [Environment]::OSVersion.VersionString
-        cpu       = $null
-        gpu       = @()
-        driver    = $null
-    }
-    try {
-        $machine.cpu = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name.Trim()
-        $machine.gpu = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name })
-        if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-            $machine.driver = (& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>&1 | Select-Object -First 1).ToString().Trim()
-        }
-        if (-not $machine.driver) {
-            # No NVIDIA tools — the second machine's Radeon, or any card without them — so the
-            # adapter's own driver version, which is the figure docs/UNPROVEN.md names for it.
-            $machine.driver = (Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -First 1).DriverVersion
-        }
-    }
-    catch {
-        # Not Windows, or CIM unavailable: the block stays partly empty rather than the run failing.
-    }
-
-    # Which build produced this. A record that cannot name its revision cannot be put back beside
-    # the tree it came from, and a dirty tree means the CLI is not necessarily what HEAD says.
-    $revision = [ordered]@{ commit = $null; dirty = $null }
-    try {
-        if (Get-Command git -ErrorAction SilentlyContinue) {
-            $head = @(& git -C $repo rev-parse HEAD 2>$null) | Select-Object -First 1
-            if ($head) {
-                $revision.commit = ([string] $head).Trim()
-                $revision.dirty = (@(& git -C $repo status --porcelain 2>$null).Count -gt 0)
-            }
-        }
-    }
-    catch {
-        # No git on PATH, or not a checkout: the block stays empty rather than the run failing.
-    }
+    $machine = Get-MeasurementMachine
+    $revision = Get-MeasurementRevision -Repo $repo
 
     Write-Host ''
     Write-Host '── machine ─────────────────────────────────────' -ForegroundColor Green

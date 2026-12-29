@@ -39,12 +39,7 @@ public sealed record PythonBundleProgress
 /// Unpacks the Python bundle this build ships as an archive into the user data directory, once.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Why the bundle is an archive at all is measured, and the measurement is in
-/// <see cref="PythonRuntime.ArchiveFileName"/>.</b> The short version: shipping it as 55,256 loose
-/// files made every update pay for all of them four times over, and an rc.14 to rc.15 update that
-/// downloaded 31.8 MB in three seconds took 10m 05s.
-/// </para>
+/// <para>Archive size and installation measurements are documented on <see cref="PythonRuntime.ArchiveFileName"/>.</para>
 /// <para>
 /// <b>The unpack is lazy, and that is the second half of the decision.</b> Doing it during the
 /// update would put the cost straight back into the update window; doing it at launch would charge
@@ -314,20 +309,15 @@ public static class PythonBundleInstaller
 
             Directory.Move(staged, destination);
         }
-        catch
+        finally
         {
             TryDeleteDirectory(staging);
-            throw;
         }
 
-        TryDeleteDirectory(staging);
         PruneSuperseded(bundleRoot, manifest.Id);
     }
 
-    /// <summary>
-    /// Entry by entry rather than <see cref="ZipFile.ExtractToDirectory(string, string)"/>, because
-    /// this is the one operation in the product that takes minutes and a user is watching it.
-    /// </summary>
+    /// <summary>Extracts one entry at a time for progress reporting, cancellation and path validation.</summary>
     /// <remarks>
     /// The traversal guard is not theatre even though the archive is one this project builds: an
     /// entry whose name escapes the destination is the standard zip failure, the check is two
@@ -429,7 +419,7 @@ public static class PythonBundleInstaller
         }
     }
 
-    private static void TryDeleteDirectory(string path)
+    internal static void TryDeleteDirectory(string path)
     {
         try
         {

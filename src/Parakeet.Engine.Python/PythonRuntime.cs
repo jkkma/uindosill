@@ -16,16 +16,8 @@ namespace Parakeet.Engine.Python;
 /// whatever <c>python</c> happens to resolve to is how a working install turns into a support
 /// thread about somebody's conda environment.
 /// </para>
-/// <para>
-/// <b>Three places, in this order, and the order is the decision of 2026-08-21.</b> The installer
-/// puts the bundle inside the desktop application's publish; the CLI ships as a zip with no
-/// interpreter in it, and the bundle is a third download beside them both. So a bundle can be in
-/// one of three places and this looks in all of them: <see cref="InterpreterVariable"/> first
-/// because an explicit answer must win, then <c>&lt;app&gt;/python</c>, then <c>python</c> under
-/// <see cref="UserDataPaths.RootDirectory"/> — which is where the downloaded bundle is meant to be
-/// unpacked, and is already where the model weights live, so a user who has found one directory has
-/// found both.
-/// </para>
+/// <para>Lookup order is an explicit interpreter override, the loose app bundle, the unpacked
+/// bundle for this build's identity, then the downloaded bundle under user data.</para>
 /// <para>
 /// <see cref="InterpreterVariable"/> takes <b>either</b> a bundle directory or an interpreter file.
 /// A directory answers both halves at once and is what a downloaded bundle is; a file is the
@@ -34,11 +26,7 @@ namespace Parakeet.Engine.Python;
 /// user is pointing at is one thing, and because a shipping mechanism that is also the development
 /// override is one mechanism to document and one to keep working.
 /// </para>
-/// <para>
-/// Which of the three answered is carried on the result rather than inferred by the caller. A figure
-/// taken against an unknown interpreter is a figure that cannot be reproduced, and until 2026-08-21
-/// this type computed that fact and nothing read it.
-/// </para>
+/// <para>The resolution records the selected source for provenance.</para>
 /// </remarks>
 public static class PythonRuntime
 {
@@ -50,7 +38,7 @@ public static class PythonRuntime
     /// <summary>Directory containing the <c>uindosill_engines</c> package, if not beside the app.</summary>
     public const string PackagesVariable = "UINDOSILL_PYTHON_PACKAGES";
 
-    /// <summary>The directory name a bundle takes, in every one of the three places.</summary>
+    /// <summary>The directory name for a bundled runtime.</summary>
     public const string BundleDirectoryName = "python";
 
     /// <summary>
@@ -140,14 +128,14 @@ public static class PythonRuntime
         UserData,
     }
 
-    /// <summary>The interpreter, the package root, and which of the three places they came from.</summary>
+    /// <summary>The resolved interpreter, package root and source.</summary>
     public sealed record Resolution
     {
         public required string Interpreter { get; init; }
 
         public required string PackageRoot { get; init; }
 
-        /// <summary>Which of the three places answered.</summary>
+        /// <summary>Where the resolved runtime came from.</summary>
         public required BundleSource Source { get; init; }
 
         /// <summary>True when either half came from an environment variable rather than a bundle.</summary>
@@ -198,13 +186,6 @@ public static class PythonRuntime
     /// <summary>
     /// Resolves both halves, or reports why not. False is an answer rather than a failure.
     /// </summary>
-    /// <remarks>
-    /// The window needs this shape and the command line does not. A missing bundled Python is a
-    /// reason to disable the speaker and English opt-ins <i>with the reason beside them</i> — the
-    /// same treatment a model that has not been downloaded gets — and a checkbox cannot be drawn
-    /// out of an exception. The command line meets the same situation as a command that fails, so
-    /// it uses <see cref="Resolve"/> and gets the message thrown.
-    /// </remarks>
     public static bool TryResolve(
         out Resolution? resolution,
         out string? reason,
@@ -226,9 +207,8 @@ public static class PythonRuntime
     }
 
     /// <summary>
-    /// Resolves all three places, or throws with the reason. <paramref name="baseDirectory"/>
-    /// defaults to the application's own directory and <paramref name="userDataDirectory"/> to
-    /// <see cref="UserDataPaths.RootDirectory"/>.
+    /// Resolves the interpreter and package or throws with the reason. The optional roots default
+    /// to the application's directory and <see cref="UserDataPaths.RootDirectory"/>.
     /// </summary>
     /// <remarks>
     /// Both are parameters rather than reads so that a test is not a question about the machine it
@@ -240,10 +220,7 @@ public static class PythonRuntime
     {
         baseDirectory ??= AppContext.BaseDirectory;
 
-        // Resolved before the branch and carried onto whichever answer wins, because the pack is
-        // orthogonal to which of the three places held the bundle: a developer pointing
-        // UINDOSILL_PYTHON at a venv wants the pack found too, and a downloaded bundle and a
-        // downloaded pack land in the same directory as each other.
+        // Locate the CUDA overlay independently of whichever interpreter and package root win.
         var cudaPack = ResolveCudaPack(baseDirectory, userDataDirectory);
 
         var interpreterOverride = Environment.GetEnvironmentVariable(InterpreterVariable);
@@ -313,25 +290,15 @@ public static class PythonRuntime
                 continue;
             }
 
-            if (packagesOverride is { Length: > 0 })
+            var packagesOverridden = packagesOverride is { Length: > 0 };
+            if (packagesOverridden || HasEngines(directory))
             {
                 return new Resolution
                 {
                     Interpreter = interpreter,
-                    PackageRoot = packagesOverride,
-                    Source = BundleSource.Environment,
-                    PackagesOverridden = true,
-                    CudaPackRoot = cudaPack,
-                };
-            }
-
-            if (HasEngines(directory))
-            {
-                return new Resolution
-                {
-                    Interpreter = interpreter,
-                    PackageRoot = directory,
-                    Source = source,
+                    PackageRoot = packagesOverridden ? packagesOverride! : directory,
+                    Source = packagesOverridden ? BundleSource.Environment : source,
+                    PackagesOverridden = packagesOverridden,
                     CudaPackRoot = cudaPack,
                 };
             }
@@ -402,23 +369,7 @@ public static class PythonRuntime
     /// <summary>
     /// Whether the sidecar can run — now, or after the shipped archive is unpacked on first use.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>This exists because asking <see cref="TryResolve"/> was the wrong question, and rc.16
-    /// shipped with the wrong answer.</b> The window disabled speaker labelling and translation
-    /// whenever the resolver could not find a bundle, and on a fresh install of a build whose
-    /// bundle is still an archive that is exactly the state — so both opt-ins were greyed out, and
-    /// the unpack that would have fixed it only runs when one of them is used. Neither could ever
-    /// happen. The command line was unaffected: it builds a sidecar rather than asking whether it
-    /// could.
-    /// </para>
-    /// <para>
-    /// So availability means "can this feature run", not "is it already unpacked". A build carrying
-    /// the archive can run it; the first run pays about half a minute. What the window must not do
-    /// is unpack from here — this is called while drawing a page, and
-    /// <see cref="PythonBundleInstaller"/> writes 1.3 GB.
-    /// </para>
-    /// </remarks>
+    /// <remarks>An archived bundle counts as available. This check never unpacks it.</remarks>
     public static bool CanRun(
         out string? reason,
         string? baseDirectory = null,
@@ -501,16 +452,8 @@ public static class PythonRuntime
     /// <summary>
     /// The manifest, or a <see cref="PythonSidecarException"/> saying exactly what is wrong with it.
     /// </summary>
-    /// <remarks>
-    /// <b>The throwing twin exists because the silent one hid a real fault.</b> The packaging script
-    /// wrote <c>unpackedBytes</c> as <c>1397504487.0</c> — PowerShell's <c>Measure-Object -Sum</c>
-    /// returns a Double and <c>ConvertTo-Json</c> renders it with a decimal point —
-    /// <c>System.Text.Json</c> refused it into a <see cref="long"/>, and
-    /// <see cref="TryReadArchiveManifest"/> turned that into "no manifest", which on an installed
-    /// copy is indistinguishable from a build that ships no archive at all. Found 2026-09-07 by
-    /// deserialising a real packed manifest. The unpack path uses this one, so a manifest that
-    /// cannot be read says why.
-    /// </remarks>
+    /// <remarks>The unpack path reports invalid manifest values, such as fractional byte counts,
+    /// rather than treating a malformed manifest as absent.</remarks>
     public static ArchiveManifest ReadArchiveManifest(string? baseDirectory = null)
     {
         var path = Path.Combine(
@@ -577,11 +520,9 @@ public static class PythonRuntime
     /// directory or an interpreter file.
     /// </summary>
     /// <remarks>
-    /// A directory is the downloaded bundle and answers both halves. A file is the development case
-    /// and answers only one: the package root then falls back to <see cref="PackagesVariable"/> and
-    /// finally to the application's own bundle, which is the behaviour that existed before a
-    /// directory was accepted and is what a venv interpreter with the repository's <c>python/</c>
-    /// directory relies on.
+    /// A directory override supplies both halves unless the package root is named separately.
+    /// For a file override, packages come from <see cref="PackagesVariable"/>, beside the
+    /// interpreter, or the app bundle, in that order.
     /// </remarks>
     private static Resolution FromEnvironment(
         string interpreterOverride, string? packagesOverride, string baseDirectory)
@@ -742,13 +683,7 @@ public static class PythonRuntime
     /// <summary>
     /// Where the interpreter sits inside a bundle, which is platform-shaped and not a file name.
     /// </summary>
-    /// <remarks>
-    /// Public since 2026-09-07 for <see cref="PythonBundleInstaller"/>, which has to decide whether
-    /// a tree it has just unpacked is a bundle before it moves it into place. That is the same
-    /// question <see cref="Resolve"/> asks, and it must be asked with the same answer — a second
-    /// literal <c>python.exe</c> in the installer would be right on Windows and quietly wrong
-    /// everywhere else.
-    /// </remarks>
+    /// <remarks>Resolution and staging share the platform-specific executable name.</remarks>
     public static string ExecutableName =>
         RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "python.exe" : "bin/python3";
 }

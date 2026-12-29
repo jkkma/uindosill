@@ -15,30 +15,9 @@
         ExtendClientAreaToDecorationsHint="True"
         WindowDecorations="BorderOnly">
 
-  <!--
-    The About window, which is where the Licences tab went on 2026-08-23. It had been the fifth
-    page of a five-page application and it is the one page nobody opens twice; a tab strip is for
-    places you go, and a notice package is a thing you look up.
-
-    Everything structural here is the main window's, deliberately and not by copy-paste habit:
-    the same 46px headerbar with no OS title bar, the same square corner asked of DWM in
-    OnOpened, the same 1px edge inside the window because a frameless window has none of its own,
-    and the same pill switcher over a headless TabControl. A dialog drawn in the platform's chrome
-    beside a window drawn in this design's would read as another program's.
-
-    Three things it does not take from the main window:
-
-    · Only a close button. Minimise and maximise are the shapes of a window you work in; this one
-      is opened, read and dismissed. The role is still the native CloseButton, so the platform
-      draws the hover and answers the press.
-
-    · A Close button at the foot as well. The glyph in the corner is the window's; the button is
-      the dialog's, and a dialog with no obvious way out is one people drag off the screen.
-
-    · Modal, and owned. It is opened with ShowDialog from the Settings tab — see
-      MainWindow.OnShowAbout — so there is never a second copy of it, and it is always in front of
-      the window that opened it rather than lost behind it.
-  -->
+  <!-- About is an owned modal dialog opened from Settings by MainWindow.OnShowAbout.
+       It has a native close button for dismissal and a Close button inside the dialog.
+       See MainWindow for the shared frame, title-bar roles and tab name scope. -->
 
   <Window.Resources>
     <views:IndexMatchConverter x:Key="IndexMatch" />
@@ -95,13 +74,7 @@
            badge the headerbar carries, half matcha and half taro since 2026-08-23 — see the
            comment there for the seam and the clipped second glyph. -->
       <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="15" Margin="26,22,26,0">
-        <Border Width="46" Height="46" VerticalAlignment="Top">
-          <Border.Background>
-            <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
-              <GradientStop Offset="0.5" Color="{StaticResource Matcha100}" />
-              <GradientStop Offset="0.5" Color="{StaticResource Taro100}" />
-            </LinearGradientBrush>
-          </Border.Background>
+        <Border Width="46" Height="46" VerticalAlignment="Top" Background="{StaticResource BrandBadgeBrush}">
           <Panel>
             <Path Stroke="{DynamicResource Matcha700Brush}" StrokeThickness="2.4"
                   StrokeLineCap="Round"
@@ -174,10 +147,7 @@
           </ScrollViewer>
         </TabItem>
 
-        <!-- ══ Licences ══════════════════════════════════════════════════════════════════════
-             What was the main window's fifth tab until 2026-08-23. Unchanged in substance: the
-             same notice, from the same one builder in AboutViewModel, in the same monospace on
-             the same sunken ground. -->
+        <!-- Licences -->
         <TabItem Header="Licences">
           <DockPanel>
             <!-- HorizontalAlignment matters here: a stretched TextBlock with a MaxWidth centres
@@ -200,10 +170,7 @@
           </DockPanel>
         </TabItem>
 
-        <!-- ══ System ════════════════════════════════════════════════════════════════════════
-             The five facts a bug report asks for, in one place, selectable, with a button that
-             puts all five on the clipboard. The environment line and the threading note used to
-             sit under the licence text, where nobody looking for them would think to go. -->
+        <!-- System report -->
         <TabItem Header="System">
           <ScrollViewer>
             <StackPanel Spacing="15" HorizontalAlignment="Left" MaxWidth="560">

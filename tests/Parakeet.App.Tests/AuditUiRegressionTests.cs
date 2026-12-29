@@ -310,11 +310,10 @@ public class AuditUiRegressionTests
 
     private static void Install(string directory, ModelDescriptor model)
     {
+        var store = new LocalModelStore(directory);
         foreach (var file in model.Files)
         {
-            var path = model.IsMultiFile
-                ? Path.Combine(directory, model.DirectoryName!, file.FileName)
-                : Path.Combine(directory, file.FileName);
+            var path = store.PathFor(model, file);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, "weights");
         }

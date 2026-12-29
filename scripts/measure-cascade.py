@@ -566,10 +566,11 @@ def main() -> int:
 
     args.variant = (args.variant or default_variant).resolve()
     harness = load_translation_harness()
-    variant_manifest = harness.manifest_digests(args.variant)
+    manifest_snapshot = harness.read_variant_manifest(args.variant)
+    variant_manifest = harness.manifest_digests(args.variant, snapshot=manifest_snapshot)
     if variant_manifest is not None:
         verify_variant(args.variant, variant_manifest)
-    model_name = harness.manifest_model(args.variant)
+    model_name = harness.manifest_model(args.variant, snapshot=manifest_snapshot)
 
     languages = [code.strip() for code in args.languages.split(",") if code.strip()]
     unknown = [code for code in languages

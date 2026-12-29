@@ -12,24 +12,25 @@ public class VulkanFlagTests
     private const string Flag = "vk-disable-bf16";
     private const string KeepFlag = "vk-bf16";
 
-    [Fact]
-    public void TranscribeAcceptsIt()
+    [Theory]
+    [InlineData("transcribe", Flag)]
+    [InlineData("bench", Flag)]
+    [InlineData("transcribe", KeepFlag)]
+    [InlineData("bench", KeepFlag)]
+    public void BothFlagsAreAcceptedWhereverAModelIsLoaded(string command, string flag)
     {
-        var parsed = CommandLineParser.Parse(Commands.Transcribe, ["audio.m4a", "--vk-disable-bf16"]);
+        var spec = command == "transcribe" ? Commands.Transcribe : Commands.Bench;
+        var parsed = CommandLineParser.Parse(spec, ["audio.m4a", $"--{flag}"]);
 
         Assert.False(parsed.HasErrors);
-        Assert.True(parsed.HasFlag(Flag));
-    }
+        Assert.True(parsed.HasFlag(flag));
 
-    [Fact]
-    public void BenchAcceptsIt()
-    {
-        // bench loads a model on the requested backend too, so a machine that needs the knob to
-        // load at all needs it here or the command is unusable there.
-        var parsed = CommandLineParser.Parse(Commands.Bench, ["audio.m4a", "--vk-disable-bf16"]);
-
-        Assert.False(parsed.HasErrors);
-        Assert.True(parsed.HasFlag(Flag));
+        if (flag == KeepFlag)
+        {
+            var option = Assert.Single(spec.Options, o => o.Name == KeepFlag);
+            Assert.False(option.TakesValue);
+            Assert.False(string.IsNullOrWhiteSpace(option.Help));
+        }
     }
 
     [Fact]
@@ -56,24 +57,6 @@ public class VulkanFlagTests
         // only way anyone finds this flag is by reading it here or in the error text.
         var option = Assert.Single(Commands.Transcribe.Options, o => o.Name == Flag);
 
-        Assert.False(option.TakesValue);
-        Assert.False(string.IsNullOrWhiteSpace(option.Help));
-    }
-
-    [Theory]
-    [InlineData("transcribe")]
-    [InlineData("bench")]
-    public void TheOppositeFlagIsAcceptedWhereverAModelIsLoaded(string command)
-    {
-        // Both commands load a model on the requested backend, and both need the off arm reachable:
-        // the measurement that made the workaround the default is only repeatable with it.
-        var spec = command == "transcribe" ? Commands.Transcribe : Commands.Bench;
-        var parsed = CommandLineParser.Parse(spec, ["audio.m4a", "--vk-bf16"]);
-
-        Assert.False(parsed.HasErrors);
-        Assert.True(parsed.HasFlag(KeepFlag));
-
-        var option = Assert.Single(spec.Options, o => o.Name == KeepFlag);
         Assert.False(option.TakesValue);
         Assert.False(string.IsNullOrWhiteSpace(option.Help));
     }

@@ -82,15 +82,7 @@ public interface IEngineProvider
     /// Asked of the provider rather than decided in the view model, on the same reasoning as
     /// <see cref="SupportsSpeakerLabelling"/>: it is a fact about the catalogue entry and the model
     /// store, and a window that worked it out from an id would be a second place that answer lives.
-    /// <para>
-    /// <b>It distinguished the two diarisers until 2026-08-27 and now tracks availability alone.</b>
-    /// The engine that refused the field — its batching was its exported graph's geometry, so a
-    /// control left enabled for it would have turned every load into an error — is in
-    /// <c>attic/sortformer/</c>. The remaining implementation is
-    /// <see cref="SupportsSpeakerLabelling"/>, so false now means the model is not installed or
-    /// there is no bundled Python. Kept as its own member because a second entry is the obvious next
-    /// thing to want and it would need the distinction back.
-    /// </para>
+    /// <para>The provider decides whether the active diariser accepts an adjustable batch size.</para>
     /// </remarks>
     bool SupportsDiariserBatchSize { get; }
 
@@ -175,17 +167,8 @@ public interface IEngineProvider
     string? DescribeTranslator(ITranscriptTranslator translator);
 
     /// <summary>
-    /// Why an opt-in is not available, or null when it is. Both engines run in the bundled Python,
-    /// so both can be unavailable for either of two reasons and a user is owed the one that is
-    /// true.
+    /// Why the selected provider cannot run the opt-in, or null when it can.
     /// </summary>
-    /// <remarks>
-    /// Asked of the provider rather than assembled in the view model, because the two reasons are
-    /// facts about this installation — a model that has not been downloaded, an interpreter that is
-    /// not beside the application — and the view model cannot see either. Before 2026-08-21 there
-    /// was only one reason and the sentence could be a constant; there are two now, and a constant
-    /// would tell half the people who read it to fix something that is not broken.
-    /// </remarks>
     string? DescribeUnavailable(ModelTask task);
 
     /// <summary>
@@ -450,11 +433,7 @@ public sealed class EngineProvider : IEngineProvider
     /// carried second, and null when neither exists.
     /// </summary>
     /// <remarks>
-    /// The order is the decision. A downloaded copy wins because the user chose to download it and
-    /// because it is the copy the Models tab updates and removes; the bundled one is the floor
-    /// under a fresh install, so the speech and speaker opt-ins are live the moment the application
-    /// first opens rather than after a visit to a tab. See <see cref="BundledModels"/> for which
-    /// entries travel and why the other two cannot.
+    /// Prefer the user's model store. The bundled copy is the fallback.
     /// </remarks>
     internal string? PathForInstalledOrBundled(ModelDescriptor model) =>
         _store.IsInstalled(model) ? _store.PathFor(model) : BundledModels.PathFor(model);
@@ -497,21 +476,13 @@ public sealed class EngineProvider : IEngineProvider
 
         return new SidecarSpeakerLabeller(new SidecarLabellerOptions
         {
-            // The same order as everywhere else: the user's own copy, then the installer's.
             ModelPath = path,
             ModelId = model.Id,
 
-            // The Settings tab's own control, not the Models tab's backend list. That one is
-            // transcribe.cpp's — Vulkan, CUDA, CPU — and naming it here would offer the diariser
-            // backends it has no path to; the two runtimes overlap only in the word "CPU". This
-            // window passed a hardcoded `auto` until the separate setting existed.
-            //
-            // Null still means `auto`, which is the CPU.
+            // Missing provider uses the sidecar's automatic selection.
             Provider = provider ?? "auto",
 
-            // Null unless somebody chose, which means the pipeline's own value. The guard that
-            // stood here — sending it only to the engine that accepted it — went with the engine
-            // that refused it, whose batching was its exported graph's geometry.
+            // A missing batch size uses the selected pipeline's default.
             BatchSize = batchSize,
         });
     }
@@ -521,24 +492,16 @@ public sealed class EngineProvider : IEngineProvider
     {
         ArgumentNullException.ThrowIfNull(translator);
 
-        // The window had been running this check and throwing the answer away, which is worse than
-        // not running it: the cost was paid and the one thing it buys — a user knowing their English
-        // is not the English any published figure describes — was not delivered. The command line
-        // has said it since the flag existed.
         if (translator is not SidecarTranscriptTranslator sidecar)
         {
             return null;
         }
 
-        // Why this backend, when `auto` wanted another: the reason the sidecar kept, which until
-        // 2026-08-22 it kept only for the case where every candidate failed.
         var fellBack = sidecar.FellBackFrom.Count > 0
             ? $"The translator's preferred backends did not build on this machine ({string.Join("; ", sidecar.FellBackFrom)}), " +
               $"so this run used {translator.Capabilities.Backend.ToString().ToLowerInvariant()}."
             : null;
 
-        // The result describes its own three failing shapes — including the check that could not
-        // run, which used to be reported as nothing — and this adds what the English is.
         var parity = sidecar.Parity?.Describe() is { } finding
             ? finding + " The English shown may differ from what another computer would produce for the same recording."
             : null;
@@ -858,10 +821,7 @@ public sealed class EngineProvider : IEngineProvider
             TidyOptions.Default.Concurrency);
     }
 
-    /// <summary>
-    /// A no-op until a model has been loaded in this process — the native library is not loaded
-    /// before then, so there is nothing to release and nothing is touched.
-    /// </summary>
+    /// <inheritdoc />
     // The engine releases its session and model together. ggml registration lasts for the process.
     public void ReleaseBackend() { }
 }
@@ -936,8 +896,8 @@ public sealed class FakeEngineProvider : IEngineProvider
     /// </remarks>
     public bool DiariserRunsInTorch => true;
 
-    /// <summary>Null — the canned provider has no model directory, so it has no graphs either.</summary>
-    public string? DiarisationModelDirectory => null;
+    /// <summary>The model directory supplied by a test. Demo mode leaves it null.</summary>
+    public string? DiarisationModelDirectory { get; internal init; }
 
     /// <summary>
     /// Null — "not established". The canned engine runs on no execution provider at all, and

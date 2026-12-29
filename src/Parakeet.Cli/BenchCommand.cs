@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using Parakeet.Audio;
+using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 using Parakeet.Engine.Cohere;
 
@@ -127,7 +128,7 @@ internal static class BenchCommand
         }
 
         context.WriteLine();
-        context.WriteLine($"Process peak RSS for the whole benchmark: {ModelsCommand.Bytes(PeakWorkingSet())}");
+        context.WriteLine($"Process peak RSS for the whole benchmark: {ByteSize.Describe(PeakWorkingSet())}");
         context.WriteLine(
             "Compare results only for the same recording, model, backend and machine.");
 

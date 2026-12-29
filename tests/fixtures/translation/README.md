@@ -1,7 +1,8 @@
 # Translation fixtures
 
-One file, one purpose. It was committed on 2026-08-20 with nothing reading it, deliberately; the C#
-tokenizer arrived later the same day and `MarianTokenizerFixtureTests` is what reads it now.
+The live [`ParityFixtureTests`](../../Parakeet.Engine.Python.Tests/ParityFixtureTests.cs) checks
+the fixture's marked sources, checkpoint, revision and vocabulary size against the sidecar's
+parity data. It reads both files directly, with no local checkpoint dependency.
 
 ## `marian-tokenizer.json` — what HuggingFace's `MarianTokenizer` actually emits
 
@@ -19,17 +20,14 @@ description — only against ids. Committing them first meant the tokenizer was 
 fixed target instead of against whatever its own first output happened to be. It reproduced all six
 cases, ids and round-tripped text, on the first run.
 
-**Reading it needs the checkpoint, so the test that reads it is skipped where there is none.** The
-ids cannot be recomputed without `source.spm`, `target.spm` and `vocab.json` — 3.06 MB of a 1.34 GiB
-artefact this repository does not carry, and whose redistribution is a licence question rather than
-a size one. Everything about the tokenizer that does not need them — the protobuf reader, the
-double-array character map, the Unigram search, byte fallback, the language-code rule — is tested
-hermetically in `SentencePieceTests` against models those tests write byte by byte, so what the skip
-costs is the check against HuggingFace's real ids and nothing else.
+**Recomputing the token IDs requires the checkpoint.** The archived `MarianTokenizerFixtureTests`
+in [`attic/Parakeet.Engine.Marian.Tests`](../../../attic/Parakeet.Engine.Marian.Tests) uses
+`source.spm`, `target.spm` and `vocab.json` — 3.06 MB of a 1.34 GiB artefact with separate
+redistribution terms. The archived `SentencePieceTests` builds synthetic models to check the
+protobuf reader, double-array character map, Unigram search, byte fallback and language-code rule.
 
-**Six sentences is a start and not a proof**, which is why the same tokenizer is also held to the
-8,149 sources the translation gate run tokenised — see `scripts/measure-translation-agreement.ps1`.
-A fixture proves the shape; a corpus proves the tail.
+[`measure-translation-agreement.ps1`](../../../scripts/measure-translation-agreement.ps1) compares
+the sidecar's full decode against the translations recorded for 8,149 sources in the gate run.
 
 **Three things in it are load-bearing and would be easy to get wrong.**
 

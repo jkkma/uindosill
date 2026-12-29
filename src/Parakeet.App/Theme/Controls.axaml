@@ -351,11 +351,7 @@
        behind a white glyph rather than for small text on white. See Tokens.axaml. -->
   <Style Selector="Button.window">
     <Setter Property="Width" Value="46" />
-    <!-- NaN, and it has to be said explicitly. The base Button style above sets Height="30" for
-         buttons in a row of controls; Avalonia resolves competing styles by declaration order and
-         each rule only overrides the properties it names, so leaving Height out left these 30px
-         tall and centred in a 45px bar — flush to the right edge and floating below the top one.
-         NaN is "auto", which is what lets VerticalAlignment="Stretch" actually stretch. -->
+    <!-- Override the base 32 px height with NaN so the button can stretch to the header. -->
     <Setter Property="Height" Value="NaN" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="VerticalAlignment" Value="Stretch" />
@@ -501,30 +497,9 @@
     <Setter Property="BorderThickness" Value="0" />
   </Style>
 
-  <!-- ══ Speaker chips: four in matcha, then four in hues of their own ═══════════════════════
-       Two fills then two outlines in matcha, and after them four light fills in the speaker hues
-       Tokens.axaml admits for this one job. **Taro is still not borrowed** — it belongs to v2, and
-       drawing it here would make speaker labelling look like a v2 feature.
-
-       **The first four are untouched, and that is deliberate.** They are what one, two, three and
-       four speakers have always rendered as, which is nearly every recording; extending the palette
-       is not a reason to redraw the common case. The new hues begin where the old set ran out.
-
-       **Four was not a design choice.** It was the ONNX diariser's architectural ceiling: a fifth
-       speaker could not occur, so no fifth style was written. That engine was retired on 2026-08-27
-       and the clustering pipeline that replaced it has no cap — AMI-style meetings routinely have
-       five to seven — so the wrap at four stopped being unreachable and became a collision.
-
-       **Why hues rather than four more matcha steps.** Matcha is one hue with six stops, and the
-       two that would have been left differ by less than a chip's area can show: #5F793D against
-       #4A602C is not a distinction anyone would name across a transcript. Rotating the hue at the
-       same lightness and chroma is what the design already does for taro, so it is the move this
-       system has a rule for.
-
-       **Contrast is asserted rather than eyeballed.** `SpeakerChipContrastTests` reads these pairs
-       out of this file, resolves them against Tokens.axaml, computes WCAG 2.1 contrast for every
-       chip's text on its own background and fails below 4.5:1. A palette edit that darkens a
-       foreground or lightens a fill is caught in CI rather than in a screenshot. -->
+  <!-- The eight chip treatments use matcha and dedicated speaker hues. Taro identifies Ask;
+       speaker labelling remains a matcha feature. SpeakerChipContrastTests resolves these style
+       setters against Tokens.axaml and enforces 4.5:1 contrast for each chip. -->
   <Style Selector="Border.speaker.chip0">
     <Setter Property="Background" Value="{DynamicResource Matcha600Brush}" />
   </Style>
@@ -800,21 +775,11 @@
     <Setter Property="TextElement.Foreground" Value="{DynamicResource Taro700Brush}" />
   </Style>
 
-  <!-- The played part of the recording. A ProgressBar rather than a Slider, and that is a
-       decision: Fluent's slider is themed through template parts whose names are its own, and
-       this file's opening note is about exactly that failure — a selector that matches nothing
-       loads without complaint and changes nothing. A bar plus a transparent strip that takes the
-       pointer is two things whose behaviour is visible from here.
-
-       That arrangement was once thought to cost the design's circular seek handle, "which cannot
-       be positioned without a measured width". The premise was wrong rather than the conclusion:
-       no *binding* can measure a width, but the transparent strip has been measuring one since the
-       day it was written — that is how a press at an x becomes a fraction of the recording. The
-       handle below runs the same arithmetic in the other direction. -->
+  <!-- A ProgressBar shows playback, while a measured input strip and separate handle supply
+       seeking. This avoids depending on Fluent Slider template-part names. -->
   <Style Selector="ProgressBar.seek">
     <Setter Property="Height" Value="6" />
     <Setter Property="Foreground" Value="{DynamicResource Taro600Brush}" />
-    <Setter Property="Background" Value="{DynamicResource ProgressTrackBrush}" />
   </Style>
 
   <!-- The handle on that bar. One of the shapes that is genuinely a circle, so a radius of half
@@ -841,19 +806,10 @@
        rather than a paragraph. A Button rather than a Border with a pointer handler, so the
        keyboard reaches it and the seek is a command like every other action in this window. -->
   <Style Selector="Button.cue">
-    <!-- NaN and a zeroed minimum, for the same reason Button.window above says it in full: the base
-         Button style sets Height="30" for a button standing in a row of controls, and each rule
-         overrides only the properties it names. A cue is not that kind of button — it is a
-         paragraph, and its height is however many lines the words take at the width the window
-         happens to be.
-
-         Left at 30 it was the defect this tab shipped with. Thirty less twelve of padding is
-         eighteen, and eighteen was handed down to both halves of the cue: the words were laid out
-         against it and TextWrapping="Wrap" kept the one line that fitted and dropped the rest, so a
-         paragraph arrived cut off mid-sentence; and the speaker chip's label got 18 - 3 - 3 = 12 for
-         text that lays out at 14.64, which sliced the bottom off every name. One height, two defects
-         that looked unrelated. Measured before and after — see the three tests named on the cue's
-         Grid in MainWindow.axaml. -->
+    <!-- Override the base 32 px height with NaN so a cue can wrap and fit its speaker label.
+         AskTabTests covers this in ACueDrawsEveryLineOfItsSegmentRatherThanTheFirst,
+         TheCueReflowsWhenTheWindowIsResizedRatherThanKeepingItsOldLineBreaks and
+         TheSpeakerChipIsTallEnoughForTheLabelInsideIt. -->
     <Setter Property="Height" Value="NaN" />
     <Setter Property="MinHeight" Value="0" />
     <Setter Property="Padding" Value="5,6,8,6" />
@@ -887,15 +843,6 @@
        can also be the line being looked at, and one of them would otherwise have to lose. -->
   <Style Selector="Button.cue.found /template/ Border#Ground">
     <Setter Property="BorderBrush" Value="{DynamicResource Taro600Brush}" />
-  </Style>
-
-  <!-- The same badge as the two above, in v2's colours. Solid rather than outlined, because what
-       it says is a state — this is not finished — rather than a capability. -->
-  <Style Selector="Border.badge.taro">
-    <Setter Property="Background" Value="{DynamicResource Taro600Brush}" />
-  </Style>
-  <Style Selector="Border.badge.taro TextBlock">
-    <Setter Property="Foreground" Value="{DynamicResource GroundBrush}" />
   </Style>
 
   <!-- The scrim over the chat panel. Not a grey wash: it is the panel's own ground at 82%, so what

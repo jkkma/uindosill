@@ -40,7 +40,7 @@
       what actually happened, in the build, next to the reason.
     -->
     <Error Condition="'@(FakeSidecarOutput)' == ''"
-           Text="Nothing to copy from tools/FakeSidecar/bin/$(Configuration)/$(TargetFramework)/. The stand-in did not build in this configuration, so every test that drives a sidecar would fail on a missing executable. See the ProjectReference above: it is outside the solution, and SetConfiguration is what carries the configuration to it." />
+           Text="Nothing to copy from tools/FakeSidecar/bin/$(Configuration)/$(TargetFramework)/. The stand-in did not build in this configuration, so every test that drives a sidecar would fail on a missing executable. Check the ProjectReference above and the FakeSidecar entry in Uindosill.slnx." />
 
     <Copy SourceFiles="@(FakeSidecarOutput)"
           DestinationFolder="$(OutDir)fake-sidecar/%(RecursiveDir)"

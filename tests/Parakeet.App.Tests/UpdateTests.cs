@@ -232,12 +232,19 @@ public class UpdatesViewModelTests
         await viewModel.CheckOnLaunchAsync();
 
         var install = viewModel.InstallCommand.ExecuteAsync(null);
-        Assert.True(viewModel.IsDownloading);
-        Assert.True(viewModel.CanCancel);
-        Assert.True(viewModel.ShowBanner);
-
-        viewModel.CancelCommand.Execute(null);
-        await install;
+        try
+        {
+            Assert.True(viewModel.IsDownloading);
+            Assert.True(viewModel.CanCancel);
+            Assert.True(viewModel.ShowBanner);
+            Assert.True(viewModel.IsUpdateAvailable);
+            Assert.False(viewModel.CanInstall);
+        }
+        finally
+        {
+            viewModel.CancelCommand.Execute(null);
+            await install.WaitAsync(TimeSpan.FromSeconds(5));
+        }
 
         Assert.False(viewModel.IsBusy);
         Assert.False(viewModel.IsDownloading);
@@ -403,7 +410,7 @@ public class UpdatesViewModelTests
     }
 
     [Fact]
-    public async Task TheInstallOfferTurnsOnWhenACheckFindsSomethingAndOffWhileItIsWorking()
+    public async Task TheInstallOfferTurnsOnWhenACheckFindsSomething()
     {
         var updater = new FakeUpdater { Available = "1.1.0" };
         var viewModel = New(updater);
@@ -454,20 +461,6 @@ public class UpdatesViewModelTests
     }
 
     [Fact]
-    public async Task TheClickDownloadsAndThenRestarts()
-    {
-        var updater = new FakeUpdater { Available = "1.1.0" };
-        var viewModel = New(updater);
-        await viewModel.CheckOnLaunchAsync();
-
-        await viewModel.InstallCommand.ExecuteAsync(null);
-
-        Assert.Equal(1, updater.Downloads);
-        Assert.Equal(1, updater.Applies);
-        Assert.True(updater.ProgressWasSupplied);
-    }
-
-    [Fact]
     public async Task TheLineNamesTheDownloadAndVerification()
     {
         var gate = new TaskCompletionSource();
@@ -498,6 +491,7 @@ public class UpdatesViewModelTests
         await viewModel.InstallCommand.ExecuteAsync(null);
 
         Assert.Equal(["check", "download", "shutdown", "apply"], updater.Order);
+        Assert.True(updater.ProgressWasSupplied);
     }
 
     [Fact]

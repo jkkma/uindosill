@@ -13,19 +13,6 @@ namespace Parakeet.App.Views;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is here rather than in the view model on purpose. A highlight is made of
-/// <c>Avalonia.Controls.Documents.Run</c>, and building one in a view model would put the toolkit's
-/// text types into the layer this application keeps free of them — and into the tests, which then
-/// assert on ink rather than on behaviour. The view model says what to mark; this says how a mark
-/// is drawn.
-/// </para>
-/// <para>
-/// It binds against <see cref="TextHighlight"/> rather than against separate values because a
-/// converter is handed one thing, and because that one thing is what the line raises a change for:
-/// a new term or a new word produces a new record, and only the line it happened to produces one at
-/// all.
-/// </para>
-/// <para>
 /// <b>The two marks are independent and can overlap</b>, so the converter sweeps the ordered,
 /// non-overlapping ranges from <see cref="TranscriptSearch.Find"/> in one linear pass and splits
 /// only spans that intersect the spoken word. Where they land on the same word the ground is the
@@ -82,11 +69,6 @@ public sealed class HighlightConverter : IValueConverter
             return inlines;
         }
 
-        if (text.Length == 0)
-        {
-            return inlines;
-        }
-
         // TranscriptSearch.Find yields ordered, non-overlapping UTF-16 ranges into the original
         // text, so one forward pass emits every gap and hit without materialising cuts or
         // rescanning prior matches.
@@ -97,17 +79,8 @@ public sealed class HighlightConverter : IValueConverter
             var hitStart = -1;
             var hitEnd = -1;
 
-            foreach (var (rawStart, rawEnd) in TranscriptSearch.Find(text, term))
+            foreach (var (start, end) in TranscriptSearch.Find(text, term))
             {
-                var floor = hitStart >= 0 ? hitEnd : cursor;
-                var start = Math.Max(rawStart, floor);
-                var end = Math.Min(rawEnd, text.Length);
-
-                if (end <= start)
-                {
-                    continue;
-                }
-
                 if (hitStart < 0)
                 {
                     hitStart = start;

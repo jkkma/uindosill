@@ -87,11 +87,7 @@ public interface IMediaUrlFetcher
 /// The URL comes from whatever the user pasted; the list form hands each argument to the child
 /// without a shell and without quoting rules to get wrong.
 /// </para>
-/// <para>
-/// Nothing in the suite runs this class — it needs the vendored tools and a network — so the tests
-/// drive <see cref="FakeMediaUrlFetcher"/> and this is covered by driving it by hand. See
-/// `docs/UNPROVEN.md` § <i>Fetching a link</i>.
-/// </para>
+/// <para>Offline tests exercise downloader refusals. Live yt-dlp fetching is checked by hand; see docs/UNPROVEN.md.</para>
 /// </remarks>
 public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
 {
@@ -250,7 +246,7 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
             // The whole tree, because yt-dlp spawns Deno and may spawn a downloader of its own; a
             // cancel that left either running would keep writing into a directory we are about to
             // delete.
-            await KillAndWaitAsync(process).ConfigureAwait(false);
+            await BundledTools.KillAndWaitAsync(process).ConfigureAwait(false);
             TryDelete(into);
             throw;
         }
@@ -295,29 +291,6 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
             produced.FullName,
             Path.GetFileNameWithoutExtension(produced.Name),
             uri.ToString());
-    }
-
-    private static async Task KillAndWaitAsync(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            // Already gone between the check and the kill.
-        }
-        catch (System.ComponentModel.Win32Exception) when (process.HasExited)
-        {
-            // Windows can report a failed kill when the process exited in the meantime.
-        }
-
-        // Kill requests termination; it does not wait for the process or its redirected streams.
-        // Keep cancellation pending until its handles have closed, before deleting partials.
-        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private static void TryDelete(string directory)

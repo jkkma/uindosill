@@ -169,31 +169,9 @@ public static class SpeakerTurns
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>What this repairs, and on which engine it was established.</b> The streaming diariser
-    /// retired on 2026-08-27 held about 3.5 seconds of audio per speaker in a cache it re-selected
-    /// every step, with no long-term anchor, so over a long recording one person's identity could
-    /// drift far enough to claim a second slot — measured 2026-08-20 on this project's own podcasts,
-    /// where two hosts came back as three substantial clusters and three speakers as four. On that
-    /// engine the failure was always <b>over</b>-segmentation, and over-segmentation is the kind
-    /// that can be repaired afterwards: two labels can be merged, where one label cannot be split
-    /// back into two people.
-    /// </para>
-    /// <para>
-    /// <b>That premise has not been established for the pipeline this now folds.</b> It clusters
-    /// globally rather than tracking, so it has no cache to drift, and its one scored meeting
-    /// over-split — 5 speakers against a reference 4, 2026-08-27 — which is consistent with the
-    /// premise without testing it. The fold is still the right repair for over-segmentation and
-    /// still cannot repair the other direction; what is unproven is how often it is the direction
-    /// that happens.
-    /// </para>
-    /// <para>
-    /// <b>Least collision is the criterion, and it is the only evidence available.</b> No speaker
-    /// embeddings exist here — a labeller returns turns on a timeline and nothing that identifies a
-    /// voice — so the question "are these two labels the same person" has to be
-    /// answered from the timeline. Two labels that are really one person are **never active at the
-    /// same instant**, because the drifted identity replaced the original rather than joining it;
-    /// two different people in conversation collide constantly, on back-channel alone. So the pair
-    /// with the least simultaneous speech is the pair to merge.
+    /// The fold can repair extra labels by merging the pair with the least simultaneous speech.
+    /// It has only the timeline and no speaker embeddings. It cannot recover missing speakers,
+    /// and the frequency of over-segmentation on the current backend is unproven.
     /// </para>
     /// <para>
     /// <b>Its failure mode, stated rather than hidden, and it is not hypothetical.</b> Two real
@@ -204,11 +182,6 @@ public static class SpeakerTurns
     /// cap, the cap is the user's own <see cref="SpeakerLabellingOptions.SpeakerCount"/>, and
     /// nothing here tries to infer one from the audio. The rest of that distribution is 2.8 s to
     /// 57.6 s, so the signal is real — it is just not clean enough to act on unasked.
-    /// </para>
-    /// <para>
-    /// <b>It is a no-op wherever the model was already within the cap</b>, which on the 18 AMI
-    /// development meetings is every one of them: all four speakers, cap four, nothing merged, DER
-    /// unchanged. That is what makes it safe to ship against a passed gate.
     /// </para>
     /// </remarks>
     public static IReadOnlyList<SpeakerTurn> FoldDownTo(IReadOnlyList<SpeakerTurn> turns, int cap) =>
@@ -239,7 +212,7 @@ public static class SpeakerTurns
         }
 
         var made = new List<SpeakerFold>();
-        var current = turns.ToList();
+        IReadOnlyList<SpeakerTurn> current = turns.ToList();
         var remaining = labels.ToList();
 
         while (remaining.Count > cap)
@@ -284,12 +257,6 @@ public static class SpeakerTurns
             var keep = SpeechSeconds(current, left) >= SpeechSeconds(current, right) ? left : right;
             var drop = keep == left ? right : left;
 
-            // The MARGIN is the evidence, not the absolute. Two hosts of a three-hour podcast overlap
-            // for a couple of minutes however you cut them, so 131.8 s reads alarming on its own and
-            // is in fact the clearest pair in the file by a factor of two. What says whether the fold
-            // had a real choice to make is how far the next-best pair was behind it — so it is
-            // carried beside the absolute rather than folded into a verdict here, and every surface
-            // that reports the fold reports both.
             made.Add(new SpeakerFold
             {
                 Dropped = drop,
@@ -304,15 +271,14 @@ public static class SpeakerTurns
             // overlapped the other label counted twice, and the next fold's evidence — the overlap
             // it reports, and in principle which pair it picks — was wrong by that much until
             // 2026-08-22.
-            current = [.. Merge(current.Select(t => t.Speaker == drop ? t with { Speaker = keep } : t))];
+            current = Merge(current.Select(t => t.Speaker == drop ? t with { Speaker = keep } : t));
             remaining.Remove(drop);
         }
 
         merges = made;
 
-        // Merging can leave two turns of the same speaker overlapping or touching, which no clean
-        // label set should carry into a transcript.
-        return Merge(current);
+        // The loop can exit without normalizing if a pair has a missing label.
+        return made.Count == 0 ? Merge(current) : current;
     }
 
     private static double SpeechSeconds(IEnumerable<SpeakerTurn> turns, string speaker)
@@ -339,11 +305,6 @@ public static class SpeakerTurns
         var j = 0;
         foreach (var turn in mine)
         {
-            while (j > 0 && theirs[j - 1].End > turn.Start)
-            {
-                j--;
-            }
-
             while (j < theirs.Count && theirs[j].End <= turn.Start)
             {
                 j++;

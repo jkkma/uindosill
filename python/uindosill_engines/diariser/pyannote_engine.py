@@ -63,13 +63,9 @@ Written as contrasts because that is how the difference was found, and kept now 
 is with something shelved: each one is a property of this pipeline that a reader would otherwise
 have to infer from its absence.
 
-* **It is torch, and its ONNX half is derived rather than shipped.** DiariZen's speaker embedder
-  had an ONNX route with a parity fixture; this pipeline's two neural stages are reached through
-  pyannote's own model loader, and since 2026-08-28 `scripts/export-diariser-onnx.py` exports both
-  to graphs an execution provider can run (:meth:`PyannoteEngine._install_onnx_route`). The
-  provider therefore names a torch device *or* an ONNX one, `auto` is still the CPU, and the ONNX
-  names are refused when the graphs are absent — which is the default, since nothing installs
-  them.
+* CUDA runs both stages in torch. Derived ONNX graphs allow WebGPU or DirectML to run
+  embedding while segmentation stays on torch CPU. Auto tries CUDA, then WebGPU with the
+  required graphs, then CPU.
 * **It is offline, not streaming.** It reads the whole file, embeds every chunk, then clusters
   globally — so there is no duration drift to bound, and equally it holds the whole embedding set
   in memory.
@@ -80,11 +76,7 @@ have to infer from its absence.
   describes. So the options are reported
   as not honoured rather than quietly applied, and dropped rather than passed on.
 
-**The layout this module expects is unverified.** `pyannote/speaker-diarization-community-1` is a
-gated repository: an unauthenticated read of its `config.yaml` returns HTTP 401, so the file list
-below comes from the repository's public file *index* rather than from having opened them. The
-loader therefore reports what it could not find rather than asserting a shape, and the first run on
-a machine with a token is what confirms it.
+The gated checkpoint's five-file layout was verified on load. The loader names any missing files.
 """
 
 from __future__ import annotations
@@ -99,11 +91,8 @@ from ..protocol import RequestError
 #: measured — the same distinction DiariZen's entry drew, and for the same reason.
 MAX_SPEAKERS = None
 
-#: Where the evidence stops. **No accuracy figure exists for this model on any recording measured by
-#: this project**, so there is no bound to state — which is not the same as "any length". Upstream
-#: publishes DER figures for `community-1` on several corpora; none of them were produced here, on
-#: this project's material, through this project's audio path, so none of them are quoted as this
-#: engine's. `docs/UNPROVEN.md` carries the gap.
+#: AMI ES2004a measured 14.38% DER at collar 0.25 with overlap. One meeting does not establish a
+#: reliable length bound or corpus-level accuracy (docs/UNPROVEN.md).
 RELIABLE_UP_TO_SECONDS = None
 
 #: What `threads: 0` means for this engine, matching the other diariser arms rather than torch's
@@ -191,9 +180,8 @@ TORCH_AUTO_DEVICES = ("cuda",)
 #: something rather than being two samples of a process that varies anyway (`VBx.py:81` seeds from
 #: numpy's unseeded global generator; on this pipeline and this recording it does not bite).
 #:
-#: **What it does not establish**: no DER has been scored on any route here, so this is an
-#: equivalence result and not an accuracy one, and one recording is not a corpus. `docs/UNPROVEN.md`
-#: carries both gaps.
+#: This comparison measures route equivalence. There is no corpus-level accuracy figure or
+#: established duration bound (docs/UNPROVEN.md).
 #:
 #: **`dml` is deliberately absent.** It is wired and exported for, and it has never been executed on
 #: these graphs — the `ORT_DISABLE_ALL` precaution above is inherited from a different graph rather
@@ -317,30 +305,8 @@ def _silence_telemetry() -> None:
     os.environ[TELEMETRY_SWITCH] = "false"
 
 
-#: **There is no `torchaudio.load` shim here, and its absence is the decision.**
-#:
-#: The DiariZen engine carried one from 2026-08-26: pyannote-audio 3.1.1 reached `torchaudio.load`,
-#: which delegates to TorchCodec since torchaudio 2.9, which decodes through FFmpeg — the LGPL
-#: component this product removed in 1702d9e. Routing it through `soundfile` kept that dependency
-#: out.
-#:
-#: **pyannote.audio 4.0.7 does not call it.** Grepped across the 4.0.7 source, `torchaudio` appears
-#: only as `functional.resample` (`core/io.py`), `compliance.kaldi` (the wespeaker embedder and
-#: `pipelines/speaker_verification.py`), `transforms.MFCC` and `torchaudio.pipelines`/`models` in
-#: SSeRiouSS — all pure torch, none of them a decoder. So a shim here would patch a function nothing
-#: reaches.
-#:
-#: **And a shim would be worse than useless, which is why it was removed rather than kept "just in
-#: case".** `torchaudio.load` takes `frame_offset`, `num_frames` and `channels_first`; a soundfile
-#: replacement that ignores them answers a request for one second of audio with the whole file, and
-#: does it process-globally, to any caller. A monkeypatch that silently returns the wrong data is a
-#: worse failure than the ImportError it was written to avoid — that one at least names TorchCodec.
-#:
-#: What actually keeps FFmpeg out is :meth:`PyannoteEngine.label` handing the pipeline a
-#: `{"waveform", "sample_rate"}` dict, which upstream's own `core/io.py` import guard names as the
-#: supported route when TorchCodec is absent. That is one mechanism rather than two, and it is the
-#: one the licensing note in `docs/LICENSING.md` rests on.
-_NO_TORCHAUDIO_SHIM = None
+# The waveform dictionary bypasses TorchCodec and FFmpeg, as described in docs/LICENSING.md.
+# The pinned pipeline never calls torchaudio.load on that path, so no process-wide shim is needed.
 
 
 class PyannoteEngine:
@@ -438,8 +404,6 @@ class PyannoteEngine:
         self.batch_size = int(getattr(inference, "batch_size", 0)) or None
 
         self.threads = threads or DEFAULT_THREADS
-        self._profile = profile
-        self._model_dir = model_dir
 
         # **The two routes move different amounts of the pipeline, and that is the whole shape of
         # this block.** An ONNX provider is not a torch device, so on that route the pipeline stays
@@ -488,8 +452,7 @@ class PyannoteEngine:
                 # the same `tolerant` rule the ONNX branch below uses.
                 try:
                     device = self._resolve_device(candidate)
-                    if device is not None:
-                        self._pipeline.to(device)
+                    self._pipeline.to(device)
                 except Exception as exc:  # noqa: BLE001
                     if not tolerant:
                         raise
@@ -538,9 +501,8 @@ class PyannoteEngine:
             device = torch_device
             if device is None:
                 device = self._resolve_device(elected)
-                if device is not None:
-                    self._pipeline.to(device)
-            self.device = str(device) if device is not None else "cpu"
+                self._pipeline.to(device)
+            self.device = str(device)
 
             # **One runtime, both stages** on the torch path: both neural stages are torch on the
             # same device, so one name is the whole truth and the two fields agree by construction.
@@ -548,14 +510,9 @@ class PyannoteEngine:
             self.embedding_backend = f"torch:{self.device}"
 
     def _install_onnx_route(self, provider: str, model_dir: str) -> None:
-        """Point the two neural stages at ONNX Runtime, leaving the pipeline otherwise untouched.
+        """Use ONNX Runtime for embedding while the upstream torch segmentation and clustering stay in place.
 
-        **Only `forward` is replaced, on the two modules that do the arithmetic.** Everything that
-        makes this pipeline what it is — `Inference`'s sliding window, the powerset decoding, the
-        PLDA, the VBx clustering — keeps running upstream's code over upstream's objects, because
-        the alternative is owning a reimplementation of a pipeline this project deliberately does
-        not own. `Inference.infer` calls `self.model(chunks)`, so an instance-level `forward`
-        intercepts it without subclassing anything.
+        Replace the embedder's instance-level forward with a closure over the session.
 
         The graphs are derived artefacts and are checked for by name: a provider that names one is
         refused when it is missing rather than silently falling back to torch, which would report a
@@ -645,8 +602,6 @@ class PyannoteEngine:
         # Segmentation is deliberately left alone: upstream's torch `forward` is the fast one here.
         inner.forward = embedding_forward
 
-        self._onnx_sessions = (embedding_session,)
-
     @staticmethod
     def _resolve_device(provider: str) -> Any:
         """Map the host's provider name onto a torch device, refusing the ones that mean nothing here.
@@ -659,7 +614,7 @@ class PyannoteEngine:
         """
         import torch
 
-        if provider in ("auto", "cpu", "torch"):
+        if provider in ("cpu", "torch"):
             return torch.device("cpu")
 
         if provider == "cuda":
@@ -681,12 +636,8 @@ class PyannoteEngine:
     def backend(self) -> str:
         """The torch device the pipeline sits on, as one name the host can parse.
 
-        **It is not the whole story once an ONNX provider is elected**, and it was until 2026-08-28.
-        The pipeline stays on CPU torch whichever route runs — the featuriser, the powerset
-        decoding, the PLDA and the VBx clustering never move — so this returns `cpu` for a run whose
-        two neural forwards were on WebGPU. `segmentation_backend` and `embedding_backend` are the
-        fields that name the route, which is why the capabilities carry all three rather than this
-        one: a reader who takes `backend` for the whole answer would call a GPU run a CPU one.
+        For an ONNX route this reports CPU for the torch pipeline. The segmentation and embedding
+        backend fields identify each stage's runtime.
         """
         return self.device
 

@@ -49,27 +49,9 @@ public sealed class BundledModelsTests : IDisposable
     [Fact]
     public void TheOnesThatDoNotFitAreNotBundled()
     {
-        // A GitHub release asset must be under 2 GiB, and the llm/cuda decision spent win-cuda's
-        // room: the python-less Setup.exe measured 1,976,256,205 bytes on 2026-08-24 with both
-        // weights inside, and rc.3's observed Python delta (+369.3 MB) projected the release
-        // asset ~200 MB past the limit. Growing the bundle re-runs this sum, so adding a weight
-        // is a decision taken against recorded numbers rather than a change that fails on the
-        // upload at the end of a release.
-        //
-        // **2026-08-26: both diarisers are now downloads, so what this guards has changed.**
-        // The 474.6 MB weight is out of every channel — for the reason in docs/PHASES.md, which
-        // is that neither of the two models is a default and the installer should not pick one,
-        // not for size — and the sum below therefore carries only the 2.2 MiB detector. The
-        // pressure moved rather than went away: **the DiariZen stack adds roughly 242 MiB of
-        // site-packages to the bundled Python**, whose packaged cost is not this measurement's
-        // to know, since the constant below is rc.3's observed delta and predates it. So this
-        // now passes with room it did not earn, and **the next win-cuda tag is what re-measures
-        // ObservedPythonDeltaBytes**. Until it does, this test bounds the weights and not the
-        // interpreter.
-        //
-        // The exclusion guard below is deliberately kept against an empty list: an exclusion of
-        // nothing is the decision quietly not applying, and NotInCudaChannelIds being empty is a
-        // state this asserts is consistent rather than one it stops noticing.
+        // Estimate the win-cuda asset from the measured Python-free Setup.exe, the rc.3 Python
+        // delta and the current bundle weights. This guards projected weight costs against the
+        // 2 GiB asset cap; changes to Python or other payload sizes need a fresh measurement.
         var bundled = ModelCatalog.Default.Models.Where(m => BundledModels.BundledIds.Contains(m.Id)).ToList();
         long BytesOf(string id) => bundled.Single(m => m.Id == id).Files.Sum(f =>
             f.SizeBytes ?? throw new InvalidOperationException($"'{id}' has a file without a pinned size."));
@@ -78,8 +60,7 @@ public sealed class BundledModelsTests : IDisposable
             Assert.True(model.Files.Sum(f => f.SizeBytes) < 1_000_000_000L,
                 $"'{model.Id}' is bundled and is {model.Files.Sum(f => f.SizeBytes):N0} bytes."));
 
-        // Every exclusion must name something the bundle actually carries — an exclusion of
-        // nothing is the decision quietly not applying. The packaging script holds the same guard.
+        // Packaging also requires every channel exclusion to name a bundled entry.
         Assert.All(BundledModels.NotInCudaChannelIds, id => Assert.Contains(id, BundledModels.BundledIds));
 
         const long MeasuredCudaSetupBytes = 1_976_256_205L;   // python-less, both weights inside
@@ -157,6 +138,7 @@ public sealed class BundledModelsTests : IDisposable
         Environment.SetEnvironmentVariable(BundledModels.DirectoryEnvironmentVariable, _bundle);
 
         var translation = ModelCatalog.Default.Models.First(m => m.IsMultiFile);
+        File.WriteAllText(Path.Combine(_bundle, translation.StorageName), "cannot satisfy a multi-file model");
 
         Assert.Null(BundledModels.PathFor(translation));
     }
@@ -164,31 +146,10 @@ public sealed class BundledModelsTests : IDisposable
     [Fact]
     public void NonCommercialWeightsAreNeverCarriedByTheInstaller()
     {
-        // **A licence obligation asserted as code, because it is the whole of the decision.**
-        // Bundling non-commercial weights would make each Uindosill build a redistribution of
-        // non-commercial material inside an otherwise MIT/GPL distribution, and would hand every
-        // commercial recipient a file they may not use. docs/LICENSING.md is the record; this is
-        // the guard.
-        //
-        // Written over the licence rather than over the id, so that an entry arriving under a
-        // non-commercial licence is caught by a test nobody remembered to update.
+        // A commercial recipient must receive usable weights. See docs/LICENSING.md.
         var nonCommercial = ModelCatalog.Default.Models
-            .Where(m => m.License.Contains("NC", StringComparison.Ordinal))
-            .ToList();
+            .Where(m => m.License.Contains("NC", StringComparison.Ordinal));
 
-        foreach (var model in nonCommercial)
-        {
-            Assert.DoesNotContain(model.Id, BundledModels.BundledIds);
-            Assert.Null(BundledModels.PathFor(model));
-        }
-
-        // **There are none, and since 2026-08-27 that is the stronger claim.** DiariZen's CC BY-NC
-        // 4.0 checkpoint was the only one this catalogue ever carried, and the pyannote pipeline
-        // that replaced it is CC BY 4.0 — so the product now has no non-commercial component at
-        // all, rather than one it is careful not to bundle. Asserted rather than left implied,
-        // because "no NC weights anywhere" is a property worth failing loudly if it stops holding:
-        // the loop above would still pass vacuously while a new NC entry sat in the catalogue
-        // merely unbundled.
         Assert.Empty(nonCommercial);
     }
 

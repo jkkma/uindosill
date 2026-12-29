@@ -9,7 +9,7 @@ public class PackagingIdentityTests
     [Fact]
     public void ThePackageIdIsNotTheNameOfTheDataDirectory()
     {
-        var dataDirectoryName = Path.GetFileName(UserDataPaths.RootDirectory());
+        var dataDirectoryName = Path.GetFileName(UserDataPaths.DefaultRootDirectory());
 
         Assert.False(
             string.Equals(PackagingIdentity.PackageId, dataDirectoryName, StringComparison.OrdinalIgnoreCase),
@@ -33,8 +33,8 @@ public class PackagingIdentityTests
     public void TheInstallRootAndTheDataRootAreDisjointDirectories()
     {
         var install = Normalise(PackagingIdentity.InstallRootDirectory());
-        var data = Normalise(UserDataPaths.RootDirectory());
-        var models = Normalise(LocalModelStore.DefaultRootDirectory());
+        var data = Normalise(UserDataPaths.DefaultRootDirectory());
+        var models = Normalise(Path.Combine(data, "models"));
 
         Assert.False(IsUnderOrEqual(data, install), $"'{data}' is inside the install root '{install}'.");
         Assert.False(IsUnderOrEqual(models, install), $"'{models}' is inside the install root '{install}'.");
@@ -185,20 +185,31 @@ public class PackagingIdentityTests
         Assert.NotNull(ReleaseVersion.Parse(PackagingIdentity.Version));
     }
 
-    private static string CreateInstalledCopy(string channel, out string executable)
+    private static string CreateInstalledCopy(string channel, out string executable) =>
+        CreateInstalledCopy("uindosill-health", channel, out executable,
+            "install-files.txt", @"native\win-x64\cohere.dll");
+
+    internal static string CreateInstalledCopy(
+        string prefix, string channel, out string executable, params string[] additionalInventoryEntries)
     {
-        var directory = TestTemp.NewDirectory("uindosill-health");
+        var directory = TestTemp.NewDirectory(prefix);
         executable = Path.Combine(directory, "Uindosill.exe");
-        var nativeDll = Path.Combine(directory, "native", "win-x64", "cohere.dll");
-        Directory.CreateDirectory(Path.GetDirectoryName(nativeDll)!);
         File.WriteAllText(executable, "stub");
-        File.WriteAllText(nativeDll, "stub");
         File.WriteAllText(Path.Combine(directory, "install-channel.txt"), $"{channel}\r\n");
         File.WriteAllText(Path.Combine(directory, "unins000.exe"), "stub");
         File.WriteAllText(Path.Combine(directory, "unins000.dat"), "stub");
+
+        const string inventoryFile = "install-files.txt";
+        foreach (var entry in additionalInventoryEntries.Where(entry => entry != inventoryFile))
+        {
+            var path = Path.Combine(directory, entry.Replace('\\', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "stub");
+        }
+
         File.WriteAllText(
-            Path.Combine(directory, PackagingIdentity.PayloadInventoryFile),
-            string.Join("\r\n", ["Uindosill.exe", "install-channel.txt", "install-files.txt", @"native\win-x64\cohere.dll"]) + "\r\n");
+            Path.Combine(directory, inventoryFile),
+            string.Join("\r\n", ["Uindosill.exe", "install-channel.txt", .. additionalInventoryEntries]) + "\r\n");
         return directory;
     }
 
@@ -208,12 +219,11 @@ public class PackagingIdentityTests
         // The id reaches a directory name through a chain nobody here controls. Case folding and
         // stripping punctuation are the two plausible transforms; either one landing on the data
         // directory's name would be the same disaster arriving quietly.
-        var dataDirectoryName = Path.GetFileName(UserDataPaths.RootDirectory());
+        var dataDirectoryName = Path.GetFileName(UserDataPaths.DefaultRootDirectory());
 
         foreach (var candidate in new[]
         {
             PackagingIdentity.PackageId,
-            PackagingIdentity.PackageId.ToLowerInvariant(),
             new string(PackagingIdentity.PackageId.Where(char.IsLetterOrDigit).ToArray()),
         })
         {

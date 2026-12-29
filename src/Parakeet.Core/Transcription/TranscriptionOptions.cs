@@ -55,7 +55,7 @@ public sealed record TranscriptionOptions
     /// </summary>
     public TimeSpan MaxSegmentLength { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Ask for per-word timestamps. Required for SRT/VTT and confidence flagging.</summary>
+    /// <summary>Request per-word timings for precise subtitles and word-confidence flagging.</summary>
     public bool WordTimestamps { get; init; } = true;
 
     /// <summary>Voice-activity settings used to cut the audio into decodable segments.</summary>
@@ -145,25 +145,7 @@ public sealed record TranscriptionOptions
             }
         }
 
-        // Validated as derived, not as handed in: the audio is cut under SegmentationOptions() —
-        // this record's VoiceActivity re-capped to MaxSegmentLength — and until 2026-08-29 the
-        // raw record was checked here while the derived one was checked only by the segmenter,
-        // inside the decode iterator, after the model had loaded. A cap of four seconds or less
-        // passed here and threw there, naming ForcedSplitSearchWindow — a knob the caller never
-        // set, and one the segmenter clamps to fit regardless. The derived check covers every
-        // field the raw one did; the one failure the derivation itself can produce (a cap too
-        // short to hold four detector frames) is re-attributed to the cap, which is what was
-        // actually set.
-        try
-        {
-            SegmentationOptions().Validate();
-        }
-        catch (ArgumentOutOfRangeException exc) when (exc.ParamName == nameof(MaxSegmentLength))
-        {
-            // The derived record's own sentence, but attributed once: AOORE appends the parameter
-            // and the value to Message, so passing the whole of it through would print both twice.
-            throw new ArgumentOutOfRangeException(
-                nameof(MaxSegmentLength), MaxSegmentLength, exc.Message.Split(" (Parameter", 2)[0]);
-        }
+        // Validate the derived segmentation settings, including the job's effective cap.
+        SegmentationOptions().Validate();
     }
 }

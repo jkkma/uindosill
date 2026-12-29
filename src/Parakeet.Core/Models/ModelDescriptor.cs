@@ -7,14 +7,8 @@ namespace Parakeet.Core.Models;
 /// engine-selecting code path look only at <see cref="Transcription"/> entries.
 /// </summary>
 /// <remarks>
-/// Adding a member here compiles clean. Nothing switches on this enum exhaustively — every site
-/// asks whether an entry <i>is</i> the task it wants and refuses everything else — so the compiler
-/// will not point at the places a new member has to be considered. They are enumerated deliberately
-/// instead: <c>ModelTests</c> holds the catalogue half — a new task reaches no ASR list and no
-/// other task's list — and the CLI tests hold the refusals each command owes when it is handed the
-/// wrong kind of entry. What the two miss is anything that treated "not transcription" as a synonym
-/// for one particular other task, which is what the badge and the window's install subscription
-/// both did until translation arrived.
+/// For a new task, update manifest parsing, catalogue lists, model selection and engine routing,
+/// then check CLI refusals, UI badges and installation state for entries of the wrong task.
 /// </remarks>
 public enum ModelTask
 {
@@ -24,50 +18,23 @@ public enum ModelTask
     /// <summary>Who spoke when: what the speaker-labelling opt-in loads. Never an ASR model.</summary>
     Diarisation = 1,
 
-    /// <summary>
-    /// Transcript into English: what the translation opt-in loads. Never an ASR model and never a
-    /// diariser — it reads text and returns text, and has no idea what audio is.
-    /// </summary>
+    /// <summary>Translates transcript text into English.</summary>
     Translation = 2,
 
-    /// <summary>
-    /// Where speech is: what the neural speech-detection opt-in loads in place of the energy gate.
-    /// Never an ASR model — it writes no words — and never a diariser: it says when somebody is
-    /// speaking and nothing about who. Added 2026-08-23 with the Silero VAD entry.
-    /// </summary>
+    /// <summary>Identifies speech regions with a neural detector.</summary>
     VoiceActivity = 3,
 
-    /// <summary>
-    /// Questions about a finished transcript: what the Ask tab loads. Never an ASR model — it
-    /// hears nothing — and never a diariser. Added 2026-08-27, when the answering model stopped
-    /// being a file people were told to find for themselves and became a catalogue entry.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="ModelFit"/> estimates memory requirements for answering models.
-    /// </remarks>
+    /// <summary>Answers questions about a finished transcript. <see cref="ModelFit"/> estimates memory needs.</summary>
     Answering = 4,
 
-    /// <summary>
-    /// Fillers and false starts out of a transcript: what the "Clean up the transcript" opt-in
-    /// loads, beside the recogniser. Never an ASR model, never a diariser, and never offered by
-    /// the Ask tab's picker — it has not been measured answering a question and the picker is not
-    /// the place to find out. Added 2026-09-02 with the E4B entry, under the decision of
-    /// 2026-09-01 (docs/PHASES.md): its own task rather than an answering entry, so the one model
-    /// measured resident beside the recogniser is the only one the tidy will ever load.
-    /// </summary>
+    /// <summary>Edits transcript text during the optional cleanup pass.</summary>
     Tidying = 5,
 }
 
 /// <summary>
 /// One file of a catalogue entry: what to fetch, and what it must weigh and hash when it arrives.
 /// </summary>
-/// <remarks>
-/// Every entry has at least one of these, and until 2026-08-20 every entry had exactly one, which
-/// is why the pin used to live directly on <see cref="ModelDescriptor"/>. The ONNX translation route
-/// is nine files — two graphs, two configs and a five-file tokenizer — and nine files is not one
-/// file with a longer name: each needs its own URL, its own byte count and its own digest, because
-/// a set that verifies as a whole and not per file cannot say which member is wrong.
-/// </remarks>
+/// <remarks>Each member of a model has its own URL, size and digest.</remarks>
 public sealed record ModelFile
 {
     /// <summary>
@@ -106,13 +73,7 @@ public sealed record ModelDescriptor
     /// <summary>Stable identifier used on the command line and in settings.</summary>
     public required string Id { get; init; }
 
-    /// <summary>
-    /// What the weights do. Read from the manifest's <c>"task"</c>; absent means
-    /// <see cref="ModelTask.Transcription"/>, so every entry that predates the field keeps meaning
-    /// what it always meant. A build older than a task word would still list that entry as an ASR
-    /// model, which is why no such entry is added to the manifest until the word behind it ships —
-    /// the discriminator goes first, both times it has been needed.
-    /// </summary>
+    /// <summary>Model responsibility from <c>task</c>. Defaults to <see cref="ModelTask.Transcription"/>.</summary>
     public ModelTask Task { get; init; } = ModelTask.Transcription;
 
     /// <summary>Upstream checkpoint this was converted from, shared across quantisations.</summary>
@@ -126,14 +87,6 @@ public sealed record ModelDescriptor
     /// <summary>
     /// Every file this entry installs, in manifest order and never empty.
     /// </summary>
-    /// <remarks>
-    /// There is no <c>FileName</c>, <c>Url</c>, <c>SizeBytes</c> or <c>Sha256</c> on the descriptor
-    /// any more, and their removal was the point rather than a side effect. Leaving them as
-    /// shortcuts onto the first file would have let every existing call site keep compiling while
-    /// silently meaning "the first of nine" — so the four were deleted and the compiler was made to
-    /// name each place that had assumed one file. <see cref="TotalSizeBytes"/> and
-    /// <see cref="IsFullyPinned"/> are what the display sites wanted anyway.
-    /// </remarks>
     public required IReadOnlyList<ModelFile> Files
     {
         get => _files;
@@ -146,13 +99,7 @@ public sealed record ModelDescriptor
     /// Subdirectory of the model store this entry installs into, or null to install into the store
     /// root as a bare file.
     /// </summary>
-    /// <remarks>
-    /// Required of any entry with more than one file, and the reason is the file names rather than
-    /// tidiness: the ONNX route ships <c>config.json</c>, <c>vocab.json</c> and
-    /// <c>encoder_model.onnx</c>, none of which is a name one entry can own in a shared directory.
-    /// A single-file entry may still ask for one, but none does — the five GGUF entries and the
-    /// diariser predate this and stay exactly where they are.
-    /// </remarks>
+    /// <remarks>Multi-file entries require a directory so shared filenames cannot collide across models.</remarks>
     public string? DirectoryName { get; init; }
 
     /// <summary>True when this entry installs into a directory of its own.</summary>
@@ -193,33 +140,11 @@ public sealed record ModelDescriptor
     /// <summary>
     /// Keys into <see cref="Licensing.Attributions"/> for the notices this entry owes. Never empty.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A list rather than a key, because an entry can be one download and more than one upstream
-    /// work. The second diariser is the case that forced it: DiariZen's checkpoint is CC BY-NC 4.0
-    /// and the speaker-embedding model it clusters with is CC BY 4.0, the pipeline does not run
-    /// without both, and there is no dependency concept here that would let two entries express
-    /// "install these together". One entry, two notices.
-    /// </para>
-    /// <para>
-    /// <b>Order is the order they are rendered in</b>, so the licence that constrains what a user
-    /// may do goes first. The manifest writes either <c>attributionId</c> for the single case or
-    /// <c>attributionIds</c> for the plural one — the same either/or the file already uses for
-    /// <c>fileName</c> against <c>files</c>, and refused together for the same reason.
-    /// </para>
-    /// </remarks>
+    /// <remarks>One download can carry several notices. Use either <c>attributionId</c> or
+    /// <c>attributionIds</c>. The notice views follow the declared order.</remarks>
     public required IReadOnlyList<string> AttributionIds { get; init; }
 
-    /// <summary>
-    /// Which engine drives these weights, when a task has more than one. Null when the task has
-    /// only ever had a single engine, which is every entry but the two diarisers.
-    /// </summary>
-    /// <remarks>
-    /// Stated by the entry rather than derived from its id. The alternative was matching on an id
-    /// prefix, which works until an entry is renamed and then routes weights to the wrong loader
-    /// - a failure that would surface as a model-load error several hundred megabytes in, with
-    /// nothing pointing at the rename that caused it.
-    /// </remarks>
+    /// <summary>Explicit engine for a task with multiple engines. A null value uses the task's default routing.</summary>
     public string? Engine { get; init; }
 
     /// <summary>BCP-47 language tags the model claims. Empty when unconstrained or unknown.</summary>

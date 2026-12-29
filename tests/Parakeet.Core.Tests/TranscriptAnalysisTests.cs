@@ -26,7 +26,7 @@ public class ScriptDetectionTests
     [Fact]
     public void TheMajorityScriptWinsRatherThanTheFirstLetter() =>
         // One stray Latin acronym does not make a Cyrillic sentence Latin.
-        Assert.Equal(TextScript.Cyrillic, TranscriptAnalysis.DominantScript("цар фінаншл тім CMP"));
+        Assert.Equal(TextScript.Cyrillic, TranscriptAnalysis.DominantScript("CMP цар фінаншл тім"));
 }
 
 public class TranscriptAnalysisTests

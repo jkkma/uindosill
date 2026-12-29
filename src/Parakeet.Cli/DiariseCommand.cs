@@ -11,11 +11,7 @@ namespace Parakeet.Cli;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <c>transcribe --speakers -f rttm</c> already writes speaker turns, but it transcribes first, and
-/// the ASR pass costs orders of magnitude more than the diariser does. Scoring the diariser against
-/// a reference corpus through that path would mean nine hours of Parakeet decoding to produce a
-/// file the ASR contributes nothing to. This is the path the measurement uses, and it is the same
-/// labeller behind the same seam — so what it scores is what the product runs.
+/// The scoring path times the same speaker labeller without loading or timing ASR.
 /// </para>
 /// <para>
 /// Pairs with <c>uindosill der</c>, which matches hypotheses to references by file stem. That is
@@ -30,26 +26,9 @@ internal static class DiariseCommand
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(parsed);
 
-        if (parsed.Positionals.Count == 0)
+        if (!CliInputs.TryResolveFileInputs(context, parsed, "diarise needs at least one audio file.", out var id))
         {
-            context.WriteError("diarise needs at least one audio file.");
             return ExitCodes.UsageError;
-        }
-
-        var id = parsed.Value("id");
-        if (id is { Length: > 0 } && parsed.Positionals.Count > 1)
-        {
-            context.WriteError("--id names one output, so it takes one input file.");
-            return ExitCodes.UsageError;
-        }
-
-        foreach (var path in parsed.Positionals)
-        {
-            if (!File.Exists(path))
-            {
-                context.WriteError($"File not found: {path}");
-                return ExitCodes.UsageError;
-            }
         }
 
         var options = new SpeakerLabellingOptions
@@ -198,7 +177,7 @@ internal static class DiariseCommand
         return ExitCodes.Success;
     }
 
-    private static int? ParseSpeakerCount(ParsedCommandLine parsed)
+    internal static int? ParseSpeakerCount(ParsedCommandLine parsed)
     {
         if (parsed.Value("speaker-count") is not { Length: > 0 } text)
         {

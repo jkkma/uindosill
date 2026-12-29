@@ -27,8 +27,16 @@ public class EmbeddingProviderTests
     [InlineData("https://example.invalid/model.gguf")]
     [InlineData("//example.invalid/share/model.gguf")]
     [InlineData(@"\\example.invalid\share\model.gguf")]
-    public async Task RejectsNonLocalAndRelativeInputs(string model)
+    public async Task RejectsNonLocalAndRelativeInputsBeforeLookingForAFile(string model)
     {
+        // A relative file may exist and even be readable. Locality is decided before probing it.
+        var lookedUp = false;
+        Assert.Throws<FileNotFoundException>(() => LlamaServerEmbeddingProvider.RequireLocalFile(model, _ =>
+        {
+            lookedUp = true;
+            return true;
+        }));
+        Assert.False(lookedUp);
         await Assert.ThrowsAsync<FileNotFoundException>(() =>
             LlamaServerEmbeddingProvider.StartAsync(model, null, CancellationToken.None));
     }

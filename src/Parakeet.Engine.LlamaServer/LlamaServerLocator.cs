@@ -13,10 +13,8 @@ public sealed record LlamaServerInstall
 }
 
 /// <summary>
-/// Finds the vendored <c>llama-server.exe</c>, the way the ASR loader finds <c>parakeet.dll</c>:
-/// <c>native/win-x64/llm/&lt;backend&gt;/</c> under the application's own directory, best backend
-/// first, and the caller is told which one was taken — a fallback that does not say it fell back
-/// is a CUDA machine silently running CPU.
+/// Finds <c>llama-server.exe</c> under <c>native/win-x64/llm/&lt;backend&gt;/</c> in backend
+/// preference order and reports which backend was selected.
 /// </summary>
 public static class LlamaServerLocator
 {

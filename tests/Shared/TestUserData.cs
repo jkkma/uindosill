@@ -3,8 +3,7 @@ using System.Runtime.CompilerServices;
 namespace Parakeet.Tests;
 
 /// <summary>
-/// Points every user-data path a test assembly can reach at a directory of its own, before a
-/// single test runs.
+/// Redirects the runner's process-wide user-data paths before the first test.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -49,11 +48,8 @@ internal static class TestUserData
     [ModuleInitializer]
     internal static void Redirect()
     {
-        // Fresh per run, not a fixed name: a settings file surviving from the previous run would
-        // make a test asserting a shipped default pass or fail on what the last one happened to
-        // write. Per process rather than per assembly, so two assemblies running side by side —
-        // which is how the suite runs — cannot write each other's settings. Allocated from
-        // TestTemp, which owns the run's one root and deletes it at exit.
+        // A fresh TestTemp directory isolates persisted settings. The runner uses a separate
+        // process for each test assembly because the environment variables are process-wide.
         RootDirectory = TestTemp.NewDirectory("user-data");
         Directory.CreateDirectory(ModelsDirectory);
 

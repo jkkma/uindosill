@@ -136,16 +136,18 @@ public class HeaderBarTests
     /// </para>
     /// </remarks>
     [AvaloniaTheory]
-    [InlineData(1080)]  // the width the window opens at
-    [InlineData(920)]   // MinWidth — the narrowest it can be dragged, and the case that fails first
-    public void TheSwitcherClearsTheNameAndTheWindowButtonsAtEveryWidthTheWindowAllows(double width)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheSwitcherClearsTheNameAndTheWindowButtonsAtEveryWidthTheWindowAllows(bool minimumWidth)
     {
-        var window = new MainWindow { DataContext = WindowTests.NewViewModel(out _), Width = width };
+        var window = new MainWindow { DataContext = WindowTests.NewViewModel(out _) };
+        var width = minimumWidth ? window.MinWidth : window.Width;
+        window.Width = width;
         window.Show();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
 
-        // The narrow case is only a test of anything if the window really took the width.
-        Assert.True(window.MinWidth <= width, $"MinWidth is {window.MinWidth}, above the {width} asked for");
+        Assert.Equal(width, window.Bounds.Width, precision: 1);
 
         var header = window.FindControl<Border>("HeaderBar");
         var wordmark = window.FindControl<StackPanel>("Wordmark");
@@ -193,6 +195,8 @@ public class HeaderBarTests
             inkLeft >= switcherLeft && inkRight <= switcherLeft + switcher.Bounds.Width,
             $"at {width}px the pills run from {inkLeft:0.#} to {inkRight:0.#}, "
                 + $"outside a track that runs from {switcherLeft:0.#} to {switcherLeft + switcher.Bounds.Width:0.#}");
+
+        window.Close();
     }
 
     /// <summary>The role that answers a press on <paramref name="visual"/>: its own, or the nearest ancestor's.</summary>

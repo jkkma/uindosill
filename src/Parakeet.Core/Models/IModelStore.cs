@@ -33,12 +33,7 @@ public interface IModelStore
     /// <summary>
     /// The same, against a catalogue the caller names rather than the shipped one.
     /// </summary>
-    /// <remarks>
-    /// Which catalogue is asked decides which files count as sideloaded, so a caller that was
-    /// handed a catalogue has to be able to pass the same one here. Without it the window would
-    /// list what is installed according to one catalogue while every other answer on the tab came
-    /// from another.
-    /// </remarks>
+    /// <remarks>The supplied catalogue determines which files count as sideloaded.</remarks>
     IReadOnlyList<InstalledModel> ListInstalled(ModelCatalog catalog);
 
     /// <summary>
@@ -53,14 +48,7 @@ public interface IModelStore
     /// nothing in the root to move.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The repair for weights that are the right model in the wrong folder — put there by hand, or
-    /// by a build that stored them differently. Before this the tab could only offer to delete
-    /// them: <see cref="ListInstalled(ModelCatalog)"/> matches a bare file in the root against
-    /// single-file entries only, so a multi-file entry's weights lying there were reported as
-    /// belonging to nothing while the entry itself read Not installed, and the two offers on the
-    /// screen were re-download and delete — both of which cost the user the bytes they already had.
-    /// </para>
+    /// <para>Recover multi-file weights left in the store root by gathering them into the catalogue directory.</para>
     /// <para>
     /// It refuses rather than overwrites when the destination is occupied, because a file already
     /// under the entry's directory is that entry's install and this is not the path that replaces
@@ -76,13 +64,7 @@ public interface IModelStore
     /// the root or that a catalogue entry does claim.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// Sideloaded files are real and are not reachable through <see cref="Remove(ModelDescriptor)"/>,
-    /// because there is no descriptor to pass it. Four quantisations withdrawn from the catalogue on
-    /// 2026-08-20 are the case that makes this necessary: they were installed by an earlier build,
-    /// they still occupy about 3 GiB, and until this existed the only surface that would admit they
-    /// were there was <c>uindosill models</c>, which could list them and not delete them either.
-    /// </para>
+    /// <para>Sideloaded files have no descriptor to pass to <see cref="Remove(ModelDescriptor)"/>.</para>
     /// <para>
     /// A catalogue-claimed name is refused rather than accepted as a shortcut, so that the two
     /// removal paths cannot come to disagree about what an entry consists of: a multi-file entry is
@@ -98,16 +80,7 @@ public interface IModelStore
     /// Directories in the store root that no catalogue entry claims, with what each costs on disk.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The other half of <see cref="ListInstalled(ModelCatalog)"/>'s sideloaded files, and it was
-    /// missing for as long as that existed. <see cref="ListInstalled(ModelCatalog)"/> lists
-    /// directories <i>from the catalogue</i> — an entry names the files that make it a model — so a
-    /// directory whose entry has left the catalogue is not merely unlisted, it is unreachable:
-    /// nothing shows it, and <see cref="RemoveSideloaded(string, ModelCatalog)"/> takes bare file
-    /// names and refuses it. A diariser retired to <c>attic/</c> in August 2026 left 332 MB behind
-    /// in exactly that state, and the panel written for the four quantisations withdrawn on
-    /// 2026-08-20 could not see it, because those were files and this is a folder.
-    /// </para>
+    /// <para>These directories have no current catalogue entry. Use the directory removal API for them.</para>
     /// <para>
     /// Staging directories are not reported. A <c>.part</c> is a download in progress or a resumable
     /// one interrupted, so listing it as a leftover would invite deleting the eight good files that
@@ -143,7 +116,7 @@ public sealed class LocalModelStore : IModelStore
     /// <summary>Environment variable that overrides the location, for portable installs and tests.</summary>
     public const string DirectoryEnvironmentVariable = "UINDOSILL_MODELS_DIR";
 
-    /// <summary>File patterns a model can arrive as: GGUF for transcription, ONNX for diarisation.</summary>
+    /// <summary>File patterns recognised as top-level model weights.</summary>
     private static readonly string[] ModelExtensions = ["*.gguf", "*.onnx"];
 
     public LocalModelStore(string? rootDirectory = null)
@@ -201,13 +174,7 @@ public sealed class LocalModelStore : IModelStore
             .ToDictionary(m => m.StorageName, StringComparer.OrdinalIgnoreCase);
         var installed = new List<InstalledModel>();
 
-        // Two extensions, not one. The transcription weights are GGUF and the diarisation model is
-        // a single ONNX graph, and a store that enumerates only `*.gguf` reports a diariser the
-        // user has installed as missing — `models list` would not show it and `models remove` would
-        // find nothing to remove, while `transcribe --speakers` loaded it perfectly well.
-        //
-        // TopDirectoryOnly is also what keeps a multi-file entry from being reported nine times:
-        // its graphs live one level down, and they are listed below as the one thing they are.
+        // Top-level GGUF and ONNX files are listed here. Catalogue directories are handled below.
         foreach (var path in AvailableEntries(() => ModelExtensions
             .SelectMany(extension => Directory.EnumerateFiles(RootDirectory, extension, SearchOption.TopDirectoryOnly))))
         {
@@ -228,13 +195,9 @@ public sealed class LocalModelStore : IModelStore
             });
         }
 
-        // Directories are listed from the catalogue rather than from the disk, which is the
-        // opposite of the loop above and deliberate. A bare file in the store root is
-        // self-describing — it is a model, sideloaded if nothing in the catalogue claims it — while
-        // a directory is only a model because an entry says which files make it one. There is no
-        // such thing as a sideloaded multi-file model, and a stray directory (a `.part` staging
-        // directory, most likely) must not be reported as one.
-        foreach (var model in catalog.Models.Where(m => m.IsMultiFile).OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
+        // Catalogue entries define which files make a model directory. Unclaimed directories
+        // and staging directories are excluded from installed models.
+        foreach (var model in catalog.Models.Where(m => m.IsMultiFile))
         {
             var directory = PathFor(model);
             if (!Directory.Exists(directory))
@@ -324,8 +287,7 @@ public sealed class LocalModelStore : IModelStore
     {
         ArgumentNullException.ThrowIfNull(model);
 
-        // A single-file entry keeps its file in the root already, so there is no such thing as a
-        // misplaced copy of one and nothing here to do.
+        // A single-file entry already lives in the store root.
         if (!model.IsMultiFile)
         {
             return 0;
@@ -355,14 +317,12 @@ public sealed class LocalModelStore : IModelStore
 
         Directory.CreateDirectory(PathFor(model));
 
-        var moved = 0;
         foreach (var (source, destination) in candidates)
         {
             File.Move(source, destination);
-            moved++;
         }
 
-        return moved;
+        return candidates.Count;
     }
 
     /// <summary>Suffix the installer assembles under, and the one shape here that is not a leftover.</summary>
@@ -410,8 +370,6 @@ public sealed class LocalModelStore : IModelStore
                 continue;
             }
 
-            // Empty directories are not reported. This panel exists to answer "what is this folder
-            // costing me", and nothing is the one answer that needs no row.
             if (size > 0)
             {
                 found.Add(new SideloadedDirectory { Name = name, SizeBytes = size });

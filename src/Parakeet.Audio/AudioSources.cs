@@ -46,8 +46,6 @@ public static class AudioSources
             return WavAudioSource.Open(path);
         }
 
-        // A runtime check, not a compile-time one. Compiling this away for a target framework the
-        // applications do not reference is how it came to be unreachable in every shipped build.
         if (OperatingSystem.IsWindows())
         {
             return MediaFoundationAudioSource.Open(path, detection);

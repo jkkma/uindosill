@@ -80,6 +80,33 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertFalse(other.exists())
 
+    def test_placement_reports_no_sessions_separately_from_no_profile(self):
+        session = Session()
+        session.translator = SimpleNamespace(
+            loaded=True, _engine=SimpleNamespace(sessions_by_part=lambda: {}),
+            capabilities=lambda: {"backend": "cpu"})
+        with patch.object(parity, "check", return_value={"available": True}):
+            with self.assertRaisesRegex(RequestError, "no ONNX Runtime session to measure") as refusal:
+                session.placement({"engine": "translator"}, None)
+        self.assertEqual("request", refusal.exception.kind)
+
+    def test_placement_reads_an_older_single_session(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "profile.json"
+            path.write_text(json.dumps([
+                {"cat": "Node", "args": {"provider": "CPUExecutionProvider"}},
+            ]), encoding="utf-8")
+            session = Session()
+            session.translator = SimpleNamespace(
+                loaded=True, _engine=SimpleNamespace(sess=SimpleNamespace(end_profiling=lambda: str(path))),
+                capabilities=lambda: {"backend": "cpu"})
+            with patch.object(parity, "check", return_value={"available": True}):
+                report = session.placement({"engine": "translator"}, None)
+
+            self.assertEqual(["model"], list(report["parts"]))
+            self.assertEqual(1, report["parts"]["model"]["onCpu"])
+            self.assertFalse(path.exists())
+
     def test_graph_sweep_rejects_an_embedding_only_fallback(self):
         cpu = "CPUExecutionProvider"
         gpu = "WebGpuExecutionProvider"

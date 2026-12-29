@@ -591,9 +591,7 @@ $null = $md.AppendLine('| Request | Prompt tokens | Prompt ms | Prompt tok/s | G
 $null = $md.AppendLine('|---|---|---|---|---|---|---|---|')
 foreach ($pair in @(@('prefill', $summary.prefill), @('answer', $summary.answer))) {
     $r = $pair[1]
-    if ($null -ne $r) {
-        $null = $md.AppendLine(("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f $pair[0], (Fmt $r.promptTokens), (Fmt $r.promptMs 'N1'), (Fmt $r.promptPerSecond 'N1'), (Fmt $r.completionTokens), (Fmt $r.predictedMs 'N1'), (Fmt $r.predictedPerSecond 'N1'), (Fmt $r.wallMs)))
-    }
+    $null = $md.AppendLine(("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f $pair[0], (Fmt $r.promptTokens), (Fmt $r.promptMs 'N1'), (Fmt $r.promptPerSecond 'N1'), (Fmt $r.completionTokens), (Fmt $r.predictedMs 'N1'), (Fmt $r.predictedPerSecond 'N1'), (Fmt $r.wallMs)))
 }
 if ($summary.logLines.Count -gt 0) {
     $null = $md.AppendLine('')

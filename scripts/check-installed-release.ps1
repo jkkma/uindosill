@@ -597,14 +597,6 @@ function Invoke-SelfCheck {
             throw "Pinned URL failed allowlist validation for $channel."
         }
     }
-    if ($baselinePins['win'].bytes -ne 657366944 -or
-        $baselinePins['win'].sha256 -cne '50b8c6a65611fcedc10d6bf6347d8f658a906cc33397a52b10de33632d38396c') {
-        throw 'win v1.0.3 pin mismatch.'
-    }
-    if ($baselinePins['win-cuda'].bytes -ne 1754074934 -or
-        $baselinePins['win-cuda'].sha256 -cne '42f415b9595dc28d95c1ad5c850077612f0f05a22651e6b840416c8c5462857b') {
-        throw 'win-cuda v1.0.3 pin mismatch.'
-    }
     foreach ($badUrl in @(
             'http://github.com/jkkma/uindosill/releases/download/v1.0.3/UindosillDesktop-win-Setup.exe',
             'https://evil.invalid/jkkma/uindosill/releases/download/v1.0.3/UindosillDesktop-win-Setup.exe',

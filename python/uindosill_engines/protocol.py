@@ -16,7 +16,7 @@ instead of corrupting the channel.
 Every message carries the `id` of the request it belongs to and a `type`:
 
     -> {"id": 1, "op": "hello"}
-    <- {"id": 1, "type": "result", "protocol": 1, "python": "3.12.10", ...}
+    <- {"id": 1, "type": "result", "protocol": 6, "python": "3.12.10", ...}
 
     -> {"id": 2, "op": "load", "engine": "diariser", "path": "C:/.../pyannote-.../"}
     <- {"id": 2, "type": "result", "capabilities": {...}}
@@ -41,40 +41,6 @@ from typing import Any, Callable, Iterator
 
 #: Bumped when a field changes meaning or disappears. The host refuses a sidecar whose number it
 #: does not know, which is what stops a stale bundled Python from being driven by a newer host.
-#:
-#: **2 — the diariser gained a second engine, and `path` changed meaning with it.** A `load` for
-#: `engine: "diariser"` now carries `kind`, and `path` is a `.onnx` file when that is `sortformer`
-#: and a directory of five files when it is `diarizen`. A version-1 sidecar ignores `kind`, reads
-#: the directory as a file and fails on a message about a model that is plainly there — which is
-#: precisely the confusing failure several megabytes in that this number exists to turn into a
-#: refusal at `hello`.
-#:
-#: **3 — a `load` for `engine: "diariser"` may carry `batchSize`.** Absent it means the model's own
-#: value, which is the checkpoint's for `diarizen` and the exported graph's geometry for
-#: `sortformer` — the latter refuses the field rather than ignoring it. A version-2 sidecar has no
-#: such field and would drop it silently, leaving a host that had offered the choice, and a person
-#: who had made it, both believing a number was in force that was not. That is the class of failure
-#: this constant exists to convert into a refusal at `hello`, and an optional field whose absence
-#: is indistinguishable from acceptance is exactly the case where it earns its keep.
-#:
-#: **4 — the second diariser's `kind` is now `pyannote`, and `diarizen` is gone rather than
-#: renamed.** The two are different weights under different licences reached through incompatible
-#: releases of the same package: `pyannote.audio` 4.x floors four `pyannote.*` distributions above
-#: the versions DiariZen's 3.1.1 fork needs, so one bundle cannot hold both and this one now holds
-#: the second. A version-3 sidecar meeting a `pyannote` kind raises `unknown diariser kind`, which
-#: is survivable; the dangerous direction is a version-4 sidecar meeting a version-3 *host* that
-#: still says `diarizen` and would be told its non-commercial model had loaded when a differently
-#: licensed one had. Neither happens once the numbers disagree at `hello`.
-#:
-#: **5 — the diariser's `kind` is gone, because there is one diariser.** Sortformer moved to
-#: `attic/sortformer/` and `load` for `engine: "diariser"` no longer reads `kind` or
-#: `graphOptimization`; `path` is a directory and nothing else. A version-4 host sends
-#: `kind: "sortformer"` with the path of an ONNX file it expects to be loaded, and a version-5
-#: sidecar ignoring an unknown keyword would answer that with pyannote's capabilities — the host
-#: believing it had loaded a four-slot streaming graph under the NVIDIA Open Model License while a
-#: CC BY 4.0 torch pipeline had loaded instead. That is the same failure version 4 was minted to
-#: prevent, in the same direction: a host told it has what it asked for when it has something else.
-#: Refusing at `hello` is what makes the field's disappearance loud rather than silent.
 #:
 #: **6 — `exportDiariserGraphs`, so the ONNX route is reachable without a script.** The diariser's
 #: two neural stages can be exported to ONNX, which is the only way to the GPU on a machine whose

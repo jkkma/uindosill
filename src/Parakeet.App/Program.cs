@@ -52,7 +52,7 @@ internal static class Program
         }
     }
 
-    /// <summary>Used by the visual designer and by the headless test host.</summary>
+    /// <summary>Configures the desktop entry point and the visual designer.</summary>
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()

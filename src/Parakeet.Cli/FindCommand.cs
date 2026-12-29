@@ -42,19 +42,7 @@ internal static class FindCommand
             return ExitCodes.UsageError;
         }
 
-        TranscriptDocument document;
-        try
-        {
-            document = JsonTranscriptReader.Read(File.ReadAllText(transcriptPath));
-        }
-        catch (FormatException ex)
-        {
-            throw new CliUsageException($"{transcriptPath}: {ex.Message}", ex);
-        }
-        catch (JsonException ex)
-        {
-            throw new CliUsageException($"{transcriptPath}: {ex.Message}", ex);
-        }
+        var document = CliInputs.ReadTranscript(transcriptPath);
 
         // Source order is the order the segments were written, and the index is the position in
         // the transcript's own 'segments' array: that is what a reader uses to find the line again.
@@ -111,15 +99,7 @@ internal static class FindCommand
                 writer.WriteNumber("index", match.Index);
                 writer.WriteNumber("start", Seconds(segment.Start));
                 writer.WriteNumber("end", Seconds(segment.End));
-                if (segment.Speaker is { } speaker)
-                {
-                    writer.WriteString("speaker", speaker);
-                }
-                else
-                {
-                    writer.WriteNull("speaker");
-                }
-
+                writer.WriteString("speaker", segment.Speaker);
                 writer.WriteString("text", segment.Text);
                 writer.WriteEndObject();
             }

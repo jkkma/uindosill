@@ -1,8 +1,8 @@
 # Diarisation fixtures
 
-Three directories, three purposes. Nothing here is audio: the audio lives at the repository root
-(gitignored) and on the maintainer's Drive, and everything in here either points at it by digest,
-is generated from a formula, or is small enough to read.
+The live fixtures are in `scorer/` and `dev/`. The archived Sortformer fixtures are linked below.
+Audio referenced by the development fixtures lives at the repository root (gitignored) and on the
+maintainer's Drive.
 
 ## `scorer/` — the scorer's validation pairs
 
@@ -44,7 +44,7 @@ NeMo's `collar=0.25` are *half*-widths — NeMo's own docstring says so — whic
 arXiv 2509.26177 (which states it uses pyannote.metrics with exactly those settings). A number from a
 NeMo model card is therefore not on this scale until it is rescored at `--collar 0.5`.
 
-## `sortformer/` — moved to `attic/sortformer/fixtures/` on 2026-08-27
+## [Archived Sortformer fixtures](../../../attic/sortformer/fixtures/sortformer)
 
 The blobs described below are no longer in this directory. They were read only by
 `attic/Parakeet.Engine.Sortformer.Tests/`, which is unbuilt, and by the generator that made them;
@@ -55,11 +55,11 @@ a tree that never had one.
 
 ### What they were
 
-Eight files, 859 KiB, written by `scripts/make-diariser-fixtures.py`. They were the whole of the
-correctness claim for the C# port of Streaming Sortformer, and they existed because the ONNX graph
-does not own the pipeline: the mel featurizer, the Arrival-Order Speaker Cache and the chunk loop
-were all the host's, and each is a place where a plausible implementation produces a worse DER
-without failing.
+Eight files, 859 KiB, written by
+[`make-diariser-fixtures.py`](../../../attic/sortformer/scripts/make-diariser-fixtures.py). They
+were the whole of the correctness claim for the C# port of Streaming Sortformer. The host owned
+the mel featurizer, the Arrival-Order Speaker Cache and the chunk loop. An implementation error
+in any of the three can worsen DER without failing.
 
 **Nothing in the solution reads them any more.** The port was retired on 2026-08-21 — the diariser
 runs in a bundled Python, where those three pieces are NVIDIA's own code rather than a
@@ -73,7 +73,7 @@ own `FilterbankFeatures` — and commits what they returned. It needs torch, num
 `nemostub/`-shaped tree; CI never runs it, for the same reason it never runs `validate-der.py`.
 
 ```
-python scripts/make-diariser-fixtures.py --reference <the spike directory holding nemostub/>
+python attic/sortformer/scripts/make-diariser-fixtures.py --reference <the spike directory holding nemostub/>
 ```
 
 | file | what it holds |

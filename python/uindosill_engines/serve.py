@@ -49,40 +49,13 @@ class Session:
         }
 
     def providers(self, message: dict[str, Any], channel: Channel) -> dict[str, Any]:
-        """What ONNX Runtime can actually reach on this machine.
+        """Report available and eligible ONNX providers and each engine's automatic shortlist.
 
-        Asked rather than inferred. The host could look for a driver or shell out to nvidia-smi and
-        would still be guessing at the thing that matters — whether *this* ONNX Runtime build, with
-        the CUDA and cuDNN libraries it links but does not ship, can initialise the provider. Only
-        onnxruntime knows that, so onnxruntime is asked.
+        `available` lists registered providers; session creation can still fail. `usable` is
+        the eligible subset. Each engine supplies its own ordered `auto` candidates.
 
-        `available` is what is present; `usable` is what this host is willing to select without
-        being told to; and `auto` is what each engine's own resolver would actually settle on right
-        now, asked of the resolvers rather than restated here so that what this op reports and what
-        a load does cannot drift apart. That costs this op the engines' imports — seconds of torch
-        — which is the right trade for a diagnostic that is asked once and must not lie.
-
-        **Mostly the translator's question now.** The diariser is a torch pipeline since
-        2026-08-27, so its `auto` mostly settles on a torch device — the CPU, or `cuda` where a
-        CUDA torch is installed — but since 2026-08-28 it is not "the CPU by construction": with
-        the two derived graphs exported into the model directory, its resolver can elect an ONNX
-        provider for the embedding stage. `auto` reports whatever its resolver settles on, asked
-        rather than restated, which is exactly why this paragraph does not enumerate the cases.
-
-        DirectML is deliberately absent from `usable`: for the translator it is not faithful at all,
-        0 of 32 FLEURS sentences matching the CPU, the decoder falling into a repetition loop, at
-        21.5x *slower*. **The measured diarisation reason that stood beside it has gone to the
-        attic with the graph it was measured on** — DirectML scoring 53.15% DER against the CPU's
-        16.33% is a fact about Sortformer, and repeating it here, where the only diariser is one
-        DirectML cannot run at all, would be attaching a number to the wrong engine.
-
-        **The AMD path is still an open question, and WebGPU won the part of it that was asked.**
-        WebGPU was evaluated ahead of DirectML on 2026-08-21 and took both engines then; one of
-        those engines has since left. It is vendor-neutral like DirectML, sits on D3D12 or Vulkan
-        underneath, and reproduces the CPU on the translator where DirectML does not. **What has not
-        been asked is the part the question was about** — no AMD GPU has run any of this. The bar is
-        unchanged: output matching the CPU reference, on an AMD GPU. The Ryzen AI NPU
-        (`VitisAIExecutionProvider`) is a separate question and is deferred past v1.0.
+        The diariser can use CUDA torch or a derived ONNX embedding graph. DirectML stays out
+        of usable because the translator's measured output diverged from its CPU reference.
         """
         import onnxruntime as ort
 
@@ -97,12 +70,7 @@ class Session:
         return {
             "available": available,
             "usable": usable,
-            # Lists, best first, because `auto` tries rather than predicts — the first entry is what
-            # a load will attempt and the rest are what it will fall through to.
-            # The diariser's `auto` depends on whether the loaded model directory holds the
-            # derived graphs, so the loaded path is passed when there is one. With nothing loaded
-            # it answers `["cpu"]`, which is what a load would take on a machine that has never
-            # exported them — the honest answer to a question asked without a model.
+            # The engines supply ordered candidates. The loaded diariser's path informs graph availability.
             "auto": {
                 "diariser": diariser_auto(
                     self.diariser.model_path if self.diariser.loaded else None
@@ -180,19 +148,8 @@ class Session:
     def parity(self, message: dict[str, Any], channel: Channel) -> dict[str, Any]:
         """Checks a loaded engine against its committed reference.
 
-        Cheap enough — two chunks of mel, or six short sentences — to run before every non-CPU run
-        rather than only when somebody thinks to ask. That matters because the failure it catches is
-        silent: a provider can score 53% diarisation error while emitting speaker turns that read as
-        perfectly ordinary, or return 512 tokens of one repeated phrase that is still a sentence.
-
-        The two engines' checks are not the same instrument, and their modules say so — one compares
-        probabilities with three orders of magnitude of daylight, the other compares strings with
-        none. The host's question is the same either way, so it is one op.
-
-        **Only the translator has a fixture**, and since 2026-08-27 that is the whole list. The
-        refusal for the diariser lives in :meth:`_engine_for` rather than here — see the reasoning
-        there, which changed when the ONNX diariser was shelved and the same sentence became the
-        right answer for `placement` too.
+        The translator compares short sentences before a non-CPU engine is used. This catches
+        provider failures that still produce plausible text, such as repeated decode loops.
         """
         name = message.get("engine", "diariser")
         engine, module = self._engine_for(name)
@@ -203,17 +160,9 @@ class Session:
     def placement(self, message: dict[str, Any], channel: Channel) -> dict[str, Any]:
         """Where the graph actually ran, for an engine loaded with `profile: true`.
 
-        **The other half of `parity`, and the half nothing checked until 2026-08-25.** Parity asks
-        whether a provider reproduces the published figure; this asks whether it ran the graph at
-        all. The two are independent, and the gap between them is not hypothetical: a provider that
-        registers, builds a session and then owns no node — everything it declined placed on the CPU
-        without a word — passes parity *because* it is the CPU. Measured on an NPU that day, six of
-        eight graphs did exactly that, at CPU speed, with nothing in any log to say so.
-
-        Runs the engine's own parity check first, because ONNX Runtime's profile records executions
-        rather than the partition plan: a session that has not run yields nothing to count. That is
-        also why this is cheap — the check is two chunks of mel or six short sentences, which is what
-        `parity` already costs.
+        Placement counts where the translator's ONNX nodes executed. A provider can register
+        and pass parity while all nodes fall back to CPU. Run parity before reading the profile
+        because ONNX Runtime records executions, and stop when the fixture cannot run.
 
         **No threshold is asserted.** A healthy accelerated session legitimately leaves shape
         operators on the CPU, so what counts as a good share is a per-graph question this side cannot
@@ -239,18 +188,9 @@ class Session:
 
         inner = engine._engine
         wanted = engine.capabilities()["backend"]
-        sessions = (
-            inner.sessions_by_part() if hasattr(inner, "sessions_by_part") else {"model": inner.sess}
-        )
+        sessions = inner.sessions_by_part() if hasattr(inner, "sessions_by_part") else {"model": inner.sess}
 
-        # **"No sessions" and "sessions that recorded nothing" are different failures and only one
-        # of them is about profiling**, and answering the first with "reload with `profile: true`"
-        # prescribes a fix that cannot work no matter how many times it is tried. Separated
-        # 2026-08-27, when the diariser was a torch pipeline that could still reach this code and
-        # hit the wrong branch. It cannot reach it now — `_engine_for` turns it away first — so this
-        # guards the translator alone, which is a narrower job than the one it was written for and
-        # is kept because a future torch-backed engine would want it back rather than want it
-        # rediscovered.
+        # Reloading with profiling can only help when there is a session to profile.
         if not sessions:
             raise RequestError(
                 "request",
@@ -291,19 +231,7 @@ class Session:
     def _engine_for(self, name: str) -> tuple[Any, Any]:
         """The loaded engine and its parity module, or the reason there is not one."""
         if name == "diariser":
-            # **The diariser has no ONNX graph, so both questions this helper serves are the wrong
-            # question for it**, and one sentence answers both. `parity` compares two paths to one
-            # answer; `placement` asks which provider owned which node. This pipeline is torch on
-            # both stages, so it has one path and no nodes to place, and neither op has anything to
-            # report rather than having something to report that happens to be empty.
-            #
-            # **Refused here rather than in each caller, which is a reversal.** While the ONNX
-            # diariser was still loadable the refusal had to sit in `parity` and
-            # `write_parity_reference` separately, because a parity-shaped sentence about fixtures
-            # is not an answer to a `placement` request — a distinction a review caught minutes
-            # after the pyannote swap landed. Shelving Sortformer removed the case that made them
-            # differ: the reason is now the same reason for every caller, and stating it once is
-            # what stops the three copies drifting.
+            # Placement, parity and reference regeneration are translator-only operations.
             raise RequestError(
                 "request",
                 "the diariser is a torch pipeline with no ONNX graph: it has no execution provider "
@@ -341,13 +269,6 @@ class Session:
                 f"the parity reference must be produced on the cpu, not {backend}: a reference taken "
                 "from a provider that diverges would bless its divergence and fail every faithful machine.")
 
-        # **The embedder guard that stood here went with the diariser on 2026-08-27.** It existed
-        # because DiariZen's reference was its *torch* embedder while ONNX Runtime's CPU provider
-        # also reported `cpu`, so a maintenance run with an ONNX embedder installed would have
-        # overwritten the committed reference and blessed the divergence the fixture detects. The
-        # translator has one runtime and no such ambiguity, and `_engine_for` is what makes that a
-        # closed set rather than an assumption. An engine with a negotiable embedder is what would
-        # need it again; `attic/sortformer/` is where the reasoning is kept.
         fixture = module.fixture_for(engine._engine)
         if fixture is None:
             raise RequestError("request", f"no parity fixture for vocabulary size {engine._engine.vocab_size}")

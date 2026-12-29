@@ -4,6 +4,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 namespace Parakeet.Core.Text;
@@ -176,18 +177,8 @@ public static class TranscriptNormalizer
         var token = current.ToString();
         current.Clear();
 
-        if (!keepFillers && IsFiller(token)) return;
+        if (!keepFillers && Fillers.Contains(token, StringComparer.Ordinal)) return;
         tokens.Add(token);
-    }
-
-    private static bool IsFiller(string token)
-    {
-        for (var i = 0; i < Fillers.Count; i++)
-        {
-            if (string.Equals(Fillers[i], token, StringComparison.Ordinal)) return true;
-        }
-
-        return false;
     }
 
     private static bool IsApostrophe(char ch) =>
@@ -288,7 +279,7 @@ public static class TranscriptNormalizer
             var i = 0;
             while (i < tokens.Count)
             {
-                if (!StartsNumber(tokens[i]))
+                if (!Small.ContainsKey(tokens[i]))
                 {
                     output.Add(tokens[i]);
                     i++;
@@ -296,13 +287,6 @@ public static class TranscriptNormalizer
                 }
 
                 var end = ParseNumber(tokens, i, out var rendered);
-                if (end == i)
-                {
-                    output.Add(tokens[i]);
-                    i++;
-                    continue;
-                }
-
                 output.Add(rendered);
                 i = end;
             }
@@ -310,13 +294,9 @@ public static class TranscriptNormalizer
             return output.ToArray();
         }
 
-        private static bool StartsNumber(string token) =>
-            Small.ContainsKey(token) || token == "hundred" || Scales.ContainsKey(token);
-
         /// <summary>
         /// Reads the longest run of number words from <paramref name="start"/>, returns the index
-        /// after it, and renders it. Returns <paramref name="start"/> itself when the run is not a
-        /// number after all.
+        /// after it, and renders it. The first token must be a small numeral.
         /// </summary>
         private static int ParseNumber(List<string> tokens, int start, out string rendered)
         {
@@ -365,7 +345,6 @@ public static class TranscriptNormalizer
                     current *= 100;
                     sawScale = true;
                     lastWasSmall = false;
-                    anything = true;
                     i++;
                     continue;
                 }
@@ -378,12 +357,11 @@ public static class TranscriptNormalizer
                     current = 0;
                     sawScale = true;
                     lastWasSmall = false;
-                    anything = true;
                     i++;
                     continue;
                 }
 
-                if (token == "and" && anything && sawScale && i + 1 < tokens.Count && Small.ContainsKey(tokens[i + 1]))
+                if (token == "and" && sawScale && i + 1 < tokens.Count && Small.ContainsKey(tokens[i + 1]))
                 {
                     lastWasSmall = false;
                     i++;
@@ -405,12 +383,6 @@ public static class TranscriptNormalizer
                 }
 
                 break;
-            }
-
-            if (!anything)
-            {
-                rendered = string.Empty;
-                return start;
             }
 
             rendered = (total + current).ToString(System.Globalization.CultureInfo.InvariantCulture);

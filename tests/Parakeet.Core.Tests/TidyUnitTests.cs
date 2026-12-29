@@ -60,24 +60,37 @@ public class TidyUnitTests
     public void AJoinedRunClosesAtFifteenSecondsOfSpeechAndTheTailIsFlushed()
     {
         var shaper = new TidyUnitShaper(TidyUnitKind.JoinedRun);
-        var segments = Enumerable.Range(0, 5).Select(i => Timed(i, i * 6, $"s{i} a b c d e")).ToList();
+        var second = Timed(1, 6, "s1 a b c d e f g h");
+        var beforeThreshold = TimeSpan.FromMilliseconds(14_999);
+        second = second with
+        {
+            End = beforeThreshold,
+            Words = [.. second.Words.Take(8), second.Words[^1] with { End = beforeThreshold }],
+        };
+        var threshold = TimeSpan.FromSeconds(15);
+        var third = new TranscriptSegment
+        {
+            Start = beforeThreshold,
+            End = threshold,
+            Text = "s2",
+            Words = [new TranscriptWord { Text = "s2", Start = beforeThreshold, End = threshold }],
+        };
 
-        Assert.Empty(shaper.Push(0, segments[0], out var pieces));
+        Assert.Empty(shaper.Push(0, Timed(0, 0, "s0 a b c d e"), out var pieces));
         Assert.Equal(1, pieces);
-        Assert.Empty(shaper.Push(1, segments[1], out _));
+        Assert.Empty(shaper.Push(1, second, out _));
 
-        // 18 s of speech at the third segment: the run closes with all three.
-        var unit = Assert.Single(shaper.Push(2, segments[2], out _));
+        var unit = Assert.Single(shaper.Push(2, third, out _));
         Assert.Equal(3, unit.Pieces.Count);
-        Assert.Equal(TimeSpan.FromSeconds(18), unit.Speech);
+        Assert.Equal(threshold, unit.Speech);
         Assert.Equal(TimeSpan.Zero, unit.Composite.Start);
-        Assert.Equal(TimeSpan.FromSeconds(18), unit.Composite.End);
-        Assert.Equal("s0 a b c d e s1 a b c d e s2 a b c d e", unit.Composite.Text);
+        Assert.Equal(threshold, unit.Composite.End);
+        Assert.Equal("s0 a b c d e s1 a b c d e f g h s2", unit.Composite.Text);
         Assert.True(unit.Composite.WordsReproduceText());
-        Assert.Equal(18, unit.WordCount);
+        Assert.Equal(16, unit.WordCount);
 
-        Assert.Empty(shaper.Push(3, segments[3], out _));
-        Assert.Empty(shaper.Push(4, segments[4], out _));
+        Assert.Empty(shaper.Push(3, Timed(3, 15, "s3 a b c d e"), out _));
+        Assert.Empty(shaper.Push(4, Timed(4, 21, "s4 a b c d e"), out _));
         var tail = Assert.Single(shaper.Flush());
         Assert.Equal(2, tail.Pieces.Count);
         Assert.Equal([3, 4], tail.Pieces.Select(p => p.Index));
@@ -248,6 +261,7 @@ public class TidyUnitTests
 
         var outcomes = TidyContract.Apply(unit, "Basically said we own everything on that account.", 0.45f);
 
+        Assert.Equal(2, outcomes.Count);
         Assert.All(outcomes, o =>
         {
             Assert.False(o.Accepted);
@@ -283,6 +297,7 @@ public class TidyUnitTests
 
         var outcomes = TidyContract.Apply(unit, "We saw micro-behaviors matter.", 0.45f);
 
+        Assert.Equal(2, outcomes.Count);
         Assert.All(outcomes, o =>
         {
             Assert.False(o.Accepted);
@@ -340,11 +355,10 @@ public class TidyUnitTests
         // Three requests for seven segments: two runs of three and the flushed tail.
         Assert.Equal(3, stage.Units);
         Assert.Equal(3, tidier.Lines.Count);
-        Assert.Equal("Line 0 is here", outcomes[0].Segment.Text);
-        Assert.Equal("line 1 is here", outcomes[1].Segment.Text);
         Assert.Equal(
-            string.Join(' ', tidier.Lines.Select(tidier.Tidy)),
-            string.Join(' ', outcomes.Select(o => o.Segment.Text)));
+            ["Line 0 is here", "line 1 is here", "line 2 is here",
+             "Line 3 is here", "line 4 is here", "line 5 is here", "Line 6 is here"],
+            outcomes.Select(o => o.Segment.Text));
 
         Assert.Equal(Enumerable.Range(0, 7), landed.Order());
 
@@ -390,35 +404,39 @@ public class TidyUnitTests
     [Fact]
     public async Task SentenceRunsLandEachSegmentOnceItsLastPieceHas()
     {
-        await using var tidier = new FakeTranscriptTidier();
-        var landed = new List<int>();
-        var gate = new Lock();
+        const string SecondRequest = "Then the numbers came in.";
+        const string ThirdRequest = "And then we rested.";
+        await using var tidier = new GatedTidier(SecondRequest, ThirdRequest);
+        var landed = new System.Collections.Concurrent.ConcurrentQueue<(int Index, string Text)>();
         await using var stage = new TidyStage(
             tidier,
             new TidyOptions { Unit = TidyUnitKind.SentenceRun, Concurrency = 1 },
-            (index, _) =>
-            {
-                lock (gate)
-                {
-                    landed.Add(index);
-                }
-            });
+            (index, outcome) => landed.Enqueue((index, outcome.Segment.Text)));
 
         stage.Enqueue(Timed(0, 0, "we did well. Then the"));
         stage.Enqueue(Timed(1, 5, "numbers came in. And"));
         stage.Enqueue(Timed(2, 9, "then we rested."));
 
-        var outcomes = await stage.CompleteAsync();
+        var completion = stage.CompleteAsync();
+        await tidier.WaitForRequestAsync(SecondRequest);
+        Assert.Empty(landed);
+        tidier.Release(SecondRequest);
+
+        await tidier.WaitForRequestAsync(ThirdRequest);
+        Assert.Equal((0, "We did well. Then the"), Assert.Single(landed));
+        tidier.Release(ThirdRequest);
+
+        var outcomes = await completion;
 
         Assert.Equal(3, stage.Units);
-        Assert.Equal(["we did well.", "Then the numbers came in.", "And then we rested."], tidier.Lines);
+        Assert.Equal(["we did well.", SecondRequest, ThirdRequest], tidier.Lines);
         Assert.Equal(3, outcomes.Count);
         Assert.All(outcomes, o => Assert.True(o.Accepted, o.Refusal));
         Assert.Equal("We did well. Then the", outcomes[0].Segment.Text);
         Assert.Equal("numbers came in. And", outcomes[1].Segment.Text);
         Assert.Equal("then we rested.", outcomes[2].Segment.Text);
         Assert.All(outcomes, o => Assert.True(o.Segment.WordsReproduceText()));
-        Assert.Equal([0, 1, 2], landed.Order());
+        Assert.Equal([0, 1, 2], landed.Select(item => item.Index));
         Assert.Equal(0, stage.Pending);
     }
 }

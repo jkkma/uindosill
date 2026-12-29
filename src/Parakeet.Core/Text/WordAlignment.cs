@@ -79,7 +79,7 @@ public static class WordAlignment
         if (reference is null) throw new ArgumentNullException(nameof(reference));
         if (hypothesis is null) throw new ArgumentNullException(nameof(hypothesis));
 
-        _ = Intern(reference, hypothesis, out var a, out var b);
+        Intern(reference, hypothesis, out var a, out var b);
 
         // Near-identical sequences share long runs at both ends. Trimming them costs one pass and
         // can turn a very large matrix into a small one; on genuinely divergent input it finds
@@ -120,7 +120,7 @@ public static class WordAlignment
         if (hypothesis is null) throw new ArgumentNullException(nameof(hypothesis));
         if (smallLimit < 1) throw new ArgumentOutOfRangeException(nameof(smallLimit));
 
-        _ = Intern(reference, hypothesis, out var a, out var b);
+        Intern(reference, hypothesis, out var a, out var b);
         var ops = new List<AlignmentOp>(Math.Max(a.Length, b.Length));
 
         var start = 0;
@@ -173,7 +173,7 @@ public static class WordAlignment
     /// rather than strings. On thirty thousand tokens a side that is the difference between the
     /// comparison being the cost and the loop being the cost.
     /// </summary>
-    private static Dictionary<string, int> Intern(
+    private static void Intern(
         IReadOnlyList<string> reference, IReadOnlyList<string> hypothesis, out int[] a, out int[] b)
     {
         var ids = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -182,7 +182,6 @@ public static class WordAlignment
 
         for (var i = 0; i < reference.Count; i++) a[i] = IdOf(ids, reference[i]);
         for (var j = 0; j < hypothesis.Count; j++) b[j] = IdOf(ids, hypothesis[j]);
-        return ids;
     }
 
     private static int IdOf(Dictionary<string, int> ids, string token)
@@ -307,9 +306,8 @@ public static class WordAlignment
         }
 
         // prev[k] is indexed by suffix length; the caller wants it by suffix start.
-        var byStart = new int[m + 1];
-        for (var j = 0; j <= m; j++) byStart[j] = prev[m - j];
-        return byStart;
+        Array.Reverse(prev);
+        return prev;
     }
 
     private const byte Diagonal = 0;
@@ -363,14 +361,14 @@ public static class WordAlignment
         while (row > 0 || col > 0)
         {
             var dir = direction[row * width + col];
-            if (row > 0 && col > 0 && dir == Diagonal)
+            if (dir == Diagonal)
             {
                 row--;
                 col--;
                 var kind = a[aLo + row] == b[bLo + col] ? AlignmentOpKind.Match : AlignmentOpKind.Substitute;
                 ops.Add(new AlignmentOp(kind, aLo + row, bLo + col));
             }
-            else if (row > 0 && (col == 0 || dir == Up))
+            else if (dir == Up)
             {
                 row--;
                 ops.Add(new AlignmentOp(AlignmentOpKind.Delete, aLo + row, -1));

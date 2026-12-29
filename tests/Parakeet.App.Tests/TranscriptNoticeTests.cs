@@ -3,8 +3,8 @@ using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
-using Parakeet.Audio;
 using Parakeet.Core.Jobs;
+using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
 
@@ -75,7 +75,7 @@ public class TranscriptNoticeTests
         Assert.Contains("Add a recording or link", queue.TranscriptNotice, StringComparison.Ordinal);
 
         // Rows, none chosen.
-        queue.AddFiles([WriteWav(directory, "a.wav")]);
+        queue.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Assert.Contains("Select a recording", queue.TranscriptNotice, StringComparison.Ordinal);
         Assert.Contains(nameof(TranscribeViewModel.TranscriptNotice), announced);
 
@@ -118,7 +118,7 @@ public class TranscriptNoticeTests
         Assert.Equal(main.Transcribe.TranscriptNotice, notice.Text);
         Assert.Contains("Add a recording or link", notice.Text, StringComparison.Ordinal);
 
-        main.Transcribe.AddFiles([WriteWav(directory, "a.wav")]);
+        main.Transcribe.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         main.Transcribe.SelectedJob = main.Transcribe.Jobs[0];
         window.UpdateLayout();
 
@@ -152,21 +152,4 @@ public class TranscriptNoticeTests
             State = state,
         });
 
-    private static string WriteWav(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        var samples = new float[16_000 * 4];
-        var random = new Random(5);
-
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var second = i / 16_000.0;
-            samples[i] = second is > 0.5 and < 3.2
-                ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / 16_000.0))
-                : (float)(random.NextDouble() * 0.001 - 0.0005);
-        }
-
-        WavWriter.WriteFile(path, samples, 16_000);
-        return path;
-    }
 }

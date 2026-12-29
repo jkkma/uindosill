@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Chrome;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
@@ -25,12 +26,6 @@ namespace Parakeet.App.Tests;
 /// and highlights and shows the wrong page. Three hand-written converter parameters, so they are
 /// checked the same way.
 /// </para>
-/// <para>
-/// Nothing here reaches a control through <c>FindControl</c>. It reads the window's name scope,
-/// which holds all three panes whether or not they are drawn (gotcha 31), so it cannot tell a
-/// control on the Licences pane from one on the System pane — which is the only thing these tests
-/// are trying to establish.
-/// </para>
 /// </remarks>
 public class AboutWindowTests
 {
@@ -54,15 +49,8 @@ public class AboutWindowTests
     /// the name scope rather than the visual tree (gotcha 31). Every assertion below is about which
     /// pane something is on, so none of them may use it.
     /// </remarks>
-    private static T Drawn<T>(AboutWindow window, string name) where T : Control
-    {
-        var found = window.GetVisualDescendants().OfType<T>()
-            .Where(c => c.Name == name)
-            .ToList();
-
-        Assert.True(found.Count == 1, $"expected one drawn {typeof(T).Name} named '{name}', found {found.Count}");
-        return found[0];
-    }
+    private static T Drawn<T>(AboutWindow window, string name) where T : Control =>
+        AskFindBarWindow.Drawn<T>(window, name, quoteName: true);
 
     [AvaloniaFact]
     public void ItBuildsWithItsThreePanes()
@@ -141,35 +129,42 @@ public class AboutWindowTests
     /// than the button sends. That is what the containment check below is for.
     /// </remarks>
     [AvaloniaFact]
-    public void TheSystemPaneDrawsWhatTheCopyButtonSends()
+    public async Task TheSystemPaneDrawsWhatTheCopyButtonSends()
     {
         var window = Open(out var viewModel);
-
-        viewModel.SelectedTab = 2;
-        window.UpdateLayout();
-
-        var drawn = new[]
+        try
         {
-            Drawn<SelectableTextBlock>(window, "EnvironmentSummary").Text,
-            Drawn<TextBlock>(window, "ThreadingNote").Text,
-            Drawn<SelectableTextBlock>(window, "ModelDirectory").Text,
-            Drawn<SelectableTextBlock>(window, "SettingsPath").Text,
-        };
+            viewModel.SelectedTab = 2;
+            window.UpdateLayout();
 
-        Assert.All(drawn, line => Assert.False(string.IsNullOrWhiteSpace(line)));
+            var drawn = new[]
+            {
+                Drawn<SelectableTextBlock>(window, "EnvironmentSummary").Text,
+                Drawn<TextBlock>(window, "ThreadingNote").Text,
+                Drawn<SelectableTextBlock>(window, "ModelDirectory").Text,
+                Drawn<SelectableTextBlock>(window, "SettingsPath").Text,
+            };
+            Assert.All(drawn, line => Assert.False(string.IsNullOrWhiteSpace(line)));
 
-        var report = viewModel.SystemReport;
-        Assert.All(drawn, line => Assert.Contains(line!, report, StringComparison.Ordinal));
+            var clipboard = Assert.IsAssignableFrom<IClipboard>(window.Clipboard);
+            await clipboard.ClearAsync();
+            var notice = Drawn<TextBlock>(window, "CopyNotice");
+            Assert.False(notice.IsVisible);
 
-        // The version is on both panes, so it is checked against the report rather than by name.
-        Assert.Contains(viewModel.Version, report, StringComparison.Ordinal);
+            Drawn<Button>(window, "CopySystemReport")
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
 
-        Drawn<Button>(window, "CopySystemReport");
-
-        // Not announced until it has happened. A confirmation that is on before the press says
-        // nothing about the press.
-        var notice = Drawn<TextBlock>(window, "CopyNotice");
-        Assert.False(notice.IsVisible);
+            var report = await clipboard.TryGetTextAsync();
+            Assert.Equal(viewModel.SystemReport, report);
+            Assert.All(drawn, line => Assert.Contains(line!, report!, StringComparison.Ordinal));
+            Assert.Contains(viewModel.Version, report!, StringComparison.Ordinal);
+            Assert.True(notice.IsVisible);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

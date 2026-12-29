@@ -22,9 +22,7 @@ public sealed record UpdateAttemptOutcome(
 public interface IAppUpdater
 {
     /// <summary>
-    /// False when this build did not arrive through the installer — a developer's <c>dotnet run</c>,
-    /// or the CLI zip unpacked by hand. Nothing below may be called then; there is no install for
-    /// an update to replace.
+    /// Installation actions require an installed copy. Portable builds can still read display properties.
     /// </summary>
     bool IsInstalled { get; }
 

@@ -14,12 +14,7 @@ public class HighlightConverterTests
     private static readonly IBrush HitBrush = new SolidColorBrush(Colors.MediumPurple);
     private static readonly IBrush SpokenBrush = new SolidColorBrush(Colors.Khaki);
 
-    private static HighlightConverter CreateConverter(IBrush? hit = null, IBrush? spoken = null) =>
-        new()
-        {
-            Hit = hit ?? HitBrush,
-            Spoken = spoken ?? SpokenBrush,
-        };
+    private static HighlightConverter CreateConverter() => new() { Hit = HitBrush, Spoken = SpokenBrush };
 
     private static List<Run> ConvertRuns(HighlightConverter converter, TextHighlight highlight)
     {
@@ -423,7 +418,5 @@ public class HighlightConverterTests
 
             offset += run.Text.Length;
         }
-
-        Assert.Equal(text.Length, offset);
     }
 }

@@ -16,73 +16,18 @@
         WindowDecorations="BorderOnly">
 
   <!--
-    The interface designed 2026-08-19, in the shape that design specifies: no OS title bar, a 46px
-    headerbar carrying the application name and a pill view-switcher. The content uses small
-    control corners; the native window frame stays square.
+    Header pills select the same page index as the headless TabControl below, whose own strip
+    is hidden. The 464 px switcher and the two 210 px side columns set the minimum width.
+    HeaderBarTests checks the pills clear both sides and fit their rail at MinWidth.
 
-    Colours, type and control geometry are not here — they are in Theme/Tokens.axaml and
-    Theme/Controls.axaml, which reach the whole application. What is here is layout and the few
-    places a surface has to name its own colour because it is the only one of its kind.
+    All pages share the window's name scope. FindControl can wire a named control in the
+    constructor even when its page is hidden. Only the selected page enters the visual tree,
+    so tests that check what is drawn use GetVisualDescendants (gotcha 31).
 
-    Five structural notes, because every one of them looks like an accident:
-
-    · The pages still live in a TabControl, whose header strip is collapsed by the `headless`
-      class. The design puts the switcher in the middle of the headerbar, between the application
-      name and the window buttons, which is not a place a tab strip can be — so the switcher is
-      one radio button per page, all bound to the same SelectedTab index the TabControl reads. The
-      TabControl is doing the page-switching; the pills are the only part anyone sees. (It said
-      "four radio buttons" until 2026-08-23, by which time there were five: a comment that counts
-      something the file keeps growing is a comment that goes wrong quietly, so it no longer
-      counts.)
-
-    · MinWidth is measured rather than chosen, and it is the switcher that sets it. The headerbar
-      is 210,*,210 with the pills centred in the star column, so the narrowest useful window is the
-      pills plus both fixed columns: six of them measure 464px, and 14 (this bar's left padding)
-      + 210 + 464 + 210 + 2 (the window's own edge) comes to 900. 920 is that with a little room.
-
-      It was 820 until 2026-08-23, which fitted five pills with three pixels to spare and clipped
-      the sixth: a Border does not clip its children, so the sunken rail stopped in the middle of a
-      word while the last pill carried on and drew under the close button. None of that is visible
-      at the width anybody screenshots at, which is why the number is pinned by a measurement —
-      HeaderBarTests.TheSwitcherClearsTheNameAndTheWindowButtonsAtEveryWidthTheWindowAllows fails
-      with the figure to put here if a seventh pill is ever added.
-
-    · A control on a page that is not showing is built, named and bound — it is simply not drawn.
-      The TabControl realises only the selected tab into the *visual* tree, but the whole markup
-      tree is constructed at load and every Name in it is registered in the window's one name
-      scope. So `this.FindControl<T>("X")` below finds the Export tab's Browse button from the
-      constructor, with Transcribe showing, and its Click wiring works — measured, not assumed
-      (gotcha 31). What does not find it is `GetVisualDescendants`, which walks what is drawn.
-
-      That is why nothing in this file wires a handler in the markup: the constructor still
-      reaches every page, so the file keeps one idiom. It is also the trap on the other side —
-      `FindControl` answering for a control on a page nobody can reach means a test can assert a
-      control exists when it is drawn nowhere, which is what gotcha 31 is actually about.
-
-    · The corner is square by asking rather than by drawing. See Services/WindowFrame.cs — DWM
-      takes a preference, not a radius, which is what makes square reachable where the earlier
-      12px version of this design was not. Confirmed on Windows 11 at 250% scaling: DWM reports
-      the do-not-round preference back, and the window draws square.
-
-    · WindowDecorations="BorderOnly" removes the toolkit's own title bar, and the headerbar below
-      takes its place through WindowDecorationProperties.ElementRole.
-
-      BorderOnly and NOT None, which is the trap here. None removes the whole frame along with the
-      title bar: it takes WS_THICKFRAME with it, so the window stops being resizable, and it takes
-      the compositor's shadow, so on a light desktop nothing shows where the application ends.
-      Both were shipped that way for an afternoon and neither is visible in a screenshot of the
-      window — the style bits have to be read off the handle. Without that the caption and a
-      second set of window buttons are drawn over this design's own — invisible to a headless
-      render, because there is no window frame there to draw, and found only by photographing the
-      built application. The roles also mean the platform handles dragging and
-      double-click-to-maximise, rather than a PointerPressed handler calling BeginMoveDrag.
-
-      The cost of that arrangement: inside the TitleBar element every press is a drag unless the
-      control under the pointer carries a role of its own. The window buttons have native ones
-      (MinimizeButton, MaximizeButton, CloseButton); anything else interactive placed in the
-      headerbar — the tab switcher — has to be marked ElementRole="User", Avalonia's carve-out
-      for "this receives input even inside chrome". Without it the control renders, hovers and
-      never clicks, and a headless test cannot tell: there is no platform hit-test in it.
+    BorderOnly preserves the native resize frame, shadow and window controls. TitleBar
+    supplies dragging and double-click to maximise. The non-native controls inside it need
+    ElementRole="User" to receive pointer input. Headless layout cannot verify platform chrome.
+    Services/WindowFrame.cs asks DWM for square corners.
   -->
 
   <Window.Resources>
@@ -94,11 +39,36 @@
          at load, out of the application's dictionary. -->
     <views:HighlightConverter x:Key="Highlight" Hit="{StaticResource Taro200Brush}"
                               Spoken="{StaticResource SpokenWordBrush}" />
+
+    <DataTemplate x:Key="EditableSpeakerChipTemplate" x:DataType="vm:SpeakerViewModel">
+      <Border Classes="speaker"
+              Classes.chip0="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=0}"
+              Classes.chip1="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=1}"
+              Classes.chip2="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=2}"
+              Classes.chip3="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=3}"
+              Classes.chip4="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=4}"
+              Classes.chip5="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=5}"
+              Classes.chip6="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=6}"
+              Classes.chip7="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=7}"
+              ToolTip.Tip="{Binding Label}">
+        <!-- LostFocus, so the transcript is not redrawn on every keystroke of a name
+             being typed. Enter commits by moving focus off the box — see WireVoices
+             in MainWindow.axaml.cs — because a field that only commits when you click
+             somewhere else is a field people think did not work. -->
+        <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                 PlaceholderText="{Binding Label}"
+                 MinWidth="72" />
+      </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="CitationChipTemplate" x:DataType="vm:CitationChipViewModel">
+      <Button Classes="chip" Content="{Binding Display}"
+              Command="{Binding SeekCommand}"
+              IsEnabled="{Binding IsResolved}"
+              ToolTip.Tip="{Binding Detail}" />
+    </DataTemplate>
   </Window.Resources>
 
-  <!-- The window's edge. Inside the window because there is nothing outside it to draw on: with
-       WindowDecorations="None" the frame is gone, so this hairline and the compositor's shadow are
-       the only things saying where the application stops. -->
   <Border BorderBrush="{DynamicResource WindowEdgeBrush}"
           BorderThickness="1"
           Background="{DynamicResource GroundBrush}">
@@ -126,13 +96,7 @@
              the seam — is split down its own middle. -->
         <StackPanel Grid.Column="0" Name="Wordmark" Orientation="Horizontal" Spacing="9"
                     VerticalAlignment="Center">
-          <Border Width="22" Height="22">
-            <Border.Background>
-              <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
-                <GradientStop Offset="0.5" Color="{StaticResource Matcha100}" />
-                <GradientStop Offset="0.5" Color="{StaticResource Taro100}" />
-              </LinearGradientBrush>
-            </Border.Background>
+          <Border Width="22" Height="22" Background="{StaticResource BrandBadgeBrush}">
             <Panel>
               <Path Stroke="{DynamicResource Matcha700Brush}" StrokeThickness="2.4"
                     StrokeLineCap="Round"
@@ -153,34 +117,12 @@
           <TextBlock Text="local transcription" Classes="meta" VerticalAlignment="Center" />
         </StackPanel>
 
-        <!-- The switcher. Six pills since 2026-08-23; it opened with the line "Licences last,
-             because it is the one tab nobody opens twice", which stopped being true when that tab
-             retired into the About window — the reason it was last is the reason it is gone.
-             Reading order and TabControl order are two lists, and both are set out below.
-
-             ElementRole="User" because this sits inside the TitleBar element, and inside that
-             element the platform answers every press as "start dragging the window" unless the
-             control under the pointer says otherwise. The pills carry no native role of their own
-             — the window buttons do, which is why they clicked and these did not — so they are
-             marked as the interactive carve-out Avalonia provides for exactly this: input reaches
-             them instead of being taken for a move. A headless render cannot show the difference;
-             only a pointer on the built window can. -->
+        <!-- ElementRole="User" lets the pills receive presses inside the native TitleBar. -->
         <Border Grid.Column="1" Name="Switcher" Classes="switcher"
                 WindowDecorationProperties.ElementRole="User"
                 HorizontalAlignment="Center" VerticalAlignment="Center">
-          <!-- Reading order and TabControl order are two different lists, and always have been.
-               What a reader sees is the work first — get words, ask them questions, get them out —
-               then the two pages that configure a run, then the library and the housekeeping:
-
-                 Transcribe · Ask · Export · Settings · Models · Updates
-
-               What the TabControl holds is 0 Transcribe, 1 Models, 2 Export, 3 Updates, 4 Ask,
-               5 Settings, and that is not an accident either. Export took index 2 because that is
-               where Licences was until it retired into the About window on 2026-08-23, and taking
-               the freed slot is what keeps Models at 1, Updates at 3 and Ask at 4 — the indices
-               tests, settings and MainWindowViewModel.ModelsTabIndex already found them at.
-               Renumbering four pages to make one list agree with the other would buy tidiness and
-               spend correctness. -->
+          <!-- ConverterParameter is the TabControl page index. The visible order is independent.
+               ModelsTabIndex stays 1. -->
           <StackPanel Orientation="Horizontal" Spacing="2">
             <RadioButton Name="TabTranscribe" Classes="segment" GroupName="Switcher" Content="Transcribe"
                          IsChecked="{Binding SelectedTab, Converter={StaticResource IndexMatch}, ConverterParameter=0}" />
@@ -311,10 +253,7 @@
         <Grid RowDefinitions="Auto,Auto,*" Margin="16" DataContext="{Binding Transcribe}"
               x:DataType="vm:TranscribeViewModel">
 
-          <!-- Shut while a batch runs, because the queue behind it is. A zone that keeps taking
-               drops the view model then discards is a gesture accepted and thrown away, and the
-               row it used to leave behind sat blank at "Waiting" for ever. Open it is matcha-50
-               inside a dashed matcha-400 edge; shut it is the sunken grey with no dash. -->
+          <!-- Block drops while the running batch owns its queue snapshot. -->
           <Border Grid.Row="0"
                   Name="DropZone"
                   DragDrop.AllowDrop="{Binding !IsRunning}"
@@ -441,26 +380,13 @@
                                  IsVisible="{Binding Error, Converter={x:Static ObjectConverters.IsNotNull}}" />
                       <TextBlock Text="{Binding Warning}" Classes="fine warning"
                                  IsVisible="{Binding Warning, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                      <!-- Which model and backend produced the speaker labels. The window named the
-                           backend the transcription ran on and never the one the labels came from,
-                           so a GPU diarisation and a CPU one were indistinguishable here — see
-                           JobViewModel.SpeakerProvenance for why this is the ordinary voice rather
-                           than the warning one. -->
+                      <!-- Each pass can run or fail separately and has its own provenance. -->
                       <TextBlock Text="{Binding SpeakerProvenance}" Classes="fine meta"
                                  TextWrapping="Wrap"
                                  IsVisible="{Binding SpeakerProvenance, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                      <!-- And the same for the English, which was as silent as the labels were:
-                           DescribeTranslator speaks only when parity has a finding or auto fell
-                           back. Two lines rather than one, because the two passes are independent
-                           — either runs without the other, and either fails while the other does
-                           not. -->
                       <TextBlock Text="{Binding TranslationProvenance}" Classes="fine meta"
                                  TextWrapping="Wrap"
                                  IsVisible="{Binding TranslationProvenance, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                      <!-- And the tidy, on the same terms: the row's third pass arrived on
-                           2026-09-02 with a provenance of its own and no line here to say it, so a
-                           tidied row named the labels and the English it carried and stayed quiet
-                           about the one pass that rewrote its words. -->
                       <TextBlock Text="{Binding TidyProvenance}" Classes="fine meta"
                                  TextWrapping="Wrap"
                                  IsVisible="{Binding TidyProvenance, Converter={x:Static ObjectConverters.IsNotNull}}" />
@@ -481,17 +407,7 @@
 
             <!-- ── The transcript ─────────────────────────────────────────────────────────── -->
             <DockPanel Grid.Column="2">
-              <!-- ── The two extra passes ─────────────────────────────────────────────────────
-                   Beside the queue rather than on Settings with the cut controls, since later on
-                   2026-08-23: these two decide what a run produces for the queue on this page,
-                   and a per-run decision belongs on the page where the run is launched. Both are
-                   off by default and both cost time, so neither happens unless it is asked for
-                   here. A run writes no files — the Export tab's button does, from the format
-                   ticks beside it — so the passes are the whole of what Start needs asked.
-
-                   Translation first and speakers last, so the strip that grows when ticked — the
-                   count field and up to two sentences appear under the speaker box — moves only
-                   the transcript below it and never the other opt-in. -->
+              <!-- Per-run opt-ins belong beside the queue. Speaker options expand below the other choices. -->
               <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="10" Margin="0,0,0,8">
                 <TextBlock Text="Spoken language" Classes="secondary" VerticalAlignment="Center" />
                 <ComboBox Name="SpokenLanguage" ItemsSource="{x:Static vm:TranscribeViewModel.SpokenLanguages}"
@@ -571,31 +487,8 @@
                                  IsVisible="{Binding SpeakerHint, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     </DockPanel>
 
-                    <!-- The speaker count, and the only repair this product has for a recording
-                         longer than the diariser's labels are established on. Hidden rather than
-                         disabled while the opt-in is off, which is the one place this window
-                         departs from its own convention and does so deliberately: a disabled
-                         control is shown when the user cannot reach the thing it needs, and here
-                         they can — the checkbox is right above it and ticking it brings this to
-                         life. It is a detail of the opt-in, not a setting of its own.
-
-                         Blank runs, and there is no default of two, because the count has to come
-                         from the user for the fold to mean anything. The fold this drives is wrong
-                         to apply unasked: on one of the eighteen AMI development meetings the two
-                         genuinely different speakers who collide least never overlap at all, so a
-                         guessed default merges two real people there.
-
-                         **Blank was refused until 2026-08-28, and that refusal was Sortformer's.**
-                         It was argued from a fifty-minute bound past which that model's estimate
-                         drifted — a figure this project measured on Sortformer, which left with it
-                         for attic/sortformer/. The model here declares no bound and no cap, so the
-                         refusal was resting on evidence that no longer exists while the sentence
-                         under the field said, in one breath, that the count was required and that
-                         the model works it out for itself. Requiring it also made the destructive
-                         reading the default: the number never reaches the clustering either way, so
-                         a count below the truth does not correct an over-split, it merges two real
-                         people. The command line has always taken this as an optional flag; the two
-                         now agree. -->
+                    <!-- A blank count uses the model result. A lower count merges output speakers
+                         without changing clustering and can combine distinct people. -->
                     <StackPanel Orientation="Horizontal" Spacing="8"
                                 IsVisible="{Binding CanSetSpeakerCount}">
                       <TextBlock Text="How many speakers" Classes="secondary" VerticalAlignment="Center" />
@@ -662,14 +555,7 @@
                 </StackPanel>
               </Border>
 
-              <!-- The transcript of the selected file: selectable, read-only, one row per segment
-                   with the speaker as a chip rather than a "S1: " prefix. The chip is what makes a
-                   labelled transcript readable at a glance, and it is a v1 feature, so it is
-                   matcha — see the four chip styles in Theme/Controls.axaml. Unlabelled
-                   transcripts simply have no chip and read as paragraphs.
-
-                   Bound to VisibleLines rather than to SelectedJob.Lines, because which of the two
-                   collections that is depends on the switcher above. -->
+              <!-- VisibleLines follows the spoken, English or tidied pane selected above. -->
               <Border Classes="panel" Padding="15,13">
                 <Panel>
                 <!-- Named for the code-behind: while a batch runs, new lines keep the view at the
@@ -870,21 +756,7 @@
 
             </StackPanel>
 
-            <!-- ── The loaded model ───────────────────────────────────────────────────────
-                 Outside the per-entry block above, and that placement is the point rather than a
-                 tidy-up. There is one ModelSession per window, so this panel is global — but it
-                 was drawn inside the detail pane, which put it under whichever row was highlighted
-                 and made it read as a property of that row. Selecting Speaker labelling therefore
-                 showed a Backend picker and a Load button beneath a model that can never be loaded
-                 here and whose own provider is chosen inside the sidecar, which is exactly the
-                 misreading it produced.
-
-                 The backend row is bound here too: MainWindowViewModel has exposed Backends and
-                 Backend all along and this view referenced neither, so the app was pinned to its
-                 default with no way to see or change it. -->
-            <!-- Drawn only on a transcription entry since 2026-08-29. It is the window's one
-                 ASR engine, and under any other entry it was a block of controls about
-                 something the reader had not clicked. -->
+            <!-- There is one model session per window. Show its engine controls for transcription entries. -->
             <Border Classes="tinted" Padding="14" IsVisible="{Binding ShowEnginePanel}">
               <StackPanel Spacing="11">
                 <TextBlock Text="Transcription engine" Classes="section"
@@ -1085,12 +957,6 @@
                 <TextBox Text="{Binding OutputDirectory}" Width="280"
                          AutomationProperties.Name="Output folder"
                          PlaceholderText="{Binding OutputDirectoryPlaceholder}" />
-                <!-- 30px rather than the 32 a button standing on a page takes, because this one
-                     is in a row with a text box and has to match its height.
-
-                     Its Click is still wired by name in the constructor, and moving to a tab that
-                     is not the default one did not break that: the name scope holds every page's
-                     controls whether or not they are drawn. See the header comment. -->
                 <Button Content="Browse…" Name="BrowseOutput" />
               </StackPanel>
 
@@ -1117,32 +983,13 @@
                          IsVisible="{Binding HasSpeakers}" />
 
               <ItemsControl Name="ExportVoices" ItemsSource="{Binding Speakers}"
-                            IsVisible="{Binding HasSpeakers}">
+                            IsVisible="{Binding HasSpeakers}"
+                            ItemTemplate="{StaticResource EditableSpeakerChipTemplate}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
                     <WrapPanel ItemSpacing="7" LineSpacing="7" />
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:SpeakerViewModel">
-                    <Border Classes="speaker"
-                            Classes.chip0="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=0}"
-                            Classes.chip1="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=1}"
-                            Classes.chip2="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=2}"
-                            Classes.chip3="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=3}"
-                            Classes.chip4="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=4}"
-                            Classes.chip5="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=5}"
-                            Classes.chip6="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=6}"
-                            Classes.chip7="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=7}"
-                            ToolTip.Tip="{Binding Label}">
-                      <!-- LostFocus for the same reason as the Ask tab's: a name is redrawn when it
-                           is finished, not on every keystroke. -->
-                      <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                               PlaceholderText="{Binding Label}"
-                               MinWidth="72" />
-                    </Border>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
               </ItemsControl>
 
               <TextBlock Name="ExportRenameNotice" Classes="fine meta" MaxWidth="560"
@@ -1243,21 +1090,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <!-- ══ Ask ═══════════════════════════════════════════════════════════════════════════════
-           v2's tab, and the first surface in this application drawn in taro. Everything here is
-           that colour and nothing above it is, which is the whole of the generation rule: a
-           surface's colour says which product generation it belongs to.
-
-           Two thirds of it work. The recording plays, the transcript beside it is the pipeline's
-           own segments with their own times, and clicking one jumps there — none of which needs a
-           language model, which is the sequencing `docs/V2-ASK-THE-TRANSCRIPT.md` asks for.
-
-           The last third is drawn and covered. The chat panel is the shape the feature will take,
-           every control in it disabled, under a notice that says it is not built. That is a
-           deliberate exception to this window's own rule against shipping controls wired to
-           nothing: the rule exists so that nothing here fails silently, and a panel that says in
-           so many words what it cannot do is the opposite of a silent failure. What would break
-           the rule is a live-looking text box that swallows a question. -->
+      <!-- Ask uses the taro accent. -->
       <TabItem Header="Ask">
         <!-- A Panel, because the queue floats now. The base layer is the page — the recording,
              its words, the chat panel — and over it sit a scrim and the recordings drawer,
@@ -1467,34 +1300,13 @@
                    Absent entirely on a transcript nobody labelled, which is most of them: the
                    labelling pass is opt-in. -->
               <ItemsControl DockPanel.Dock="Top" Name="Voices" ItemsSource="{Binding Speakers}"
-                            IsVisible="{Binding HasSpeakers}" Margin="0,0,0,11">
+                            IsVisible="{Binding HasSpeakers}" Margin="0,0,0,11"
+                            ItemTemplate="{StaticResource EditableSpeakerChipTemplate}">
                 <ItemsControl.ItemsPanel>
                   <ItemsPanelTemplate>
                     <WrapPanel ItemSpacing="7" LineSpacing="7" />
                   </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:SpeakerViewModel">
-                    <Border Classes="speaker"
-                            Classes.chip0="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=0}"
-                            Classes.chip1="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=1}"
-                            Classes.chip2="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=2}"
-                            Classes.chip3="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=3}"
-                            Classes.chip4="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=4}"
-                            Classes.chip5="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=5}"
-                            Classes.chip6="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=6}"
-                            Classes.chip7="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=7}"
-                            ToolTip.Tip="{Binding Label}">
-                      <!-- LostFocus, so the transcript is not redrawn on every keystroke of a name
-                           being typed. Enter commits by moving focus off the box — see WireVoices
-                           in MainWindow.axaml.cs — because a field that only commits when you click
-                           somewhere else is a field people think did not work. -->
-                      <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                               PlaceholderText="{Binding Label}"
-                               MinWidth="72" />
-                    </Border>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
               </ItemsControl>
 
               <!-- What a name here is, and is not, said only once one has been given. -->
@@ -1719,13 +1531,6 @@
                 <!-- The suggestions, until the first question makes room for the conversation. -->
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,11,0,0"
                             IsVisible="{Binding !Chat.HasEntries}">
-                  <!-- The second sentence is the non-goals, where a user will look (R13 in the
-                       maintainer's plan): local-only and transient — two promises about what this
-                       panel does not do. The third promise that used to sit beside them, that the
-                       model never attributes speech, was withdrawn on 2026-08-30: AnswerPromptBuilder
-                       now labels the evidence and tells the model to use the transcript's names. The
-                       sentence that said so left on 2026-09-06, when every description the window
-                       draws was cut to two lines; tools/measure-lines is the ruler. -->
                   <TextBlock Classes="fine secondary" TextWrapping="Wrap"
                              Text="Ask a question or request a summary. Open a timestamp to compare an answer with the recording." />
                   <TextBlock Classes="fine meta" TextWrapping="Wrap"
@@ -1874,20 +1679,13 @@
                                   <TextBlock Classes="fine secondary" Text="{Binding QuoteCaveat}" TextWrapping="Wrap"
                                              IsVisible="{Binding QuoteCaveat, Converter={x:Static ObjectConverters.IsNotNull}}" />
                                   <ItemsControl ItemsSource="{Binding Citations}"
-                                                IsEnabled="{Binding $parent[DockPanel].((vm:AskViewModel)DataContext).CanPlay}">
+                                                IsEnabled="{Binding $parent[DockPanel].((vm:AskViewModel)DataContext).CanPlay}"
+                                                ItemTemplate="{StaticResource CitationChipTemplate}">
                                     <ItemsControl.ItemsPanel>
                                       <ItemsPanelTemplate>
                                         <WrapPanel ItemSpacing="5" LineSpacing="5" />
                                       </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                      <DataTemplate x:DataType="vm:CitationChipViewModel">
-                                        <Button Classes="chip" Content="{Binding Display}"
-                                                Command="{Binding SeekCommand}"
-                                                IsEnabled="{Binding IsResolved}"
-                                                ToolTip.Tip="{Binding Detail}" />
-                                      </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
                                   </ItemsControl>
                                 </StackPanel>
                               </DataTemplate>
@@ -1914,20 +1712,13 @@
                                   <!-- Disabled with the transport, exactly as the cue rows are: a
                                        chip that silently does nothing reads as broken. -->
                                   <ItemsControl ItemsSource="{Binding Citations}"
-                                                IsEnabled="{Binding $parent[DockPanel].((vm:AskViewModel)DataContext).CanPlay}">
+                                                IsEnabled="{Binding $parent[DockPanel].((vm:AskViewModel)DataContext).CanPlay}"
+                                                ItemTemplate="{StaticResource CitationChipTemplate}">
                                     <ItemsControl.ItemsPanel>
                                       <ItemsPanelTemplate>
                                         <WrapPanel ItemSpacing="5" LineSpacing="5" />
                                       </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                      <DataTemplate x:DataType="vm:CitationChipViewModel">
-                                        <Button Classes="chip" Content="{Binding Display}"
-                                                Command="{Binding SeekCommand}"
-                                                IsEnabled="{Binding IsResolved}"
-                                                ToolTip.Tip="{Binding Detail}" />
-                                      </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
                                   </ItemsControl>
                                 </StackPanel>
                               </DataTemplate>
@@ -2340,12 +2131,6 @@
               <TextBlock Classes="meta" TextWrapping="Wrap" MaxWidth="640" HorizontalAlignment="Left"
                          IsVisible="{Binding HasNemotronBackendMessage}"
                          Text="{Binding NemotronBackendMessage}" />
-              <!-- **The reference lines went on 2026-09-07**, at the maintainer's request. Advanced
-                   had named every control twice — once in English above it, once as the
-                   settings-file key, the CLI flag and the library name on a grey line beneath —
-                   and the second naming is what made the page read as jargon over prose. A reader
-                   here is changing a setting, not about to type its key somewhere else. The
-                   page's opening sentence promised them and was corrected with them. -->
               <!-- The graphics option's one-time preparation speaks here: what it is doing while it
                    runs, and what went wrong if it could not. Hidden the rest of the time rather
                    than left as an empty line, because a permanently reserved gap under a setting

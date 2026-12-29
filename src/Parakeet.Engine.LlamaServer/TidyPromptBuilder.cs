@@ -4,17 +4,8 @@ namespace Parakeet.Engine.LlamaServer;
 /// The one prompt the tidy sends, and the token cap it sends with it.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The instruction is a narrowing of the one measured on 2026-09-01 (docs/UNPROVEN.md, *Gemma 4
-/// E4B as a transcript tidy*): that one asked for a clean, readable rewrite — fillers, false
-/// starts, stutters and immediate repetitions out, punctuation and capitalisation fixed, every
-/// other word and the phrasing kept, nothing added — and the model still substituted one word in
-/// ~300. This one says in as many words that a word is never replaced, expanded, contracted or
-/// corrected, because the contract behind it will refuse the line if one is. <b>What the
-/// stronger wording buys is unmeasured</b>: the refusal rate under it is one of the numbers the
-/// WER-corpus run the tidy owes before shipping will produce, and until then the contract, not
-/// the prompt, is what keeps a substitution out of the transcript.
-/// </para>
+/// The prompt restricts proposed edits; reconstruction separately validates structural changes
+/// and permits eligible low-confidence word substitutions.
 /// <para>
 /// One line per request, the shape the opt-in was measured in: the system prompt is cached
 /// after the first request, so a request costs its own line's prefill plus its decode.

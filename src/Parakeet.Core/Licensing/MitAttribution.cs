@@ -8,9 +8,7 @@ namespace Parakeet.Core.Licensing;
 /// and the permission text — "the above copyright notice and this permission notice shall be
 /// included in all copies or substantial portions" — travel with the material. So this carries the
 /// copyright line and names the file the permission text ships in, which <c>Licences.targets</c>
-/// copies into every build output; a record that cannot be constructed without both cannot ship
-/// with a licence name and nothing behind it. The fourth licence shape in
-/// <see cref="Attributions"/>, added 2026-08-23 for the speech-detection graph.
+/// copies into every build output.
 /// </remarks>
 public sealed record MitAttribution : IModelAttribution
 {

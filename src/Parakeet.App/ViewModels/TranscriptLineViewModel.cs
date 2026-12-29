@@ -66,11 +66,6 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
     /// Whether the recording is inside this segment right now. Drives the highlight in the Ask
     /// tab, and is false everywhere else — nothing on the Transcribe tab is playing.
     /// </summary>
-    /// <remarks>
-    /// Observable, which is what makes this class an <see cref="ObservableObject"/> at all. The
-    /// rest of it is immutable and stays that way: a line's words and its times are a property of
-    /// the transcript, and only "is this the one being played" belongs to the moment.
-    /// </remarks>
     [ObservableProperty]
     private bool _isActive;
 
@@ -169,23 +164,11 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
     /// <summary>
     /// The voice this segment belongs to, or null on a transcript that was never labelled.
     /// </summary>
-    /// <remarks>
-    /// A reference rather than a copy of the name and the colour, and that is the whole of what
-    /// makes a speaker renameable. Every line of one speaker points at one
-    /// <see cref="SpeakerViewModel"/>, so the chip binds through it — <c>{Binding Voice.Name}</c> —
-    /// and a rename raises one notification that exactly those lines are listening to. Copied onto
-    /// each line instead, a rename would mean walking fifteen hundred rows to change four facts,
-    /// and the copies could drift apart.
-    /// </remarks>
+    /// <remarks>Bind through Voice.Name for live renames.</remarks>
     public SpeakerViewModel? Voice { get; }
 
     /// <summary>The speaker's name as the window shows it, or null on an unlabelled transcript.</summary>
-    /// <remarks>
-    /// Reads through <see cref="Voice"/> rather than holding a string, so it follows a rename. It
-    /// raises nothing of its own: a binding that needs to follow the name binds
-    /// <c>Voice.Name</c>, and one bound to this would draw once and never again. What it is for is
-    /// the tests and the exporters, which read it once.
-    /// </remarks>
+    /// <remarks>Reads the current name without raising its own notification.</remarks>
     public string? Speaker => Voice?.Name;
 
     public string Text { get; }
@@ -247,12 +230,6 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
     /// <summary>
     /// Which of the eight chip styles this speaker gets, or -1 when there is no speaker.
     /// </summary>
-    /// <remarks>
-    /// Eight since 2026-08-27 — the four-speaker ceiling was the retired ONNX diariser's, and the
-    /// pyannote pipeline that replaced it has no cap, so a ninth speaker wraps back to the first
-    /// style (see <see cref="JobViewModel"/>). The index is assigned in order of first appearance
-    /// in the transcript, which is also the order the diariser numbers speakers in.
-    /// </remarks>
     public int Chip => Voice?.Chip ?? -1;
 
     public bool HasSpeaker => Voice is not null;

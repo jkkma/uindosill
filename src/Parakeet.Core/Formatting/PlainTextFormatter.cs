@@ -30,7 +30,6 @@ public sealed class PlainTextFormatter : ITranscriptFormatter
                 builder.Append('[').Append(Timecode.ToClock(segment.Start)).Append("] ");
             }
 
-            // "Speaker 1: " when a labeller ran; nothing when it did not, so the output is unchanged.
             if (segment.Speaker is { } speaker)
             {
                 builder.Append(speaker).Append(": ");

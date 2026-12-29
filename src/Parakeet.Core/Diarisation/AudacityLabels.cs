@@ -89,7 +89,7 @@ public static class AudacityLabels
             {
                 Start = SpeakerTurns.FromSeconds(start),
                 End = SpeakerTurns.FromSeconds(end),
-                Speaker = SanitiseSpeaker(speaker),
+                Speaker = RttmFile.SanitiseSpeaker(speaker),
             });
         }
 
@@ -103,13 +103,6 @@ public static class AudacityLabels
             LabelsMerged = labels.Count - merged.Count,
         };
     }
-
-    /// <summary>
-    /// RTTM separates fields on whitespace, so a speaker called "Host A" would come back as two
-    /// fields. Interior whitespace becomes underscores; nothing else about the name is touched.
-    /// </summary>
-    internal static string SanitiseSpeaker(string speaker) =>
-        string.Join('_', speaker.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static double ParseSeconds(string field, int lineNumber, string what)
     {

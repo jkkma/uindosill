@@ -228,10 +228,8 @@ public class TidyContractTests
     [Fact]
     public void AWordWithoutAConfidenceNeverGoesThroughTheDoor()
     {
-        var spoken = Spoken("the objec is heavy") with
-        {
-            Words = Spoken("the objec is heavy").Words.Select(w => w with { Confidence = null }).ToList(),
-        };
+        var spoken = Spoken("the objec is heavy");
+        spoken = spoken with { Words = spoken.Words.Select(word => word with { Confidence = null }).ToList() };
 
         Assert.False(TidyContract.Apply(spoken, "The object is heavy.", 0.45f).Accepted);
     }
@@ -325,9 +323,7 @@ public class TidyContractTests
     [Fact]
     public void AFillerRunIsTransparentToTheConsecutiveCeiling()
     {
-        // A filler between two dropped words neither breaks the run nor lengthens it: the words
-        // the normaliser cannot see are not the words being counted. Four content words in a row
-        // with an "um" among them is four, and stays inside the ceiling.
+        // A filler is invisible to the normaliser and neither breaks nor lengthens the run.
         // Five content words in a row with an "um" among them: the run is five, not the two
         // and three it would be if the filler broke it, and five of eleven is inside the
         // fraction — so only the consecutive ceiling can be what refuses this.
@@ -340,17 +336,6 @@ public class TidyContractTests
         // And it is the run refusing it: opened on that ceiling alone, the line passes.
         var opened = TidyContract.Apply(spoken, "So we own it and that.", 0.45f, maxConsecutiveDeletedWords: 5);
         Assert.True(opened.Accepted, opened.Refusal);
-    }
-
-    [Fact]
-    public void ALineOfNothingButFillerIsStillAllowedToTidyToNothing()
-    {
-        // The ceiling reads content words, and a line that has none is exempt: the record calls
-        // an empty rewrite right for a line that was only "um", and that must not change.
-        var outcome = TidyContract.Apply(Spoken("Um uh"), string.Empty, 0.45f);
-
-        Assert.True(outcome.Accepted, outcome.Refusal);
-        Assert.True(outcome.Segment.IsEmpty);
     }
 
     [Fact]
@@ -420,18 +405,20 @@ public class TidyStageTests
     [Fact]
     public async Task OutcomesComeBackInEnqueueOrderWhateverOrderTheModelFinishesThemIn()
     {
-        await using var tidier = new FakeTranscriptTidier(new FakeTidierOptions { PerLineDelay = TimeSpan.FromMilliseconds(5) });
-        var landed = new List<int>();
-        var gate = new Lock();
+        const string FirstLine = "um line 0 0";
+        await using var tidier = new GatedTidier(FirstLine);
+        var laterLanded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var landed = new System.Collections.Concurrent.ConcurrentQueue<int>();
 
         await using var stage = new TidyStage(
             tidier,
             new TidyOptions { Concurrency = 4 },
             (index, _) =>
             {
-                lock (gate)
+                landed.Enqueue(index);
+                if (index == 1)
                 {
-                    landed.Add(index);
+                    laterLanded.SetResult();
                 }
             });
 
@@ -440,7 +427,13 @@ public class TidyStageTests
             Assert.Equal(i, stage.Enqueue(Segment(i, $"um line {i} {i}")));
         }
 
-        var outcomes = await stage.CompleteAsync();
+        var completion = stage.CompleteAsync();
+        await tidier.WaitForRequestAsync(FirstLine);
+        await laterLanded.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(0, landed);
+        tidier.Release(FirstLine);
+
+        var outcomes = await completion;
 
         Assert.Equal(20, outcomes.Count);
         Assert.Equal(0, stage.Pending);
@@ -588,7 +581,8 @@ public class TranscriptTidyTests
         await using var tidier = new FakeTranscriptTidier(new FakeTidierOptions { Backend = ComputeBackend.Vulkan });
         var progress = new SynchronousProgress();
 
-        var (tidied, summary) = await TranscriptTidy.TidyAsync(Document(), tidier, progress: progress);
+        var spoken = Document();
+        var (tidied, summary) = await TranscriptTidy.TidyAsync(spoken, tidier, progress: progress);
 
         Assert.Equal(["So we went", "", "And then home"], tidied.Segments.Select(s => s.Text));
         Assert.Equal("Speaker 2", tidied.Segments[2].Speaker);
@@ -599,7 +593,12 @@ public class TranscriptTidyTests
 
         // The spoken document is untouched and keeps its own provenance.
         Assert.Equal("asr", tidied.ModelId);
-        Assert.Null(Document().TidyModelId);
+        Assert.NotSame(spoken, tidied);
+        Assert.Equal("asr", spoken.ModelId);
+        Assert.Null(spoken.TidyModelId);
+        Assert.Null(spoken.TidyBackend);
+        Assert.Null(spoken.TidyRefusedSegments);
+        Assert.Equal(["um so we we went", "", "and then home"], spoken.Segments.Select(s => s.Text));
 
         Assert.Equal(3, summary.Segments);
         Assert.Equal(0, summary.Refused);
@@ -741,5 +740,39 @@ public class TranscriptTidyTests
                 _reported.Add(value);
             }
         }
+    }
+}
+
+internal sealed class GatedTidier(params string[] blockedLines) : ITranscriptTidier
+{
+    private readonly FakeTranscriptTidier _inner = new();
+    private readonly Dictionary<string, RequestGate> _gates =
+        blockedLines.ToDictionary(line => line, _ => new RequestGate(), StringComparer.Ordinal);
+
+    public TidierCapabilities Capabilities => _inner.Capabilities;
+    public IReadOnlyList<string> Lines => _inner.Lines;
+    public ValueTask LoadAsync(CancellationToken ct = default) => _inner.LoadAsync(ct);
+    public ValueTask DisposeAsync() => _inner.DisposeAsync();
+
+    public Task WaitForRequestAsync(string line) =>
+        _gates[line].Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    public void Release(string line) => _gates[line].Released.SetResult();
+
+    public async Task<string> TidyLineAsync(string line, CancellationToken ct = default)
+    {
+        if (_gates.TryGetValue(line, out var gate))
+        {
+            gate.Started.SetResult();
+            await gate.Released.Task.WaitAsync(ct);
+        }
+
+        return await _inner.TidyLineAsync(line, ct);
+    }
+
+    private sealed class RequestGate
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

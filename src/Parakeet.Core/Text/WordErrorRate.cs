@@ -1,9 +1,3 @@
-// Compiled twice, like WordAlignment.cs: by Parakeet.Core, and by `Add-Type -Path` from the
-// scripts. Own usings, own `#nullable enable`, BCL only, nothing else from Parakeet.Core.
-#nullable enable
-using System;
-using System.Collections.Generic;
-
 namespace Parakeet.Core.Text;
 
 /// <summary>

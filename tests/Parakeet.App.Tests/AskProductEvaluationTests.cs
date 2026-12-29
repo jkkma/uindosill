@@ -309,8 +309,7 @@ public sealed class AskProductEvaluationTests
             if (request.SummaryStage == SummaryStage.Section)
             {
                 var first = request.Evidence[0].CitationId;
-                var sourceIds = LabelledSummaryFacts.Where(fact => request.Evidence.Any(window =>
-                    window.FirstSegment <= fact.Segment && fact.Segment <= window.LastSegment)).ToArray();
+                var sourceIds = MatchingFacts().ToArray();
                 // Fail the section containing the middle fact for Continue. This leaves usable
                 // earlier notes to preserve and a required fact to lose with the omitted section.
                 var firstFault = !_badSectionServed && (!turn.ContinueSummary
@@ -330,12 +329,13 @@ public sealed class AskProductEvaluationTests
 
             if (request.SummaryStage is SummaryStage.Reduction or SummaryStage.Synthesis)
             {
-                return string.Join('\n', LabelledSummaryFacts.Where(fact =>
-                    request.Evidence.Any(window => window.FirstSegment <= fact.Segment && fact.Segment <= window.LastSegment))
-                    .Select(fact => $"- {fact.Text} [S{fact.Segment}]"));
+                return string.Join('\n', MatchingFacts().Select(fact => $"- {fact.Text} [S{fact.Segment}]"));
             }
 
             return (_broader ? turn.BroaderScripted : turn.Scripted) ?? AnswerParser.AbstainSentinel;
+
+            IEnumerable<(int Segment, string Text)> MatchingFacts() => LabelledSummaryFacts.Where(fact =>
+                request.Evidence.Any(window => window.FirstSegment <= fact.Segment && fact.Segment <= window.LastSegment));
         }
 
         private static readonly (int Segment, string Text)[] LabelledSummaryFacts =

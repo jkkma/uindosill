@@ -93,25 +93,8 @@ Set-StrictMode -Version Latest
 # writes has a comma in its name — outputs are named after the audio file's stem.
 $Candidates = @($Candidates | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 
-# ── the distance itself ─────────────────────────────────────────────────────────────────────────
-#
-# WordAlignment.Distance: two rows rather than the full matrix, because only the distance is wanted
-# here, not the edit script. The source files are written to compile standalone — BCL only, nothing
-# else from Parakeet.Core — precisely so this works. Add-Type refuses to load a type name twice
-# into one session, which is what the catch is for; the cost is that a session that has already
-# loaded the types keeps the version it loaded first.
-
-$textSources = @('WordAlignment.cs', 'TranscriptNormalizer.cs') |
-    ForEach-Object { Join-Path $PSScriptRoot '..' 'src' 'Parakeet.Core' 'Text' $_ }
-foreach ($source in $textSources) {
-    if (-not (Test-Path -LiteralPath $source)) { throw "Alignment source not found: $source" }
-}
-try {
-    Add-Type -Path $textSources -ErrorAction Stop | Out-Null
-}
-catch {
-    if (-not ('Parakeet.Core.Text.WordAlignment' -as [type])) { throw }
-}
+# WordAlignment.Distance uses two rows because this script only needs the edit distance.
+. (Join-Path $PSScriptRoot 'text-alignment.ps1')
 
 # ── reading transcripts ─────────────────────────────────────────────────────────────────────────
 
@@ -154,19 +137,12 @@ function Get-Tokens {
     return [PSCustomObject]@{ Mode = 'text'; Tokens = $tokens }
 }
 
-# Lower-cased, letters and digits only, empties dropped — TranscriptNormalizer.AlphanumericTokens,
-# which is this script's original rule moved into the shared source unchanged, so every figure
-# docs/UNPROVEN.md quotes from here still reproduces.
-function ConvertTo-Normalised {
-    param([string[]] $Tokens)
-    return , ([string[]] [Parakeet.Core.Text.TranscriptNormalizer]::AlphanumericTokens($Tokens))
-}
-
 # ── report ──────────────────────────────────────────────────────────────────────────────────────
 
+# AlphanumericTokens preserves the normalization used for the figures in docs/UNPROVEN.md.
 $referenceRead = Get-Tokens -Path $Reference
 $referenceRaw = [string[]] $referenceRead.Tokens
-$referenceNormalised = ConvertTo-Normalised -Tokens $referenceRaw
+[string[]] $referenceNormalised = [Parakeet.Core.Text.TranscriptNormalizer]::AlphanumericTokens($referenceRaw)
 
 Write-Host ''
 Write-Host ("reference  {0}" -f (Resolve-Path -LiteralPath $Reference).Path) -ForegroundColor Cyan
@@ -179,7 +155,7 @@ Write-Host ("{0,-34} {1,10} {2,10} {3,9} {4,10} {5,9}" -f
 foreach ($path in $Candidates) {
     $read = Get-Tokens -Path $path
     $raw = [string[]] $read.Tokens
-    $normalised = ConvertTo-Normalised -Tokens $raw
+    [string[]] $normalised = [Parakeet.Core.Text.TranscriptNormalizer]::AlphanumericTokens($raw)
 
     if ($read.Mode -ne $referenceRead.Mode) {
         Write-Host ''

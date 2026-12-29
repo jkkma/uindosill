@@ -49,15 +49,7 @@ internal static class WindowFrame
     /// <summary>
     /// Squares off the corners of the window with the given handle.
     /// </summary>
-    /// <remarks>
-    /// The design specifies a square window, and on Windows 11 that is not something a toolkit can
-    /// simply draw: the compositor rounds top-level windows on its own terms, outside the client
-    /// area. What makes square reachable is that DWM takes a corner <em>preference</em> rather than
-    /// a radius, and one of its values is do-not-round. The earlier 12&#160;px version of this
-    /// design was unreachable for the mirror-image reason — an arbitrary radius is not on the menu.
-    /// Confirmed working on Windows 11: the preference reads back as set, and the window draws
-    /// square.
-    /// </remarks>
+    /// <remarks>DWM requires a created window handle and exposes corner preferences.</remarks>
     /// <returns>True when DWM accepted the preference.</returns>
     internal static bool MakeSquare(nint handle)
     {
@@ -71,11 +63,7 @@ internal static class WindowFrame
             var preference = DoNotRound;
             return DwmSetWindowAttribute(handle, WindowCornerPreference, ref preference, sizeof(int)) == 0;
         }
-        catch (DllNotFoundException)
-        {
-            return false;
-        }
-        catch (EntryPointNotFoundException)
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
         {
             return false;
         }
@@ -85,20 +73,8 @@ internal static class WindowFrame
     /// Asks the compositor for the standard window shadow.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// A window with <c>WindowDecorations="None"</c> has no frame, and on Windows no frame means no
-    /// shadow: the application ends wherever its own white pixels stop, which against a light
-    /// desktop is nowhere the eye can find. That was the complaint this exists to answer — there
-    /// was no delimiter showing where the app ended.
-    /// </para>
-    /// <para>
-    /// Extending the frame one pixel into the client area is the documented way to get the shadow
-    /// back on a custom-chrome window. The pixel itself is drawn over by the content; what it buys
-    /// is the compositor treating this as a framed window again, which is what puts the drop shadow
-    /// around it. The design's own four-layer shadow cannot be reproduced exactly — DWM draws the
-    /// one it draws — so what ships is the platform's, and the 1px border inside the window is what
-    /// carries the design's edge.
-    /// </para>
+    /// Extending the frame one pixel into the client area restores the compositor shadow under
+    /// custom chrome. The native window handle must already exist.
     /// </remarks>
     /// <returns>True when DWM accepted the call.</returns>
     internal static bool GiveShadow(nint handle)
@@ -113,11 +89,7 @@ internal static class WindowFrame
             var margins = new Margins { Left = 1, Right = 1, Top = 1, Bottom = 1 };
             return DwmExtendFrameIntoClientArea(handle, ref margins) == 0;
         }
-        catch (DllNotFoundException)
-        {
-            return false;
-        }
-        catch (EntryPointNotFoundException)
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
         {
             return false;
         }

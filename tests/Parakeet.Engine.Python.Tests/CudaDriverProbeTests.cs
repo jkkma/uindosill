@@ -25,16 +25,6 @@ namespace Parakeet.Engine.Python.Tests;
 public class CudaDriverProbeTests
 {
     [Fact]
-    public void ItAnswersRatherThanThrowing()
-    {
-        // No assertion on which answer: this suite runs on CI without a card, on the maintainer's
-        // desktop with one, and on a laptop with an AMD iGPU, and all three are correct outcomes.
-        var driver = CudaDriverProbe.Describe();
-
-        Assert.NotNull(driver);
-    }
-
-    [Fact]
     public void OnlyAPresentDriverReportsDevices()
     {
         // The invariant the caller relies on to decide whether to offer a 1.8 GB download: a count

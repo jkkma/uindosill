@@ -59,14 +59,8 @@ public sealed class CudaPackException : Exception
 /// Downloads the CUDA pack, assembles it, and puts it where <see cref="PythonRuntime"/> looks.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>The download is <see cref="ModelInstaller"/>'s and deliberately not this class's.</b> Fetching
-/// several pinned files with per-file resume, per-file digests, a staging directory and an
-/// all-or-nothing move is a problem this repository has already solved once, over an entry of nine
-/// files; writing it again for four would be two implementations of resume to keep correct. What is
-/// here is only what a pack needs and a model does not: concatenation, a whole-archive digest, an
-/// unzip, and a destination outside the model store.
-/// </para>
+/// <para><see cref="ModelInstaller"/> downloads pinned parts. This installer verifies and joins
+/// them, extracts into private staging, and publishes the pack outside the model store.</para>
 /// <para>
 /// <b>Two staging directories, for two different atomicity questions.</b> The installer stages the
 /// parts and moves them into <see cref="PartsDirectoryName"/>; this stages the *unpacked* tree and
@@ -127,12 +121,7 @@ public sealed class CudaPackInstaller
     }
 
     /// <summary>
-    /// Whether the pack is already installed, whole, at the destination this installer would
-    /// write to. The health check rather than the marker, and in both askers for one reason: a
-    /// pack the resolver would skip as damaged must read as not-installed here, or the button
-    /// that could repair it stays hidden and the install that could repair it returns early —
-    /// which was the trap until 2026-08-29, with no way out short of deleting the directory by
-    /// hand.
+    /// A damaged pack reads as unavailable so the user can repair it by reinstalling.
     /// </summary>
     public static bool IsInstalled(string destinationRoot) =>
         PythonRuntime.IsCudaPackHealthy(
@@ -174,13 +163,7 @@ public sealed class CudaPackInstaller
                 "so there is nothing to verify the download against. It is not installed by default.");
         }
 
-        // Healthy, not merely marked: a tree whose torch/lib an interrupted delete or a
-        // quarantine gutted still carries torch/__init__.py, and the marker alone made that
-        // state permanent — this early return reported it installed, so re-running the install
-        // changed nothing while the resolver kept putting the broken tree in front of the
-        // bundle. A damaged pack now falls through to a full reinstall; Unpack replaces the
-        // destination wholesale from a verified, staged tree, and refuses with a sentence when
-        // the damaged one cannot be removed.
+        // A marker can survive missing torch libraries; only a healthy pack may skip reinstall.
         var destination = Path.Combine(destinationRoot, PythonRuntime.CudaPackDirectoryName);
         if (PythonRuntime.IsCudaPackHealthy(destination))
         {
@@ -194,7 +177,6 @@ public sealed class CudaPackInstaller
             return destination;
         }
 
-        // ---- The parts, fetched by the machinery that already knows how to resume one.
         var descriptor = manifest.AsDescriptor();
         await _installer.InstallAsync(
             descriptor,
@@ -229,7 +211,7 @@ public sealed class CudaPackInstaller
         }
 
         progress?.Report(new CudaPackProgress { Phase = CudaPackPhase.Finishing });
-        TryDeleteDirectory(partsDirectory);
+        PythonBundleInstaller.TryDeleteDirectory(partsDirectory);
 
         return destination;
     }
@@ -351,12 +333,7 @@ public sealed class CudaPackInstaller
             ZipFile.ExtractToDirectory(archive, staging, overwriteFiles: true);
             ct.ThrowIfCancellationRequested();
 
-            // Healthy, not merely marked, and for a different reason than the install's own
-            // early return: the installed-state question moved to the health check on
-            // 2026-08-29, so a staged tree that carries the marker but no torch/lib would move
-            // into place and immediately read as not installed — the button re-offered, the
-            // early return never firing, and every press re-downloading gigabytes into the same
-            // loop. A bad archive is one loud refusal instead.
+            // Refuse unhealthy staging so a successful install is immediately usable.
             if (!PythonRuntime.IsCudaPackHealthy(staging))
             {
                 throw new CudaPackException(
@@ -370,7 +347,7 @@ public sealed class CudaPackInstaller
             // its failure is asked about rather than discovered as the rename's raw IOException: a
             // damaged pack somebody's handle is holding open cannot be replaced, and the sentence
             // should say so.
-            TryDeleteDirectory(destination);
+            PythonBundleInstaller.TryDeleteDirectory(destination);
             if (Directory.Exists(destination))
             {
                 throw new CudaPackException(
@@ -383,7 +360,7 @@ public sealed class CudaPackInstaller
         }
         catch
         {
-            TryDeleteDirectory(staging);
+            PythonBundleInstaller.TryDeleteDirectory(staging);
             throw;
         }
     }
@@ -392,31 +369,11 @@ public sealed class CudaPackInstaller
     {
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            File.Delete(path);
         }
         catch (IOException)
         {
             // A leftover in a directory the next install rebuilds is not worth failing over.
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
         }
         catch (UnauthorizedAccessException)
         {

@@ -171,14 +171,12 @@ public static class PackagingIdentity
             }
 
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            var count = 0;
             var hasExecutable = false;
             var hasChannel = false;
             var hasMissingFile = false;
 
             while (reader.ReadLine() is { } line)
             {
-                count++;
                 if (!TryValidatePayloadEntry(root, line, out var existsOnDisk))
                 {
                     return "The installation file manifest is invalid.";
@@ -199,7 +197,7 @@ public static class PackagingIdentity
                 }
             }
 
-            if (count == 0 || !hasExecutable || !hasChannel)
+            if (!hasExecutable || !hasChannel)
             {
                 return "The installation file manifest is incomplete.";
             }
@@ -254,7 +252,6 @@ public static class PackagingIdentity
             var expectDirectory = i < parts.Length - 1;
             if (!Path.Exists(current))
             {
-                existsOnDisk = false;
                 return true;
             }
 

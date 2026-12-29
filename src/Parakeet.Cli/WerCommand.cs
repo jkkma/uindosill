@@ -24,40 +24,13 @@ internal static partial class WerCommand
 
     public static int Run(CliContext context, ParsedCommandLine parsed)
     {
-        var referencePath = parsed.Value("reference");
-        var referenceDirectory = parsed.Value("reference-dir");
-        if (string.IsNullOrEmpty(referencePath) == string.IsNullOrEmpty(referenceDirectory))
+        if (!CliInputs.TryResolveScoringReferences(context, parsed,
+                "wer needs exactly one of --reference <file> (one human transcript, scored against every " +
+                "hypothesis) or --reference-dir <dir> (a reference per hypothesis, matched by file stem).",
+                "wer needs at least one hypothesis: a transcript .json or .txt this tool wrote.",
+                out var referencePath, out var referenceDirectory))
         {
-            context.WriteError("wer needs exactly one of --reference <file> (one human transcript, scored against every " +
-                               "hypothesis) or --reference-dir <dir> (a reference per hypothesis, matched by file stem).");
             return ExitCodes.UsageError;
-        }
-
-        if (referencePath is { Length: > 0 } && !File.Exists(referencePath))
-        {
-            context.WriteError($"Reference not found: {referencePath}");
-            return ExitCodes.UsageError;
-        }
-
-        if (referenceDirectory is { Length: > 0 } && !Directory.Exists(referenceDirectory))
-        {
-            context.WriteError($"Reference directory not found: {referenceDirectory}");
-            return ExitCodes.UsageError;
-        }
-
-        if (parsed.Positionals.Count == 0)
-        {
-            context.WriteError("wer needs at least one hypothesis: a transcript .json or .txt this tool wrote.");
-            return ExitCodes.UsageError;
-        }
-
-        foreach (var hypothesisPath in parsed.Positionals)
-        {
-            if (!File.Exists(hypothesisPath))
-            {
-                context.WriteError($"Hypothesis not found: {hypothesisPath}");
-                return ExitCodes.UsageError;
-            }
         }
 
         var show = 0;
@@ -120,7 +93,8 @@ internal static partial class WerCommand
             {
                 var nlp = format == "nlp" || (format == "auto" && Path.GetExtension(path).Equals(".nlp", StringComparison.OrdinalIgnoreCase));
                 var text = ReadReference(path, nlp);
-                reference = new Reference(path, Normalise(text), Raw(text));
+                var normalised = Normalise(text);
+                reference = new Reference(path, normalised, keepPunctuation ? normalised : Raw(text));
                 references.Add(path, reference);
             }
 
@@ -145,7 +119,7 @@ internal static partial class WerCommand
             var reference = LoadReference(referenceForThis);
             var hypothesis = ReadHypothesis(hypothesisPath);
             var normalised = Normalise(hypothesis);
-            var raw = Raw(hypothesis);
+            var raw = keepPunctuation ? normalised : Raw(hypothesis);
 
             // Aligned once. The edit script is what --show renders, and the counts come off the
             // same alignment rather than a second one — on eleven hours of transcript that matters,
@@ -156,7 +130,8 @@ internal static partial class WerCommand
                 reference.Normalised.Length, normalised.Length,
                 summary.Substitutions, summary.Deletions, summary.Insertions, unit);
 
-            results.Add(new Scored(hypothesisPath, reference, scoredNormalised, ScoreRaw(reference.Raw, raw), ops, normalised));
+            var scoredRaw = keepPunctuation ? scoredNormalised : ScoreRaw(reference.Raw, raw);
+            results.Add(new Scored(hypothesisPath, reference, scoredNormalised, scoredRaw, ops, normalised));
         }
 
         var total = ErrorCounts.Sum(results.Select(r => r.Normalised), unit);
@@ -355,7 +330,6 @@ internal static partial class WerCommand
         // token|speaker|ts|endTs|punctuation|case|tags|wer_tags, and the files' own
         // token|speaker|ts|endTs|punctuation|prepunctuation|case|tags. Reading by name serves both.
         var builder = new StringBuilder(content.Length);
-        var tokenColumn = -1;
         var punctuationColumn = -1;
         var prepunctuationColumn = -1;
         var first = true;
@@ -377,7 +351,6 @@ internal static partial class WerCommand
                 }
 
                 var names = line.Split('|');
-                tokenColumn = Array.IndexOf(names, "token");
                 punctuationColumn = Array.IndexOf(names, "punctuation");
                 prepunctuationColumn = Array.IndexOf(names, "prepunctuation");
                 continue;
@@ -394,7 +367,7 @@ internal static partial class WerCommand
                 builder.Append(columns[prepunctuationColumn]);
             }
 
-            builder.Append(columns[tokenColumn]);
+            builder.Append(columns[0]);
             if (punctuationColumn >= 0 && punctuationColumn < columns.Length)
             {
                 builder.Append(columns[punctuationColumn]);
@@ -444,14 +417,13 @@ internal static partial class WerCommand
                 var op = ops[k];
                 var refWord = op.ReferenceIndex >= 0 ? reference[op.ReferenceIndex] : "";
                 var hypWord = op.HypothesisIndex >= 0 ? hypothesis[op.HypothesisIndex] : "";
-                var width = Math.Max(refWord.Length, hypWord.Length);
                 if (op.Kind != AlignmentOpKind.Match)
                 {
                     refWord = op.ReferenceIndex >= 0 ? refWord.ToUpperInvariant() : "*";
                     hypWord = op.HypothesisIndex >= 0 ? hypWord.ToUpperInvariant() : "*";
-                    width = Math.Max(refWord.Length, hypWord.Length);
                 }
 
+                var width = Math.Max(refWord.Length, hypWord.Length);
                 referenceLine.Append(refWord.PadRight(width)).Append(' ');
                 hypothesisLine.Append(hypWord.PadRight(width)).Append(' ');
             }

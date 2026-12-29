@@ -1,6 +1,4 @@
 using System.Text.Json;
-using Parakeet.Audio;
-using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
 
@@ -11,66 +9,10 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class TidyUnitOptionsTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-cli-tidy")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-cli-tidy");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string WriteWav(string name, params (double Seconds, bool Loud)[] parts)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new List<float>();
-            var random = new Random(11);
-
-            foreach (var (seconds, loud) in parts)
-            {
-                var count = (int)(seconds * rate);
-                for (var i = 0; i < count; i++)
-                {
-                    samples.Add(loud
-                        ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate))
-                        : (float)(random.NextDouble() * 0.001 - 0.0005));
-                }
-            }
-
-            WavWriter.WriteFile(path, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(samples), rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, params (double Seconds, bool Loud)[] parts) =>
+            CliWavFixture.WriteMultipart(Path_(name), parts);
     }
 
     [Fact]
@@ -101,13 +43,14 @@ public class TidyUnitOptionsTests
 
         var transcriptDone = root.GetProperty("transcriptCompleteSec").GetDouble();
         var tidyDone = root.GetProperty("tidyCompleteSec").GetDouble();
-        Assert.True(tidyDone >= transcriptDone, "under the pass shape the tidy starts after the transcript is complete");
+        Assert.True(tidyDone >= transcriptDone, "under the pass shape the tidy completes after the transcript");
 
         var requests = root.GetProperty("requests").EnumerateArray().ToList();
         Assert.Equal(units, requests.Count);
         Assert.All(requests, r =>
         {
             Assert.True(r.GetProperty("enqueuedSec").GetDouble() >= transcriptDone - 0.001);
+            Assert.True(r.GetProperty("startedSec").GetDouble() >= transcriptDone - 0.001);
             Assert.True(r.GetProperty("landedSec").GetDouble() >= r.GetProperty("startedSec").GetDouble());
             Assert.True(r.GetProperty("accepted").GetBoolean());
         });

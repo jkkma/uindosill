@@ -47,12 +47,6 @@ public sealed record TranslationRequest
     /// <paramref name="targetToken"/> — or marking none, when the translator declares it reads no
     /// token by passing null.
     /// </summary>
-    /// <remarks>
-    /// A blank token is refused rather than defaulted. Defaulting it would produce a source string
-    /// that looks right, decodes without complaint and comes back in the wrong language, which is
-    /// the exact failure the token exists to prevent. Null is not blank: it is what a
-    /// single-direction checkpoint's capabilities carry, and the only way to get a bare source.
-    /// </remarks>
     public static IReadOnlyList<TranslationRequest> Build(
         IReadOnlyList<TranscriptSegment> segments,
         TranslationOptions options,
@@ -96,21 +90,12 @@ public sealed record TranslationRequest
     /// compound number words turned into digits.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The rewrite is here, at the one funnel every source string passes through, for the same
-    /// reason the target token is: something a translator is trusted to remember is something a
-    /// translator will one day forget. <see cref="GermanNumberWords"/> says why it is needed — the
-    /// recogniser writes a spoken year as <c>neunzehnhundertneunundzwanzig</c> and the translator
-    /// turns it into a century — and why it is safe to run without knowing the source language.
-    /// </para>
-    /// <para>
     /// It is unconditional rather than a flag, because it is measured to be a no-op on anything
     /// that is not a German compound: over all 25 FLEURS <c>test</c> configs — 20,146 rows, 8,499
     /// distinct sentences, every language the catalogue claims — it changed nothing. That check is
     /// <c>GermanNumberWordsTests.ItChangesNothingInFleursWrittenText</c> and it is re-runnable, so
     /// the claim that the shipping path still sends the translator the sentences the published
     /// chrF++ figures describe is a test rather than a memory.
-    /// </para>
     /// </remarks>
     public static string Mark(string text, string? targetToken)
     {
@@ -133,10 +118,6 @@ public sealed record TranslationRequest
         return targetToken is null || source.StartsWith(targetToken, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Null means the checkpoint reads no token and is allowed; blank means somebody forgot one
-    /// and is not.
-    /// </summary>
     private static void RequireTokenOrNone(string? targetToken)
     {
         if (targetToken is not null && string.IsNullOrWhiteSpace(targetToken))

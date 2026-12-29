@@ -52,10 +52,14 @@ public sealed class ParityFixtureTests
         // which reads as "this machine is wrong" when what is wrong is the fixture.
         foreach (var (sourcesFile, referenceFile) in FixtureFiles)
         {
-            var sources = Read(sourcesFile).GetProperty("sources").GetArrayLength();
-            var translations = Read(referenceFile).GetProperty("translations").GetArrayLength();
+            var sources = Read(sourcesFile).GetProperty("sources").EnumerateArray().ToArray();
+            var translations = Read(referenceFile).GetProperty("translations").EnumerateArray().ToArray();
 
-            Assert.True(sources == translations, $"{sourcesFile}: {sources} sources against {translations} translations");
+            Assert.NotEmpty(sources);
+            Assert.True(sources.Length == translations.Length,
+                $"{sourcesFile}: {sources.Length} sources against {translations.Length} translations");
+            Assert.All(sources, source => Assert.False(string.IsNullOrWhiteSpace(source.GetString()), sourcesFile));
+            Assert.All(translations, translation => Assert.False(string.IsNullOrWhiteSpace(translation.GetString()), referenceFile));
         }
     }
 
@@ -115,6 +119,7 @@ public sealed class ParityFixtureTests
         // check depend on file order; and a fixture whose token disagrees with the catalogue's
         // entry for the same family would hold a provider to sources the product never sends.
         var seen = new Dictionary<int, string>();
+        var families = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var (sourcesFile, _) in FixtureFiles)
         {
@@ -124,6 +129,7 @@ public sealed class ParityFixtureTests
 
             Assert.False(seen.TryGetValue(vocabSize, out var other), $"{sourcesFile} and {other} both claim a vocabulary of {vocabSize}");
             seen[vocabSize] = sourcesFile;
+            families.Add(family);
 
             var entry = Assert.Single(ModelCatalog.Default.TranslationModels, m => m.Family == family);
             var declared = fixture.GetProperty("targetToken").ValueKind == JsonValueKind.String
@@ -133,6 +139,8 @@ public sealed class ParityFixtureTests
         }
 
         Assert.Equal(ModelCatalog.Default.TranslationModels.Count, seen.Count);
+        Assert.Equal(ModelCatalog.Default.TranslationModels.Select(model => model.Family).Order(StringComparer.Ordinal),
+            families.Order(StringComparer.Ordinal));
     }
 
     private static JsonElement TokenizerFixture { get; } = Read("tests", "fixtures", "translation", "marian-tokenizer.json");
@@ -156,18 +164,6 @@ public sealed class ParityFixtureTests
         return document.RootElement.Clone();
     }
 
-    private static string RepositoryRoot
-    {
-        get
-        {
-            var directory = new DirectoryInfo(AppContext.BaseDirectory);
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Uindosill.slnx")))
-            {
-                directory = directory.Parent;
-            }
-
-            return directory?.FullName
-                ?? throw new DirectoryNotFoundException($"No Uindosill.slnx above {AppContext.BaseDirectory}.");
-        }
-    }
+    private static string RepositoryRoot => TestPaths.FindRepositoryRoot()
+        ?? throw new DirectoryNotFoundException($"No Uindosill.slnx above {AppContext.BaseDirectory}.");
 }

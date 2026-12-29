@@ -9,15 +9,8 @@ namespace Parakeet.Core.Translation;
 /// flagged rather than left to be believed.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Dates and figures are what a listener checks a transcript for, and they are where a cascade of
-/// two models meets worst: the recogniser writes a year the way it was said and the translator, not
-/// having seen that spelling, produces fluent English with a different number in it or with none.
-/// <c>GermanNumberWords</c> repairs one shape of that, in one language, before the translator reads
-/// anything. This is the other half and it needs no per-language grammar at all: **if the source
-/// carries a numeral and the English does not, say so.** That works for all twenty-four sources,
-/// including the twenty-three nobody here has ever put audio through.
-/// </para>
+/// <para>Check whether source numerals survive in English. German compound cardinal repair runs
+/// before translation and is independent of this comparison.</para>
 /// <para>
 /// <b>It compares digits, not text, and the English side is normalised first.</b> A translator that
 /// renders <c>12</c> as <i>twelve</i> has not lost anything, and flagging it would bury the real
@@ -154,12 +147,8 @@ public static class TranslationNumerals
     /// <summary>
     /// Every numeral in <paramref name="text"/>, reduced to its digits.
     /// </summary>
-    /// <remarks>
-    /// Tokenised by the word-error-rate normaliser rather than by a regular expression over the raw
-    /// string, because that is what applies the English number-word rule — the whole reason a
-    /// translation rendering <c>12</c> as <i>twelve</i> does not show up here. Fillers and bracketed
-    /// contents are kept: dropping them is a scoring convention and could hide a quantity.
-    /// </remarks>
+    /// <remarks>The word normaliser equates 12 with <c>twelve</c>. Keep fillers and bracketed content
+    /// because either can contain a quantity.</remarks>
     private static List<string> Numerals(string text)
     {
         var found = new List<string>();

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
 using Parakeet.Engine.Python;
@@ -14,14 +15,7 @@ namespace Parakeet.Engine.Python.Tests;
 /// contracts, which is where a wrong answer stops being an error and starts being a result — a
 /// backend reported as CPU when WebGPU ran, or a source translated when it should have been refused.
 /// </para>
-/// <para>
-/// <b>What is not covered, said rather than implied.</b> Nothing here calls
-/// <c>SidecarSpeakerLabeller.LabelAsync</c>, so its turn parsing and validation, the WAV staging and
-/// its deletion, and the conversion from the sidecar's chunk counter to the host's audio-duration
-/// progress are untested anywhere in this repository. They need an <c>IAudioSource</c> and a reply
-/// full of turns, both of which this stand-in could supply; the gap is work not yet done rather than
-/// work that cannot be done.
-/// </para>
+/// <para>A successful labelling reply with turn parsing and progress mapping is still untested here.</para>
 /// </remarks>
 public sealed class SidecarEngineTests
 {
@@ -114,7 +108,8 @@ public sealed class SidecarEngineTests
         // this side and a single-direction checkpoint would have had it translated as text.
         using var fake = FakeSidecarProcess.Scripted(Script(
             new { op = "load", emit = new[] { TranslatorCapabilitiesReadingNoToken } },
-            new { op = "translate", emit = new[] { """{"id":{id},"type":"result","tokens":9,"text":"The cat is cute.","refused":false}""" } }));
+            new { op = "translate", emit = new[] { """{"id":{id},"type":"result","tokens":9,"text":"The cat is cute.","refused":false}""" } }),
+            recordTraffic: true);
 
         await using var sidecar = new PythonSidecar(fake.Resolution);
         await using var translator = new SidecarTranscriptTranslator(TranslatorOptions, sidecar);
@@ -130,6 +125,9 @@ public sealed class SidecarEngineTests
         }
 
         Assert.Equal("The cat is cute.", Assert.Single(translated).Text);
+        var request = Assert.Single(fake.ReadTraffic(),
+            row => row.TryGetProperty("op", out var op) && op.GetString() == "translate");
+        Assert.Equal("猫はかわいいです。", request.GetProperty("source").GetString());
     }
 
     [Fact]
@@ -187,11 +185,8 @@ public sealed class SidecarEngineTests
     }
 
     [Fact]
-    public async Task ADecodeInAnotherProcessCannotBeStoppedAndTheCapabilitySaysSo()
+    public async Task ThePreLoadCapabilitiesDeclareNoDecodeCancellation()
     {
-        // The one behaviour the port took away. The in-process search polled between beam steps;
-        // this cannot, so cancelling stops the next segment being sent and lets the one in flight
-        // finish — which is exactly what false means here.
         using var fake = FakeSidecarProcess.Scripted(Script());
         await using var sidecar = new PythonSidecar(fake.Resolution);
         await using var translator = new SidecarTranscriptTranslator(TranslatorOptions, sidecar);
@@ -378,20 +373,8 @@ public sealed class SidecarEngineTests
     [Fact]
     public async Task TheDiariserIsNeverParityChecked()
     {
-        // **Parity compares two paths to one answer, and this arm has one.** pyannote's pipeline is
-        // torch on both stages with no ONNX route, so the only comparison available would be a
-        // tensor against itself — and the sidecar refuses the `parity` op for this kind by name, so
-        // asking anyway would surface as a request error on a load that was otherwise fine.
-        //
-        // **Asserted on a non-CPU backend, because that is where the rule could go wrong.** The
-        // Sortformer arm checks everything but the CPU, so a kind-blind implementation would send a
-        // parity request here the moment somebody ran this diariser on CUDA. No `parity` reply is
-        // scripted below: if the check were attempted, the fake sidecar would have nothing to
-        // answer with and the load would not complete.
-        //
-        // The arm this replaced had the opposite rule and its own test — DiariZen's ONNX speaker
-        // embedder was checked even when it reported the CPU, because its reference was torch. Both
-        // the fixture and that test left with the engine they measured, on 2026-08-27.
+        // The CUDA load succeeds without a parity rule. The fake rejects any unintended parity
+        // request, and the assertion below observes the independently decoded embedding backend.
         using var fake = FakeSidecarProcess.Scripted(Script(
             new
             {
@@ -415,23 +398,14 @@ public sealed class SidecarEngineTests
 
         Assert.Equal(ComputeBackend.Cuda, labeller.Capabilities.Backend);
 
-        // Asserted rather than merely scripted: a rename of the JSON key would otherwise ship in
-        // silence. Both stages report the same runtime, so it also stands for segmentation.
         Assert.Equal("torch:cuda", labeller.Capabilities.EmbeddingBackend);
-
-        // **The assertion is that the load completed at all.** No `parity` reply is scripted, so if
-        // this labeller had sent one the fake sidecar would have had nothing to answer with and
-        // LoadAsync would not have returned. That is what makes this a statement about the rule —
-        // no diariser is parity-checked, on any backend — rather than about a null.
     }
-
 
     [Fact]
     public async Task TheDiarisersDeclaredLimitsAreTheOnesItReportsAfterLoading()
     {
         using var fake = FakeSidecarProcess.Scripted(Script(
-            new { op = "load", emit = new[] { DiariserCapabilities } },
-            new { op = "parity", emit = new[] { """{"id":{id},"type":"result","available":true,"passed":true,"maxAbsDiff":1.0e-06,"decisionFlipPercent":0,"tolerance":1.0e-04}""" } }));
+            new { op = "load", emit = new[] { DiariserCapabilities } }));
 
         await using var sidecar = new PythonSidecar(fake.Resolution);
         await using var labeller = new SidecarSpeakerLabeller(
@@ -444,19 +418,20 @@ public sealed class SidecarEngineTests
         Assert.Equal(ComputeBackend.Cpu, labeller.Capabilities.Backend);
     }
 
-    [Fact]
-    public async Task ASidecarWhoseLimitsDisagreeWithThisBuildsIsRefusedRatherThanBelieved()
+    [Theory]
+    [InlineData("8", "null", "false", "8 speakers")]
+    [InlineData("null", "3000", "false", "labels established to 50 minutes")]
+    [InlineData("null", "null", "true", "Fixed speaker count support was reported as True")]
+    public async Task EachMismatchWithTheDeclaredLimitsIsRefused(
+        string cap, string length, string fixedCount, string diagnostic)
     {
-        // The check that keeps the declared copy honest. The window warns about a four-speaker cap
-        // and a fifty-minute bound before a run; a bundled Python that means different numbers turns
-        // those warnings into misstatements, and nothing in the output would show it.
         using var fake = FakeSidecarProcess.Scripted(Script(
             new
             {
                 op = "load",
                 emit = new[]
                 {
-                    """{"id":{id},"type":"result","capabilities":{"engineName":"pyannote-torch-python","backend":"cpu","supportsFixedSpeakerCount":false,"maxSpeakers":8,"reliableUpToSeconds":3000}}""",
+                    $$"""{"id":{id},"type":"result","capabilities":{"engineName":"pyannote-torch-python","backend":"cpu","supportsFixedSpeakerCount":{{fixedCount}},"maxSpeakers":{{cap}},"reliableUpToSeconds":{{length}}} }""",
                 },
             }));
 
@@ -466,7 +441,7 @@ public sealed class SidecarEngineTests
 
         var failure = await Assert.ThrowsAsync<PythonSidecarException>(async () => await labeller.LoadAsync());
 
-        Assert.Contains("8 speakers", failure.Message, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, failure.Message, StringComparison.Ordinal);
         Assert.Contains("out of step", failure.Message, StringComparison.Ordinal);
     }
 
@@ -596,9 +571,18 @@ public sealed class SidecarEngineTests
         await using var sidecar = new PythonSidecar(fake.Resolution);
         await using var translator = new SidecarTranscriptTranslator(TranslatorOptions, sidecar);
 
-        await translator.LoadAsync();
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("es-PY");
+            await translator.LoadAsync();
 
-        Assert.Equal("beam 6, at most 512 new tokens, length penalty 0.65, early stopping on", translator.DecodeDescription);
+            Assert.Equal("beam 6, at most 512 new tokens, length penalty 0.65, early stopping on", translator.DecodeDescription);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
     }
 
     [Fact]

@@ -28,6 +28,14 @@ public class MultiFileModelTests
 {
     private const string Digest0 = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    private static void SeedModelFiles(LocalModelStore store, ModelDescriptor model)
+    {
+        foreach (var file in model.Files)
+        {
+            File.WriteAllText(store.PathFor(model, file), "content");
+        }
+    }
+
     private static string Sha256Of(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
     private static string Manifest(string entry) => $$"""
@@ -94,27 +102,10 @@ public class MultiFileModelTests
     }
 
     [Fact]
-    public void TheShippedMultiFileEntryIsTheTranslationOne()
+    public void TheShippedMultiFileCatalogAndTranslationLayoutArePinned()
     {
-        // This replaces a tripwire that asserted every shipped entry was still a single file, whose
-        // whole job was to fail the day one was not. It failed on 2026-08-20. What is asserted now
-        // is the thing that tripwire was protecting: the schema's users are well formed — because
-        // until the translation entry landed, twenty-four tests held the shape up against nothing
-        // but hand-written JSON.
-        //
-        // **Two users since 2026-08-26**, the second being the pyannote diariser — DiariZen until
-        // 2026-08-27 — whose own shape is asserted below rather than here. This half stays about
-        // the translation entry because its nine files are what the schema was built for.
-        // Manifest order: the second diariser sits beside the other one, ahead of the translator.
-        // **Four users since 2026-08-27**, the new two being the answering entries: each installs
-        // its weights and the drafting head beside them, and a `files` array is what makes the pair
-        // one entry. They must have directories of their own — they ship the same head under the
-        // same name and would overwrite each other at the store root.
-        // **Five users since 2026-08-28**, the new one being the dense 12B, which installs its
-        // weights and its own drafting head the same way and for the same reason.
-        // **Six since 2026-09-02**: the tidying E4B, weights and head in a directory of its own.
-        // **Seven since 2026-09-04**: the Japanese translator, the same nine-file shape as the
-        // European one, in a directory of its own.
+        // Each declared multi-file entry has its own directory. Shared drafting-head filenames
+        // would collide at the store root.
         Assert.Equal(
             new[]
             {
@@ -134,12 +125,10 @@ public class MultiFileModelTests
         Assert.Equal("opus-mt-tc-bible-big-mul-en", multiFile.DirectoryName);
         Assert.Equal(multiFile.DirectoryName, multiFile.StorageName);
 
-        // Nine files, and the count is the point: the route was planned as five before the export
-        // was run, and the tokenizer turned out to be five files on its own.
-        Assert.Equal(9, multiFile.Files.Count);
         Assert.Equal(1_435_604_524, multiFile.TotalSizeBytes);
 
-        // Every one of the nine has to be there, because a partial set loads until it does not.
+        // The complete file set includes shared names such as config.json and vocab.json,
+        // which require a model-specific directory.
         var names = multiFile.Files.Select(f => f.FileName).ToList();
         Assert.Equal(
             [
@@ -147,10 +136,6 @@ public class MultiFileModelTests
                 "source.spm", "special_tokens_map.json", "target.spm", "tokenizer_config.json", "vocab.json",
             ],
             names.Order(StringComparer.Ordinal));
-
-        // Two of those names — config.json and vocab.json — are exactly why `directory` is required.
-        Assert.Contains("config.json", names);
-        Assert.Contains("vocab.json", names);
 
         Assert.True(multiFile.IsFullyPinned);
         Assert.All(multiFile.Files, file => Assert.True(file.SizeBytes > 0));
@@ -237,13 +222,14 @@ public class MultiFileModelTests
     [Fact]
     public void AnEntryIsUnpinnedWhenAnySingleFileIsUnpinned()
     {
-        var entry = ThreeFileEntry().Replace($"\"sha256\": \"{Digest0.Replace("0", "2", StringComparison.Ordinal)}\"", "\"sizeBytes\": 30", StringComparison.Ordinal);
+        var entry = ThreeFileEntry().Replace(
+            $", \"sha256\": \"{Digest0.Replace("0", "2", StringComparison.Ordinal)}\"", string.Empty, StringComparison.Ordinal);
         var model = Assert.Single(ModelCatalog.Parse(Manifest(entry)).Models);
 
-        // Eight pinned files out of nine is not a pinned entry. The whole point of the aggregate is
-        // that it is an AND: a set is as checked as its least-checked member.
         Assert.False(model.IsFullyPinned);
-        Assert.Equal(2, model.Files.Count(f => f.Sha256 is not null));
+        var unpinned = Assert.Single(model.Files, file => file.Sha256 is null);
+        Assert.Equal("vocab.json", unpinned.FileName);
+        Assert.Equal(30, unpinned.SizeBytes);
     }
 
     [Fact]
@@ -282,10 +268,7 @@ public class MultiFileModelTests
         Directory.CreateDirectory(store.PathFor(model));
         Assert.False(store.IsInstalled(model));
 
-        foreach (var file in model.Files)
-        {
-            File.WriteAllText(store.PathFor(model, file), "content");
-        }
+        SeedModelFiles(store, model);
 
         Assert.True(store.IsInstalled(model));
 
@@ -305,10 +288,7 @@ public class MultiFileModelTests
         Assert.False(store.Remove(model));
 
         Directory.CreateDirectory(store.PathFor(model));
-        foreach (var file in model.Files)
-        {
-            File.WriteAllText(store.PathFor(model, file), "content");
-        }
+        SeedModelFiles(store, model);
 
         // Something the manifest does not list, which a later revision of the entry might add.
         File.WriteAllText(Path.Combine(store.PathFor(model), "ort_config.json"), "{}");
@@ -367,10 +347,7 @@ public class MultiFileModelTests
         Assert.Empty(store.ListInstalled(catalog));
 
         Directory.CreateDirectory(store.PathFor(model));
-        foreach (var file in model.Files)
-        {
-            File.WriteAllText(store.PathFor(model, file), "content");
-        }
+        SeedModelFiles(store, model);
 
         var installed = Assert.Single(store.ListInstalled(catalog));
         Assert.Equal("multi", installed.Id);
@@ -530,10 +507,7 @@ public class MultiFileModelTests
 
         // The entry's own directory, installed. It is that entry's, and not a leftover.
         Directory.CreateDirectory(store.PathFor(model));
-        foreach (var file in model.Files)
-        {
-            File.WriteAllText(store.PathFor(model, file), "content");
-        }
+        SeedModelFiles(store, model);
 
         // A diariser retired to attic/ leaves exactly this: weights whose entry is gone. Nested,
         // because that is how a multi-file entry stores them and the size has to find them.
@@ -563,10 +537,7 @@ public class MultiFileModelTests
         var model = Assert.Single(catalog.Models);
 
         Directory.CreateDirectory(store.PathFor(model));
-        foreach (var file in model.Files)
-        {
-            File.WriteAllText(store.PathFor(model, file), "content");
-        }
+        SeedModelFiles(store, model);
 
         var staging = store.PathFor(model) + ".part";
         Directory.CreateDirectory(staging);
@@ -613,7 +584,10 @@ public class MultiFileModelTests
 
         using var installer = new ModelInstaller(store, new HttpClient(handler));
         var seen = new List<ModelInstallProgress>();
-        var result = await installer.InstallAsync(model, progress: new SynchronousProgress(seen.Add));
+        handler.BeforeResponse = () => Assert.False(Directory.Exists(store.PathFor(model)));
+        var result = await installer.InstallAsync(model, progress: new ImmediateProgress<ModelInstallProgress>(seen.Add));
+
+        Assert.Equal(3, handler.TotalRequests);
 
         Assert.Equal(3, result.Files.Count);
         Assert.Equal(["a.onnx", "b.onnx", "c.json"], result.Files.Select(f => f.FileName));
@@ -722,10 +696,14 @@ public class MultiFileModelTests
         Assert.False(result.AlreadyPresent);
         Assert.True(store.IsInstalled(model));
 
-        // All three replaced, not just the one that failed: keeping the two that happened to
-        // verify would leave a mixed set nobody has ever tested together. The stray goes too.
+        // Every member must be downloaded again and match the bytes served for it.
         Assert.Equal(3, Directory.GetFiles(store.PathFor(model)).Length);
         Assert.False(File.Exists(stray));
+        foreach (var file in model.Files)
+        {
+            Assert.Equal(handler.BodyFor(file.Url), File.ReadAllBytes(store.PathFor(model, file)));
+            Assert.Equal(2, handler.RequestsByFileName[file.FileName]);
+        }
     }
 
     [Fact]
@@ -805,6 +783,9 @@ public class MultiFileModelTests
         public Dictionary<string, int> RequestsByFileName { get; } = new(StringComparer.Ordinal);
 
         public int TotalRequests { get; private set; }
+        public Action? BeforeResponse { get; set; }
+
+        public byte[] BodyFor(Uri url) => _bodies[url].Body;
 
         public void Serve(Uri url, string name, byte[] body) => _bodies[url] = (name, body);
 
@@ -818,6 +799,7 @@ public class MultiFileModelTests
             }
 
             RequestsByFileName[served.Name] = RequestsByFileName.GetValueOrDefault(served.Name) + 1;
+            BeforeResponse?.Invoke();
 
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -826,12 +808,4 @@ public class MultiFileModelTests
         }
     }
 
-    /// <summary>
-    /// <see cref="Progress{T}"/> posts to the synchronisation context, so a test that reads the
-    /// reports after awaiting can miss most of them. This one just calls.
-    /// </summary>
-    private sealed class SynchronousProgress(Action<ModelInstallProgress> onReport) : IProgress<ModelInstallProgress>
-    {
-        public void Report(ModelInstallProgress value) => onReport(value);
-    }
 }

@@ -1,22 +1,12 @@
 using Parakeet.Core.Answers;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
+using static Parakeet.Tests.TranscriptFixtures;
 
 namespace Parakeet.Core.Tests;
 
 public class TranscriptSummaryBuilderTests
 {
-    private static TranscriptDocument Transcript(params string[] text) => new()
-    {
-        Segments = text.Select((words, i) => new TranscriptSegment
-        {
-            Start = TimeSpan.FromSeconds(i * 10),
-            End = TimeSpan.FromSeconds((i + 1) * 10),
-            Text = words,
-        }).ToArray(),
-        AudioDuration = TimeSpan.FromSeconds(text.Length * 10),
-    };
-
     private static IReadOnlyList<TranscriptWindow> Windows(TranscriptDocument document) =>
         Enumerable.Range(1, document.Segments.Count)
             .Select(i => TranscriptWindowBuilder.FromRun(document, i, i)).ToArray();
@@ -305,7 +295,6 @@ public class TranscriptSummaryBuilderTests
             "- Models: they said the models «look wet» throughout the trailer [S1]", document, Windows(document));
 
         Assert.Equal("- Models: they said the models «look wet» throughout the trailer [S1]", note.Text);
-        Assert.Equal(1, note.Text.Split("look wet", StringSplitOptions.None).Length - 1);
 
         var original = Transcript("We will not", "ship on Friday.");
         original = original with

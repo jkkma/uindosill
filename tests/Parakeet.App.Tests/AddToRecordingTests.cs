@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Parakeet.App.Services.Tools;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
@@ -7,6 +8,7 @@ using Parakeet.App.Services;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Muxing;
 using Parakeet.Core.Transcription;
+using static Parakeet.App.Tests.TidyTests;
 
 namespace Parakeet.App.Tests;
 
@@ -129,17 +131,16 @@ public class AddToRecordingTests
         Assert.Contains("Word-by-word timing", vm.AddToRecordingNotice, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("txt", "Select SRT or WebVTT")]
-    public void ADisabledButtonAlwaysSaysWhichReasonItIs(string format, string expected)
+    [Fact]
+    public void ADisabledButtonAlwaysSaysWhichReasonItIs()
     {
         // This window's standing rule: a control that cannot be pressed says why, or it is the
         // shape of every interface defect it has shipped.
         var (vm, _, _) = Create();
-        Select(vm, format);
+        Select(vm, "txt");
 
         Assert.False(vm.CanAddToRecording);
-        Assert.Contains(expected, vm.AddToRecordingNotice, StringComparison.Ordinal);
+        Assert.Contains("Select SRT or WebVTT", vm.AddToRecordingNotice, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -220,18 +221,21 @@ public class AddToRecordingTests
         window.Show();
         window.UpdateLayout();
 
-        var button = window.FindControl<Button>("AddToRecording");
-        Assert.NotNull(button);
-        Assert.NotNull(button!.Command);
-
-        Assert.NotNull(window.FindControl<TextBlock>("AddToRecordingNotice"));
-    }
-
-    private static void Select(TranscribeViewModel vm, params string[] ids)
-    {
-        foreach (var format in vm.Formats)
+        try
         {
-            format.IsSelected = ids.Contains(format.Id, StringComparer.Ordinal);
+            var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                control => control.Name == "AddToRecording");
+            var notice = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
+                control => control.Name == "AddToRecordingNotice");
+            Assert.True(button.IsEffectivelyVisible);
+            Assert.True(notice.IsEffectivelyVisible);
+            Assert.Same(viewModel.Transcribe.AddToRecordingCommand, button.Command);
+            Assert.Equal(viewModel.Transcribe.AddToRecordingNotice, notice.Text);
+            Assert.StartsWith("Select a recording", notice.Text);
+        }
+        finally
+        {
+            window.Close();
         }
     }
 

@@ -1,8 +1,7 @@
 namespace Parakeet.Tests;
 
 /// <summary>
-/// The one directory a test assembly's run scratches in, and the only one it leaves behind — which
-/// is to say, none, because it is deleted when the process ends.
+/// The temporary root for a test run, with best-effort cleanup at process exit.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -14,11 +13,8 @@ namespace Parakeet.Tests;
 /// development machine held 16,465 of them.
 /// </para>
 /// <para>
-/// One root per process fixes that without asking any test to own a lifetime: every allocation
-/// here is a child of <see cref="RootDirectory"/>, and the root goes at process exit whether or
-/// not anything was tidy. <see cref="TempDirectory"/> still exists for the tests that want their
-/// directory gone at a known moment rather than at the end, and it allocates from the same root,
-/// so a missed <c>Dispose</c> is a delayed cleanup rather than a lost one.
+/// Each allocation lives under <see cref="RootDirectory"/> for best-effort process-exit cleanup.
+/// Tests that need earlier cleanup can dispose a <see cref="TempDirectory"/> from the same root.
 /// </para>
 /// <para>
 /// Compiled into every test project by <c>tests/Directory.Build.props</c>, beside

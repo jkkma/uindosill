@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -26,8 +27,11 @@ namespace Parakeet.App.Tests;
 /// </summary>
 public partial class AskChatTests
 {
-    private static JobViewModel Transcribed(string path = "/tmp/a.wav")
+    internal static JobViewModel Transcribed(string path = "/tmp/a.wav", bool separateEvidence = false)
     {
+        var secondStart = TimeSpan.FromSeconds(separateEvidence ? 60 : 10);
+        var thirdStart = secondStart * 2;
+        var segmentDuration = TimeSpan.FromSeconds(10);
         var job = new JobViewModel(path);
         job.Complete(new JobResult
         {
@@ -38,12 +42,12 @@ public partial class AskChatTests
                 SourceName = path,
                 ModelId = "parakeet-tdt-0.6b-v3-q8_0",
                 Quantisation = "q8_0",
-                AudioDuration = TimeSpan.FromSeconds(30),
+                AudioDuration = thirdStart + segmentDuration,
                 Segments =
                 [
-                    new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "the meeting opened with the quarterly budget review" },
-                    new TranscriptSegment { Start = TimeSpan.FromSeconds(10), End = TimeSpan.FromSeconds(20), Text = "maria presented the axolotl conservation project" },
-                    new TranscriptSegment { Start = TimeSpan.FromSeconds(20), End = TimeSpan.FromSeconds(30), Text = "the team agreed to meet again on friday" },
+                    new TranscriptSegment { Start = TimeSpan.Zero, End = segmentDuration, Text = "the meeting opened with the quarterly budget review" },
+                    new TranscriptSegment { Start = secondStart, End = secondStart + segmentDuration, Text = "maria presented the axolotl conservation project" },
+                    new TranscriptSegment { Start = thirdStart, End = thirdStart + segmentDuration, Text = "the team agreed to meet again on friday" },
                 ],
             },
         });
@@ -76,8 +80,10 @@ public partial class AskChatTests
         Assert.False(failed.IsThinking);
     }
 
-    [Fact]
-    public void AProgressReportThatLandsAfterTheAnswerChangesNothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProgressReportThatLandsAfterTheEntryFinishesChangesNothing(bool succeeded)
     {
         // Progress<T> posts each report through the synchronisation context, so the last prefill
         // report can arrive behind the completion that cleared the status line — and it wrote
@@ -87,7 +93,18 @@ public partial class AskChatTests
         entry.OnProgress(new AskProgress { PrefillTokens = 5, PrefillTotalTokens = 10 });
         Assert.NotNull(entry.Status);
 
-        entry.Fail("boom");
+        if (succeeded)
+        {
+            var transcript = Transcribed().Document!;
+            var answer = AnswerParser.Parse("- The team met [S1]");
+            entry.Complete(answer, CitationValidator.Validate(answer, transcript), [], transcript, _ => { });
+            Assert.True(entry.CanCopy);
+        }
+        else
+        {
+            entry.Fail("boom");
+            Assert.Equal("boom", entry.Failure);
+        }
         Assert.Null(entry.Status);
 
         entry.OnProgress(new AskProgress { PrefillTokens = 10, PrefillTotalTokens = 10 });
@@ -110,7 +127,7 @@ public partial class AskChatTests
         return (chat, provider, seeks);
     }
 
-    private static async Task AskAsync(AskChatViewModel chat, string question)
+    internal static async Task AskAsync(AskChatViewModel chat, string question)
     {
         chat.QuestionText = question;
         Assert.True(chat.AskCommand.CanExecute(null), chat.PanelNotice ?? "the command refused with no notice");
@@ -120,7 +137,7 @@ public partial class AskChatTests
     [Fact]
     public async Task AnAnswerArrivesAsBulletsWhoseChipsCarryResolvedTimesAndSeek()
     {
-        var (chat, _, seeks) = Chat();
+        var (chat, _, seeks) = Chat(Transcribed(separateEvidence: true));
 
         await AskAsync(chat, "what did maria present about the axolotl?");
 
@@ -137,7 +154,7 @@ public partial class AskChatTests
 
         chip.SeekCommand.Execute(null);
         var seek = Assert.Single(seeks);
-        Assert.InRange(seek.TotalSeconds, 0, 30);
+        Assert.Equal(TimeSpan.FromSeconds(60), seek);
 
         // The provenance line is on the answer, and it says the one thing that must never be
         // mistakable: this text was generated, not transcribed.
@@ -147,23 +164,6 @@ public partial class AskChatTests
         // And the sources expander holds what the model was shown, in rank order.
         Assert.True(entry.HasSources);
         Assert.Equal(1, entry.Sources[0].Rank);
-    }
-
-    [Fact]
-    public async Task AQuestionNothingMatchesAbstainsWithoutLoadingAnyModel()
-    {
-        var (chat, provider, _) = Chat();
-
-        // No word of this appears in the transcript, so retrieval returns nothing — and empty
-        // retrieval is the abstain path, never an invitation to answer from nothing. The search
-        // costs milliseconds and runs first, so the abstention arrives without the transcriber
-        // being unloaded or a byte of the language model being read.
-        await AskAsync(chat, "zzz qqq xxx");
-
-        var entry = Assert.Single(chat.Entries);
-        Assert.True(entry.Abstained);
-        Assert.False(entry.HasBullets);
-        Assert.Equal(0, provider.Created);
     }
 
     [Fact]
@@ -187,21 +187,17 @@ public partial class AskChatTests
         Assert.Contains("unloaded while transcribing", chat.ResidencyNotice, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task TheEnglishIsTheAsksWorldWhenATranslationExists()
+    private static JobViewModel TranslatedSpanishJob(string? language = null)
     {
-        // The maintainer's decision, 2026-08-24: on a translated recording the model sees the
-        // English pane. The fake quotes the evidence verbatim, so the quote coming back English
-        // is the decision observable from outside.
         var job = new JobViewModel("/tmp/es.wav");
         var spoken = new TranscriptDocument
         {
+            Language = language,
             Segments =
             [
                 new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "buenos días a todos los presentes hoy" },
             ],
         };
-
         job.Complete(
             new JobResult
             {
@@ -218,9 +214,18 @@ public partial class AskChatTests
             },
             source: spoken);
 
+        return job;
+    }
+
+    [Fact]
+    public async Task TheEnglishIsTheAsksWorldWhenATranslationExists()
+    {
+        // The maintainer's decision, 2026-08-24: on a translated recording the model sees the
+        // English pane. The fake quotes the evidence verbatim, so the quote coming back English
+        // is the decision observable from outside.
         // Pinned to retrieval: it is the one mode whose prompt still asks for a quote, and the
         // quote is what makes the decision observable here.
-        var (chat, provider, _) = Chat(job);
+        var (chat, provider, _) = Chat(TranslatedSpanishJob());
         provider.ModePreference = AskModePreference.Retrieval;
         await AskAsync(chat, "good morning everyone");
 
@@ -238,32 +243,7 @@ public partial class AskChatTests
         // instructed a source-language answer over English evidence — whose grammar-forced
         // quote the verbatim check could then only fail. A translated ask is unlocalised; the
         // transcript as spoken keeps its hint exactly as decided.
-        var translated = new JobViewModel("/tmp/es.wav");
-        var spoken = new TranscriptDocument
-        {
-            Language = "es",
-            Segments =
-            [
-                new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "buenos días a todos los presentes hoy" },
-            ],
-        };
-        translated.Complete(
-            new JobResult
-            {
-                Job = new TranscriptionJob { InputPath = translated.Path },
-                State = JobState.Completed,
-                Document = spoken with
-                {
-                    TranslatedTo = "en",
-                    Segments =
-                    [
-                        new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "good morning to everyone present today" },
-                    ],
-                },
-            },
-            source: spoken);
-
-        var (chat, provider, _) = Chat(translated);
+        var (chat, provider, _) = Chat(TranslatedSpanishJob(language: "es"));
         await AskAsync(chat, "good morning everyone");
         Assert.Null(provider.LastCreated!.LastRequest!.Language);
 
@@ -501,18 +481,26 @@ public partial class AskChatTests
         // transcript the row no longer showed (found 2026-08-30). The ordering is the contract,
         // so the ordering is what this pins.
         var job = Transcribed();
-        var heardClear = false;
-        TranscriptDocument? documentAtTheClear = job.Document;
-        job.Lines.CollectionChanged += (_, _) =>
+        var spoken = job.Document!;
+        var english = spoken with { TranslatedTo = "en" };
+        job.Complete(new JobResult
         {
-            heardClear = true;
-            documentAtTheClear = job.Document;
-        };
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = english,
+        }, source: spoken);
+        Assert.Same(spoken, job.Document);
+        Assert.Same(english, job.TranslatedDocument);
+
+        var documentsAtClear = new List<(TranscriptDocument? Spoken, TranscriptDocument? English)>();
+        job.Lines.CollectionChanged += (_, _) => documentsAtClear.Add((job.Document, job.TranslatedDocument));
+        job.TranslatedLines.CollectionChanged += (_, _) =>
+            documentsAtClear.Add((job.Document, job.TranslatedDocument));
 
         job.Reset();
 
-        Assert.True(heardClear);
-        Assert.Null(documentAtTheClear);
+        Assert.Equal([(null, null), (null, null)], documentsAtClear);
+        Assert.Null(job.Document);
         Assert.Null(job.TranslatedDocument);
     }
 
@@ -644,55 +632,9 @@ public partial class AskChatTests
         var lead = copied!.IndexOf(entry.Lead!.Text, StringComparison.Ordinal);
         var firstClaim = copied.IndexOf("- ", StringComparison.Ordinal);
         Assert.True(lead > 0 && lead < firstClaim, "the framing sentence did not lead the claims");
+        var leadLine = Assert.Single(copied.Split('\n'), line => line.Contains(entry.Lead.Text, StringComparison.Ordinal));
+        Assert.StartsWith("[00:00–00:30] ", leadLine, StringComparison.Ordinal);
         Assert.Contains("whole transcript", copied, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AnUncitedLeadIsMarkedInTheEmailExactlyAsItIsOnScreen()
-    {
-        // Observed on the first real overview, 2026-08-25: the 26B wrote a good framing sentence
-        // and cited nothing. The panel draws [unverified] on it; the copied form used to print
-        // it bare, so the same sentence read MORE confident in an email than in the application
-        // — the inverse of the rule the bullet marker exists for.
-        var transcript = new TranscriptDocument
-        {
-            SourceName = "/tmp/a.wav",
-            AudioDuration = TimeSpan.FromSeconds(10),
-            Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "the budget was approved" }],
-        };
-
-        var answer = AnswerParser.Parse(
-            "This recording is about a budget [?]\n- Budget: it was approved [S1]\n", allowLead: true);
-        var entry = new ChatEntryViewModel("give me a summary", _ => Task.CompletedTask);
-
-        string? copied = null;
-        var copying = new ChatEntryViewModel("give me a summary", text =>
-        {
-            copied = text;
-            return Task.CompletedTask;
-        });
-
-        copying.Complete(answer, CitationValidator.Validate(answer, transcript), [], transcript, _ => { });
-        copying.CopyCommand.Execute(null);
-
-        Assert.NotNull(copied);
-
-        // In the lead's own words, not a bullet's — the maintainer's decision, 2026-08-25: an
-        // opening sentence that cites nothing failed no check, because there was none to fail.
-        // The marker stays (a lead can assert more than its bullets support); the wording says
-        // what is true of it. Screen and email read from the same constant so they cannot drift.
-        Assert.Contains(
-            ChatEntryViewModel.LeadUncitedNotice + " This recording is about a budget",
-            copied,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(ChatEntryViewModel.UncitedNotice, copied, StringComparison.Ordinal);
-        Assert.DoesNotContain("the model marked part of this claim as unsupported", copied, StringComparison.Ordinal);
-
-        // And a lead that does cite carries its times instead of the marker.
-        var cited = AnswerParser.Parse(
-            "This recording is about a budget [S1]\n- Budget: it was approved [S1]\n", allowLead: true);
-        entry.Complete(cited, CitationValidator.Validate(cited, transcript), [], transcript, _ => { });
-        Assert.False(entry.Lead!.IsUncited);
     }
 
     [Theory]
@@ -819,7 +761,19 @@ public partial class AskChatTests
         Assert.Null(entry.Failure);
         Assert.False(entry.Abstained);
 
-        Assert.Same(provider.Requests[1], provider.Requests[2]);
+        var attempted = provider.Requests[1];
+        var retried = provider.Requests[2];
+        Assert.Equal(attempted.Question, retried.Question);
+        Assert.Equal(attempted.Mode, retried.Mode);
+        Assert.Equal(attempted.SummaryStage, retried.SummaryStage);
+        Assert.Equal(attempted.Language, retried.Language);
+        Assert.Equal(attempted.RecordingName, retried.RecordingName);
+        Assert.Equal(attempted.Transcript.SegmentsSha256(), retried.Transcript.SegmentsSha256());
+        Assert.Equal(attempted.Evidence, retried.Evidence);
+        Assert.Equal(attempted.PreviousTurn, retried.PreviousTurn);
+        Assert.Equal(attempted.SummaryNotes, retried.SummaryNotes);
+        Assert.Equal(attempted.CorrectingSummaryNote, retried.CorrectingSummaryNote);
+        Assert.Equal(attempted.OmittedSummaryRanges, retried.OmittedSummaryRanges);
         Assert.Collection(provider.EngineCreations,
             first => Assert.Equal(AnswerContextBudget.Minimum, first.Context),
             retry =>
@@ -832,7 +786,8 @@ public partial class AskChatTests
             });
         Assert.Contains("section-test-model", entry.ModelLine, StringComparison.Ordinal);
 
-        var sections = provider.Requests.Where(r => r.SummaryStage == SummaryStage.Section).Distinct().ToArray();
+        var sections = provider.Requests.Where((request, index) =>
+            request.SummaryStage == SummaryStage.Section && index != 2).ToArray();
         Assert.True(sections.Length > 1, "a long transcript must be read in several bounded requests");
         Assert.All(sections, request =>
         {
@@ -850,7 +805,9 @@ public partial class AskChatTests
         Assert.All(synthesis.Evidence, window => Assert.Equal(
             TranscriptWindowBuilder.FromRun(synthesis.Transcript, window.FirstSegment, window.LastSegment),
             window));
-        Assert.All(entry.Bullets.SelectMany(b => b.Citations), chip => Assert.True(chip.IsResolved));
+        var chips = entry.Bullets.SelectMany(b => b.Citations).ToArray();
+        Assert.NotEmpty(chips);
+        Assert.All(chips, chip => Assert.True(chip.IsResolved));
         Assert.Equal(
             "This recording is long, so I’m reading it in sections before combining the summary.",
             entry.RoutingNotice);
@@ -944,8 +901,8 @@ public partial class AskChatTests
         Assert.Equal(longRecording, provider.Requests.Any(request => request.SummaryStage == SummaryStage.Synthesis));
     }
 
-    [Fact]
-    public async Task StoppingDuringASecondSectionDoesNotPublishTheFirstSectionsNotes()
+    private static (AskChatViewModel Chat, SectionAnswerProvider Provider, TaskCompletionSource SecondSection, TaskCompletionSource ReleaseSection)
+        BlockSecondSection()
     {
         var secondSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -959,6 +916,14 @@ public partial class AskChatTests
             }
             return SectionAnswer(request);
         });
+
+        return (chat, provider, secondSection, releaseSection);
+    }
+
+    [Fact]
+    public async Task StoppingDuringASecondSectionDoesNotPublishTheFirstSectionsNotes()
+    {
+        var (chat, provider, secondSection, releaseSection) = BlockSecondSection();
 
         chat.QuestionText = "Summarize the video";
         var asking = chat.AskCommand.ExecuteAsync(null);
@@ -989,18 +954,7 @@ public partial class AskChatTests
     [Fact]
     public async Task SwitchingRecordingsDuringASectionDiscardsItsNotesAndUsesTheNewTranscript()
     {
-        var secondSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var seenSections = 0;
-        var (chat, provider) = SectionChat(async (request, _, ct) =>
-        {
-            if (request.SummaryStage == SummaryStage.Section && ++seenSections == 2)
-            {
-                secondSection.SetResult();
-                await releaseSection.Task.WaitAsync(ct);
-            }
-            return SectionAnswer(request);
-        });
+        var (chat, provider, secondSection, releaseSection) = BlockSecondSection();
 
         chat.QuestionText = "Summarize the video";
         var asking = chat.AskCommand.ExecuteAsync(null);
@@ -1229,15 +1183,13 @@ public partial class AskChatTests
     [Fact]
     public async Task ARealAbstentionIsStillAnAbstention()
     {
-        // The guard above must not swallow the honest case: a pointed question about something
-        // the recording never covers is answered by retrieval coming up empty, and that IS a
-        // claim about the recording — the one the abstention sentence exists to make.
+        // Retrieval came up empty on a specific question, so the app can abstain before loading a model.
         var (chat, provider, _) = Chat();
-
         await AskAsync(chat, "did they mention reggie?");
 
         var entry = Assert.Single(chat.Entries);
         Assert.True(entry.Abstained);
+        Assert.False(entry.HasBullets);
         Assert.Null(entry.Failure);
         Assert.Null(entry.RoutingNotice);
         Assert.Equal(0, provider.Created);
@@ -1423,13 +1375,6 @@ public partial class AskChatTests
         Assert.True(chat.Entries[^1].Abstained);
         Assert.Equal(requestsBefore, provider.Requests.Count);
 
-        await CheckReportedSpeakerFollowUpsAsync();
-        await CheckSpeakerContinuationRangeCoverageAsync();
-        await CheckFreshSpeakerCoverageAsync();
-        await CheckDirectAndPossessiveSubjectsAsync();
-        await CheckSubjectTransitionsAcrossTopicsAsync();
-        await CheckOverLimitFollowUpAsync();
-
         // Two real speakers have the same display name. A citation spanning both cannot
         // establish one speaker or justify following either voice through the recording.
         await AskAsync(chat, "What did they say about pricing?");
@@ -1492,7 +1437,8 @@ public partial class AskChatTests
         }
     }
 
-    private static async Task CheckReportedSpeakerFollowUpsAsync()
+    [Fact]
+    public async Task FollowUpsDistinguishReportedSpeakersAndCurrentNames()
     {
         const string followUp = "What else did she say?";
         const string named = "What did Maria say about the budget?";
@@ -1610,67 +1556,65 @@ public partial class AskChatTests
         }
     }
 
-    private static async Task CheckSpeakerContinuationRangeCoverageAsync()
+    [Theory]
+    [InlineData("S1, S2", "S1-S2", "Maria")]
+    [InlineData("S2, S1", "S1-S2", "Maria")]
+    [InlineData("S1-S2, S2-S3", "S1-S3", "Maria")]
+    [InlineData("S1-S2", "S1, S2", "Maria")]
+    [InlineData("S1-S3", "S2", "Maria")]
+    [InlineData("S1, S3", "S1-S3", "Bob")]
+    [InlineData("S1, S3", "S1-S3", "Bob", true)]
+    [InlineData("S1", "S4", "Bob")]
+    [InlineData("S1", "S1-S3", "Maria", true, "Maria", "Maria")]
+    [InlineData("S1, S3", "S1-S3", "Maria", true, "Maria", "Maria")]
+    [InlineData("S1", "S1-S3", "Maria", true, "Bob", "Maria")]
+    public async Task SpeakerContinuationRequiresCoverageOfTheEarlierCitations(
+        string first, string second, string expectedSpeaker, bool silentMiddle = false,
+        string firstSpeaker = "Bob", string thirdSpeaker = "Bob")
     {
-        await Check("S1, S2", "S1-S2", "Maria");
-        await Check("S2, S1", "S1-S2", "Maria");
-        await Check("S1-S2, S2-S3", "S1-S3", "Maria");
-        await Check("S1-S2", "S1, S2", "Maria");
-        await Check("S1-S3", "S2", "Maria");
-        await Check("S1, S3", "S1-S3", "Bob");
-        await Check("S1, S3", "S1-S3", "Bob", silentMiddle: true);
-        await Check("S1", "S4", "Bob");
-        await Check("S1", "S1-S3", "Maria", silentMiddle: true, firstSpeaker: "Maria", thirdSpeaker: "Maria");
-        await Check("S1, S3", "S1-S3", "Maria", silentMiddle: true, firstSpeaker: "Maria", thirdSpeaker: "Maria");
-        await Check("S1", "S1-S3", "Maria", silentMiddle: true, thirdSpeaker: "Maria");
-
-        static async Task Check(string first, string second, string expectedSpeaker, bool silentMiddle = false,
-            string firstSpeaker = "Bob", string thirdSpeaker = "Bob")
+        const string followUp = "What else did she say?";
+        var compoundEvidence = silentMiddle || first == "S1, S3" || second == "S4";
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
         {
-            const string followUp = "What else did she say?";
-            var compoundEvidence = silentMiddle || first == "S1, S3" || second == "S4";
-            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+            "Why?" => $"The report explained the reasons.{(second == "S4" ? " «We needed budget provisions»" : "")} [{second}]",
+            followUp => $"There was another remark. [{request.Evidence[^1].CitationId}]",
+            _ => $"Maria approved the budget.{(compoundEvidence ? " «The report covered it.»" : "")} [{first}]",
+        }));
+        var chat = new AskChatViewModel(provider, null, null, null);
+        var job = new JobViewModel("/tmp/report-ranges.wav");
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = new TranscriptDocument
             {
-                "Why?" => $"The report explained the reasons.{(second == "S4" ? " «We needed budget provisions»" : "")} [{second}]",
-                followUp => $"There was another remark. [{request.Evidence[^1].CitationId}]",
-                _ => $"Maria approved the budget.{(compoundEvidence ? " «The report covered it.»" : "")} [{first}]",
-            }));
-            var chat = new AskChatViewModel(provider, null, null, null);
-            var job = new JobViewModel("/tmp/report-ranges.wav");
-            job.Complete(new JobResult
-            {
-                Job = new TranscriptionJob { InputPath = job.Path },
-                State = JobState.Completed,
-                Document = new TranscriptDocument
-                {
-                    AudioDuration = TimeSpan.FromMinutes(21),
-                    Segments =
-                    [
-                        Segment(0, firstSpeaker, (firstSpeaker == "Bob" ? "Maria told me she approved the budget." : "I approved the budget.")
-                            + (compoundEvidence ? " The report covered it." : "")),
-                        Segment(compoundEvidence ? 10 : 60, "Bob", silentMiddle ? "" : "The budget staffing needs would be covered."),
-                        Segment(compoundEvidence ? 20 : 120, thirdSpeaker,
-                            (thirdSpeaker == "Bob" ? "She also reserved budget funds for procurement." : "I reserved budget funds for procurement.")
-                            + (compoundEvidence ? " The report covered it." : "")),
-                        Segment(second == "S4" ? 30 : 180, "Bob", "We needed budget provisions for next quarter."),
-                        Segment(600, "Maria", "I documented the cutover."),
-                        Segment(1200, "Bob", "I presented the plans."),
-                    ],
-                },
-            });
-            chat.SetRecording(job);
-            await AskAsync(chat, "What did Maria say about the budget?");
-            await AskAsync(chat, "Why?");
-            await AskAsync(chat, followUp);
-            Assert.Null(chat.Entries[^1].Failure);
-            var request = provider.Requests[^1];
-            Assert.Equal(followUp, request.Question);
-            Assert.Equal("Why?", request.PreviousTurn!.Question);
-            Assert.True(request.PreviousTurn.Speaker == expectedSpeaker,
-                $"Expected {expectedSpeaker} for [{first}] followed by [{second}], received {request.PreviousTurn.Speaker}.");
-            Assert.Contains(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S5" : "S6"));
-            Assert.DoesNotContain(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S6" : "S5"));
-        }
+                AudioDuration = TimeSpan.FromMinutes(21),
+                Segments =
+                [
+                    Segment(0, firstSpeaker, (firstSpeaker == "Bob" ? "Maria told me she approved the budget." : "I approved the budget.")
+                        + (compoundEvidence ? " The report covered it." : "")),
+                    Segment(compoundEvidence ? 10 : 60, "Bob", silentMiddle ? "" : "The budget staffing needs would be covered."),
+                    Segment(compoundEvidence ? 20 : 120, thirdSpeaker,
+                        (thirdSpeaker == "Bob" ? "She also reserved budget funds for procurement." : "I reserved budget funds for procurement.")
+                        + (compoundEvidence ? " The report covered it." : "")),
+                    Segment(second == "S4" ? 30 : 180, "Bob", "We needed budget provisions for next quarter."),
+                    Segment(600, "Maria", "I documented the cutover."),
+                    Segment(1200, "Bob", "I presented the plans."),
+                ],
+            },
+        });
+        chat.SetRecording(job);
+        await AskAsync(chat, "What did Maria say about the budget?");
+        await AskAsync(chat, "Why?");
+        await AskAsync(chat, followUp);
+        Assert.Null(chat.Entries[^1].Failure);
+        var request = provider.Requests[^1];
+        Assert.Equal(followUp, request.Question);
+        Assert.Equal("Why?", request.PreviousTurn!.Question);
+        Assert.True(request.PreviousTurn.Speaker == expectedSpeaker,
+            $"Expected {expectedSpeaker} for [{first}] followed by [{second}], received {request.PreviousTurn.Speaker}.");
+        Assert.Contains(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S5" : "S6"));
+        Assert.DoesNotContain(request.Evidence, window => window.CitationId == (expectedSpeaker == "Maria" ? "S6" : "S5"));
 
         static TranscriptSegment Segment(int from, string speaker, string text) => new()
         {
@@ -1681,17 +1625,20 @@ public partial class AskChatTests
         };
     }
 
-    private static async Task CheckFreshSpeakerCoverageAsync()
+    [Theory]
+    [InlineData("S3-S4", null, null)]
+    [InlineData("S3, S4", null, null)]
+    [InlineData("S1, S4", null, null)]
+    [InlineData("S5", null, null)]
+    [InlineData("S1, S2", null, "Maria")]
+    [InlineData("S1-S4", "I approved the budget", "Maria")]
+    [InlineData("S1, S2, S4", "I approved the budget", null)]
+    [InlineData("S1, S2-S3", "I approved the budget", "Maria")]
+    [InlineData("S1, S4", "Maria told me she approved the budget", null)]
+    [InlineData("S1, S5", "Maria told me she approved the budget", null)]
+    [InlineData("S1, S3", "Maria told me she approved the budget", "Bob")]
+    public async Task FollowUpsUseOnlySpeakersSupportedByFreshCitations(string cites, string? quotedText, string? speaker)
     {
-        var scenarios = new (string Cites, string? Quote, string? Speaker)[]
-        {
-            ("S3-S4", null, null), ("S3, S4", null, null), ("S1, S4", null, null), ("S5", null, null),
-            ("S1, S2", null, "Maria"), ("S1-S4", "I approved the budget", "Maria"),
-            ("S1, S2, S4", "I approved the budget", null), ("S1, S2-S3", "I approved the budget", "Maria"),
-            ("S1, S4", "Maria told me she approved the budget", null),
-            ("S1, S5", "Maria told me she approved the budget", null),
-            ("S1, S3", "Maria told me she approved the budget", "Bob"),
-        };
         const string continuation = "And why were the plans delayed?";
         const string followUp = "What else did she say?";
         var document = SpeakerFixture(
@@ -1702,60 +1649,53 @@ public partial class AskChatTests
             (240, null, "A new schedule for the plans was posted."),
             (600, "Maria", "I documented the cutover."),
             (1200, "Bob", "I published the timeline."));
-        foreach (var scenario in scenarios)
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
         {
-            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
-            {
-                continuation => $"The discussion addressed the issue{(scenario.Quote is { } quote ? $" «{quote}»" : "")}. [{scenario.Cites}]",
-                followUp => $"They made another remark. [{request.Evidence[^1].CitationId}]",
-                _ => "Bob reported Maria's approval. [S1]",
-            }));
-            var chat = OpenFixture(document, provider);
-            await AskAsync(chat, "What did Maria say about the budget?");
-            await AskAsync(chat, continuation);
-            Assert.Null(chat.Entries[^1].Failure);
-            await AskAsync(chat, followUp);
-            var next = provider.Requests[^1];
-            Assert.Equal(continuation, next.PreviousTurn!.Question);
-            Assert.Equal(scenario.Speaker, next.PreviousTurn.Speaker);
-            Assert.Equal(scenario.Speaker == "Maria", next.Evidence.Any(window => window.CitationId == "S6"));
-            Assert.Equal(scenario.Speaker == "Bob", next.Evidence.Any(window => window.CitationId == "S7"));
-        }
+            continuation => $"The discussion addressed the issue{(quotedText is { } quote ? $" «{quote}»" : "")}. [{cites}]",
+            followUp => $"They made another remark. [{request.Evidence[^1].CitationId}]",
+            _ => "Bob reported Maria's approval. [S1]",
+        }));
+        var chat = OpenFixture(document, provider);
+        await AskAsync(chat, "What did Maria say about the budget?");
+        await AskAsync(chat, continuation);
+        Assert.Null(chat.Entries[^1].Failure);
+        await AskAsync(chat, followUp);
+        var next = provider.Requests[^1];
+        Assert.Equal(continuation, next.PreviousTurn!.Question);
+        Assert.Equal(speaker, next.PreviousTurn.Speaker);
+        Assert.Equal(speaker == "Maria", next.Evidence.Any(window => window.CitationId == "S6"));
+        Assert.Equal(speaker == "Bob", next.Evidence.Any(window => window.CitationId == "S7"));
     }
 
-    private static async Task CheckDirectAndPossessiveSubjectsAsync()
+    [Theory]
+    [InlineData("What else did she say?", true, "S3", "S2")]
+    [InlineData("What did she also say?", true, "S3", "S2")]
+    [InlineData("Why did she not mention it?", true, "S1", "S2")]
+    [InlineData("What did she forget to mention?", true, "S1", "S2")]
+    [InlineData("What did she have to say?", true, "S1", "S2")]
+    [InlineData("What did she have to add?", true, "S3", "S2")]
+    [InlineData("What did she want to explain?", true, "S1", "S2")]
+    [InlineData("What did she actually say about the cutover?", true, "S3", "S2")]
+    [InlineData("What did her manager say?", true, "S2", "S3")]
+    [InlineData("What else did her manager say she should change?", true, "S2", "S3")]
+    [InlineData("What else did Bob say she should change?", false, "S2", "S3")]
+    public async Task DirectAndPossessiveQuestionsUseTheExpectedSubject(
+        string question, bool carryContext, string expectedSource, string excludedSource)
     {
         var document = SpeakerFixture(
             (0, "Maria", "We approved the budget."),
             (600, "Bob", "I'm her manager and asked her to change the plans."),
             (1200, "Maria", "I documented the cutover."));
-        var scenarios = new (string Question, bool CarryContext, string ExpectedSource, string ExcludedSource)[]
-        {
-            ("What else did she say?", true, "S3", "S2"),
-            ("What did she also say?", true, "S3", "S2"),
-            ("Why did she not mention it?", true, "S1", "S2"),
-            ("What did she forget to mention?", true, "S1", "S2"),
-            ("What did she have to say?", true, "S1", "S2"),
-            ("What did she have to add?", true, "S3", "S2"),
-            ("What did she want to explain?", true, "S1", "S2"),
-            ("What did she actually say about the cutover?", true, "S3", "S2"),
-            ("What did her manager say?", true, "S2", "S3"),
-            ("What else did her manager say she should change?", true, "S2", "S3"),
-            ("What else did Bob say she should change?", false, "S2", "S3"),
-        };
-        foreach (var scenario in scenarios)
-        {
-            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
-                $"They answered the question. [{request.Evidence[^1].CitationId}]"));
-            var chat = OpenFixture(document, provider);
-            await AskAsync(chat, "What did Maria say about the budget?");
-            await AskAsync(chat, scenario.Question);
-            var request = provider.Requests[^1];
-            Assert.Equal(scenario.Question, request.Question);
-            Assert.Equal(scenario.CarryContext ? "Maria" : null, request.PreviousTurn?.Speaker);
-            Assert.Contains(request.Evidence, window => window.CitationId == scenario.ExpectedSource);
-            Assert.DoesNotContain(request.Evidence, window => window.CitationId == scenario.ExcludedSource);
-        }
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
+            $"They answered the question. [{request.Evidence[^1].CitationId}]"));
+        var chat = OpenFixture(document, provider);
+        await AskAsync(chat, "What did Maria say about the budget?");
+        await AskAsync(chat, question);
+        var request = provider.Requests[^1];
+        Assert.Equal(question, request.Question);
+        Assert.Equal(carryContext ? "Maria" : null, request.PreviousTurn?.Speaker);
+        Assert.Contains(request.Evidence, window => window.CitationId == expectedSource);
+        Assert.DoesNotContain(request.Evidence, window => window.CitationId == excludedSource);
     }
 
     private static TranscriptDocument SpeakerFixture(params (int Start, string? Speaker, string Speech)[] segments) =>
@@ -1785,7 +1725,15 @@ public partial class AskChatTests
         return chat;
     }
 
-    private static async Task CheckSubjectTransitionsAcrossTopicsAsync()
+    [Theory]
+    [InlineData("What did her manager say?", "S1-S2", "Bob", "S5", "S4")]
+    [InlineData("What did her manager say?", "S1,S2", null, "S1", "S5", "S2, S1")]
+    [InlineData("What did she actually say about the cutover?", "S3", "Maria", "S4", "S5")]
+    [InlineData("What did Maria try to explain about the cutover?", "S3", "Maria", "S4", "S5")]
+    [InlineData("What happened with the tooling rollout?", "S5-S6", null, "S5-S6", "S4")]
+    public async Task FollowUpsCarryOnlyTheCurrentSubjectAcrossTopicChanges(
+        string nextQuestion, string middleSource, string? nextSpeaker, string included, string excluded,
+        string managerSources = "S2")
     {
         const string first = "What did Maria say about the budget?";
         const string manager = "What did her manager say?";
@@ -1801,61 +1749,52 @@ public partial class AskChatTests
             (1800, "Bob", "The tooling rollout was paused."),
             (1810, "Carol", "The tooling rollout resumed Friday."));
 
-        await Check(manager, "S1-S2", "Bob", "S5", "S4");
-        await Check(manager, "S1,S2", null, "S1", "S5", managerSources: "S2, S1");
-        await Check(topical, "S3", "Maria", "S4", "S5");
-        await Check(namedTopical, "S3", "Maria", "S4", "S5");
-        await Check(unrelated, "S5-S6", null, "S5-S6", "S4");
-
-        async Task Check(string nextQuestion, string middleSource, string? nextSpeaker, string included, string excluded,
-            string managerSources = "S2")
+        var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
         {
-            var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(request.Question switch
+            manager => $"Bob said «I asked Maria to change the timeline» [{managerSources}].",
+            topical or namedTopical => "Bob reported that Maria scheduled the cutover for Tuesday [S3].",
+            unrelated => "The speakers described a pause and a restart [S5-S6].",
+            followUp => $"They added another detail. [{request.Evidence[^1].CitationId}]",
+            _ => "They discussed approval of the budget and a timeline change. [S1-S2]",
+        }));
+        // Show both labels independently for the multi-source case so the quote verifies
+        // Bob's source while Maria's separately cited source still makes attribution ambiguous.
+        var fixture = managerSources == "S2, S1"
+            ? document with
             {
-                manager => $"Bob said «I asked Maria to change the timeline» [{managerSources}].",
-                topical or namedTopical => "Bob reported that Maria scheduled the cutover for Tuesday [S3].",
-                unrelated => "The speakers described a pause and a restart [S5-S6].",
-                followUp => $"They added another detail. [{request.Evidence[^1].CitationId}]",
-                _ => "They discussed approval of the budget and a timeline change. [S1-S2]",
-            }));
-            // Show both labels independently for the multi-source case so the quote verifies
-            // Bob's source while Maria's separately cited source still makes attribution ambiguous.
-            var fixture = managerSources == "S2, S1"
-                ? document with
-                {
-                    Segments =
-                    [
-                        document.Segments[0],
-                        document.Segments[1].Shift(TimeSpan.FromSeconds(50)) with
-                        {
-                            Text = document.Segments[1].Text + " The budget covers the work.",
-                        },
-                        .. document.Segments.Skip(2),
-                    ],
-                }
-                : document;
-            var chat = OpenFixture(fixture, provider);
-            await AskAsync(chat, first);
-            await AskAsync(chat, nextQuestion);
-            var middle = provider.Requests[^1];
-            Assert.Equal(middleSource, string.Join(',', middle.Evidence.Select(w => w.CitationId).Order()));
-            Assert.Equal(nextQuestion is unrelated or namedTopical ? null : "Maria", middle.PreviousTurn?.Speaker);
-            if (nextQuestion == manager)
-            {
-                Assert.True(chat.Entries[^1].Lead?.QuoteVerified);
+                Segments =
+                [
+                    document.Segments[0],
+                    document.Segments[1].Shift(TimeSpan.FromSeconds(50)) with
+                    {
+                        Text = document.Segments[1].Text + " The budget covers the work.",
+                    },
+                    .. document.Segments.Skip(2),
+                ],
             }
-
-            await AskAsync(chat, followUp);
-            var next = provider.Requests[^1];
-            Assert.Equal(followUp, next.Question);
-            Assert.Equal(nextQuestion, next.PreviousTurn!.Question);
-            Assert.Equal(nextSpeaker, next.PreviousTurn.Speaker);
-            Assert.Contains(next.Evidence, window => window.CitationId == included);
-            Assert.DoesNotContain(next.Evidence, window => window.CitationId == excluded);
+            : document;
+        var chat = OpenFixture(fixture, provider);
+        await AskAsync(chat, first);
+        await AskAsync(chat, nextQuestion);
+        var middle = provider.Requests[^1];
+        Assert.Equal(middleSource, string.Join(',', middle.Evidence.Select(w => w.CitationId).Order()));
+        Assert.Equal(nextQuestion is unrelated or namedTopical ? null : "Maria", middle.PreviousTurn?.Speaker);
+        if (nextQuestion == manager)
+        {
+            Assert.True(chat.Entries[^1].Lead?.QuoteVerified);
         }
+
+        await AskAsync(chat, followUp);
+        var next = provider.Requests[^1];
+        Assert.Equal(followUp, next.Question);
+        Assert.Equal(nextQuestion, next.PreviousTurn!.Question);
+        Assert.Equal(nextSpeaker, next.PreviousTurn.Speaker);
+        Assert.Contains(next.Evidence, window => window.CitationId == included);
+        Assert.DoesNotContain(next.Evidence, window => window.CitationId == excluded);
     }
 
-    private static async Task CheckOverLimitFollowUpAsync()
+    [Fact]
+    public async Task OverLimitFollowUpsKeepTheirPreviousContext()
     {
         const string summary = "The team postponed the launch.";
         var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
@@ -1888,10 +1827,13 @@ public partial class AskChatTests
             StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task CopyLeadsWithTheMarkerAndCarriesTimestampsAndBothProvenances()
+    [Theory]
+    [InlineData(false, "a67b63725a5e")]
+    [InlineData(true, "d787c4525065")]
+    public async Task CopyLeadsWithTheMarkerAndCarriesTimestampsAndBothProvenances(
+        bool separateEvidence, string fingerprint)
     {
-        var (chat, _, _) = Chat();
+        var (chat, _, _) = Chat(Transcribed(separateEvidence: separateEvidence));
         string? copied = null;
         chat.CopyToClipboard = text =>
         {
@@ -1922,7 +1864,7 @@ public partial class AskChatTests
         // And the transcript pin (decision 5): the segmentation the timestamps resolve against,
         // as segment count and hash prefix — the source name and ASR model alone cannot say
         // which segmentation, and a re-transcription moves every id while looking fine.
-        Assert.Contains("(3 segments, sha256 ", copied, StringComparison.Ordinal);
+        Assert.Contains($"(3 segments, sha256 {fingerprint}…)", copied, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2078,20 +2020,38 @@ public partial class AskChatTests
         // IsRunning is set only after the load await returns, so the residency probe alone reads
         // false for the whole stretch a large model spends loading — the session's busy flag is
         // the half of the probe that covers it, and this drives that stretch for real.
-        var session = new ModelSession(new FakeEngineProvider(
-            new FakeEngineOptions { LoadDelay = TimeSpan.FromSeconds(1) }));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new ObservedTranscriptionEngine
+        {
+            BeforeLoadAsync = ct =>
+            {
+                entered.TrySetResult();
+                return release.Task.WaitAsync(ct);
+            },
+        };
+        await using var session = new ModelSession(new ShutdownTests.OrderRecordingProvider(engine));
         var loading = session.LoadAsync(new EngineSelection { Model = ModelCatalog.Default.Recommended });
-        Assert.True(session.IsBusy);
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            await entered.Task.WaitAsync(timeout);
+            Assert.True(session.IsBusy);
+            Assert.False(loading.IsCompleted);
 
-        var (chat, provider, _) = Chat(session: session);
-        chat.QuestionText = "anything?";
-        await chat.AskCommand.ExecuteAsync(null);
+            var (chat, provider, _) = Chat(session: session);
+            chat.QuestionText = "anything?";
+            await chat.AskCommand.ExecuteAsync(null).WaitAsync(timeout);
 
-        Assert.Empty(chat.Entries);
-        Assert.Equal(0, provider.Created);
-        Assert.Contains("transcription", chat.ResidencyNotice, StringComparison.OrdinalIgnoreCase);
-
-        await loading;
+            Assert.Empty(chat.Entries);
+            Assert.Equal(0, provider.Created);
+            Assert.Contains("transcription", chat.ResidencyNotice, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await loading.WaitAsync(timeout);
+        }
     }
 
     [Fact]
@@ -2560,18 +2520,13 @@ public class AnswerContextBudgetTests
 public class AskChatWindowTests
 {
     private static (MainWindow Window, MainWindowViewModel ViewModel, FakeMediaPlayer Player) Open(
-        FakeAnswerOptions? options = null)
+        FakeAnswerOptions? options = null, JobViewModel? job = null, IAnswerEngineProvider? answerEngines = null)
     {
-        var player = new FakeMediaPlayer { DurationToReport = TimeSpan.FromMinutes(2) };
-        var directory = TestTemp.NewDirectory("uindosill-askchat");
-        var viewModel = new MainWindowViewModel(
-            new FakeEngineProvider(),
-            new LocalModelStore(directory),
-            ModelCatalog.Default,
-            player: player,
-            answerEngines: new FakeAnswerEngineProvider(options));
+        var player = new FakeMediaPlayer { DurationToReport = TimeSpan.FromMinutes(3) };
+        var viewModel = AskWindowFixture.CreateViewModel("uindosill-askchat", player,
+            () => answerEngines ?? new FakeAnswerEngineProvider(options));
 
-        viewModel.Transcribe.Jobs.Add(AskTabTests.Transcribed());
+        viewModel.Transcribe.Jobs.Add(job ?? AskTabTests.Transcribed());
         viewModel.SelectedTab = 4;
 
         var window = new MainWindow { DataContext = viewModel };
@@ -2584,30 +2539,96 @@ public class AskChatWindowTests
     [AvaloniaFact]
     public async Task AskingThroughTheWindowRendersBulletsAndAChipClickSeeksThePlayer()
     {
-        var (window, viewModel, player) = Open();
+        var (window, viewModel, player) = Open(job: AskChatTests.Transcribed(separateEvidence: true));
 
         // Live: everything the panel needs exists, so the cover is down and the input takes.
         Assert.Null(viewModel.Ask.Chat.PanelNotice);
         Assert.False(window.FindControl<Border>("AskNotice")!.IsVisible);
         Assert.True(window.FindControl<DockPanel>("AskPanel")!.IsEnabled);
 
-        // The fixture's segments say "one", "two", "three"; the question has to say one of them,
-        // because a question retrieval cannot match is the abstain path, not an answer.
-        viewModel.Ask.Chat.QuestionText = "tell me about two";
-        await viewModel.Ask.Chat.AskCommand.ExecuteAsync(null);
+        var input = window.FindControl<TextBox>("AskInput")!;
+        input.Focus();
+        input.Text = "What did Maria present about the axolotl?";
+        window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        await viewModel.Ask.Chat.AskCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(5));
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
 
         var entry = Assert.Single(viewModel.Ask.Chat.Entries);
         Assert.True(entry.IsDone);
 
-        var chip = entry.Bullets.SelectMany(b => b.Citations).First(c => c.IsResolved);
-        chip.SeekCommand.Execute(null);
+        var chip = Assert.Single(entry.Bullets.SelectMany(b => b.Citations), citation => citation.IsResolved);
+        var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(), candidate =>
+            ReferenceEquals(candidate.DataContext, chip) && candidate.IsEffectivelyVisible);
+        Assert.Equal("01:00–01:10", button.Content);
+        Click(window, button);
 
-        // Through the same transport a clicked cue uses: the seek plays, because a citation chip
-        // is a request to hear the claim.
         Assert.True(player.IsPlaying);
-        Assert.True(player.Position >= TimeSpan.Zero);
+        Assert.Equal(TimeSpan.FromSeconds(60), player.Position);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task AnUncitedLeadShowsTheSameMarkerOnScreenAndWhenCopied()
+    {
+        // Observed on the first real overview, 2026-08-25: the 26B wrote a good framing sentence
+        // and cited nothing. The panel draws [unverified] on it; the copied form used to print
+        // it bare, so the same sentence read MORE confident in an email than in the application
+        // — the inverse of the rule the bullet marker exists for.
+        var (window, viewModel, _) = Open();
+        var transcript = new TranscriptDocument
+        {
+            SourceName = "/tmp/a.wav",
+            AudioDuration = TimeSpan.FromSeconds(10),
+            Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "the budget was approved" }],
+        };
+
+        var answer = AnswerParser.Parse(
+            "This recording is about a budget [?]\n- Budget: it was approved [S1]\n", allowLead: true);
+        var entry = new ChatEntryViewModel("give me a summary", _ => Task.CompletedTask);
+
+        string? copied = null;
+        var copying = new ChatEntryViewModel("give me a summary", text =>
+        {
+            copied = text;
+            return Task.CompletedTask;
+        });
+
+        copying.Complete(answer, CitationValidator.Validate(answer, transcript), [], transcript, _ => { });
+        Assert.True(copying.Lead!.IsUncited);
+        viewModel.Ask.Chat.Entries.Add(copying);
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+
+        const string marker = "[not separately checked]";
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), block =>
+            ReferenceEquals(block.DataContext, copying.Lead) && block.Text == marker && block.IsEffectivelyVisible);
+        await copying.CopyCommand.ExecuteAsync(null);
+
+        Assert.NotNull(copied);
+
+        // In the lead's own words, not a bullet's — the maintainer's decision, 2026-08-25: an
+        // opening sentence that cites nothing failed no check, because there was none to fail.
+        // The marker stays (a lead can assert more than its bullets support); the wording says
+        // what is true of it. Screen and email read from the same constant so they cannot drift.
+        Assert.Contains(
+            marker + " This recording is about a budget",
+            copied,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(ChatEntryViewModel.UncitedNotice, copied, StringComparison.Ordinal);
+        Assert.DoesNotContain("the model marked part of this claim as unsupported", copied, StringComparison.Ordinal);
+
+        // And a lead that does cite carries its times instead of the marker.
+        var cited = AnswerParser.Parse(
+            "This recording is about a budget [S1]\n- Budget: it was approved [S1]\n", allowLead: true);
+        entry.Complete(cited, CitationValidator.Validate(cited, transcript), [], transcript, _ => { });
+        Assert.False(entry.Lead!.IsUncited);
+        viewModel.Ask.Chat.Entries.Add(entry);
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBlock>(), block =>
+            ReferenceEquals(block.DataContext, entry.Lead) && block.Text == marker && block.IsEffectivelyVisible);
+        window.Close();
     }
 
     [AvaloniaFact]
@@ -2769,56 +2790,108 @@ public class AskChatWindowTests
         Assert.Single(viewModel.Ask.Chat.Entries);
     }
 
-    [AvaloniaFact]
-    public async Task WhileAnAskRunsStopIsTheButtonAndEscapeStopsIt()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhileAnAskRunsTheStopButtonAndEscapeCanCancelIt(bool escape)
     {
-        // During a 467.9-second measured prefill the panel used to be a dead room: StopCommand
-        // existed and nothing was bound to it. The Stop button stands where Ask stood, and
-        // Escape in the input is the keyboard's way to the same exit.
-        var gate = new TaskCompletionSource();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (window, viewModel, _) = Open(new FakeAnswerOptions { LoadGate = gate.Task });
+        var chat = viewModel.Ask.Chat;
+        var timeout = TimeSpan.FromSeconds(5);
 
-        viewModel.Ask.Chat.QuestionText = "tell me about two";
-        var asking = viewModel.Ask.Chat.AskCommand.ExecuteAsync(null);
-        Dispatcher.UIThread.RunJobs();
-        window.UpdateLayout();
+        chat.QuestionText = "tell me about two";
+        var asking = chat.AskCommand.ExecuteAsync(null);
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
 
-        Assert.False(window.FindControl<Button>("AskSend")!.IsVisible);
-        Assert.True(window.FindControl<Button>("AskStop")!.IsVisible);
+            var send = window.FindControl<Button>("AskSend")!;
+            var stop = window.FindControl<Button>("AskStop")!;
+            Assert.False(send.IsVisible);
+            Assert.True(stop.IsVisible);
+            Assert.False(asking.IsCompleted);
 
-        window.FindControl<TextBox>("AskInput")!.Focus();
-        window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
-        Dispatcher.UIThread.RunJobs();
-        await asking;
+            if (escape)
+            {
+                window.FindControl<TextBox>("AskInput")!.Focus();
+                window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            }
+            else
+            {
+                Click(window, stop);
+            }
 
-        var entry = Assert.Single(viewModel.Ask.Chat.Entries);
-        Assert.Equal("Stopped.", entry.Failure);
-        Assert.False(viewModel.Ask.Chat.IsAsking);
+            Dispatcher.UIThread.RunJobs();
+            await asking.WaitAsync(timeout);
+            Assert.Equal("Stopped.", Assert.Single(chat.Entries).Failure);
+            Assert.False(chat.IsAsking);
 
-        window.UpdateLayout();
-        Assert.True(window.FindControl<Button>("AskSend")!.IsVisible);
+            window.UpdateLayout();
+            Assert.True(send.IsVisible);
+            Assert.False(stop.IsVisible);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            await asking.WaitAsync(timeout);
+            window.Close();
+        }
     }
 
     [AvaloniaFact]
     public void OpeningTheAskTabLooksAgainAtWhatThePanelNeeds()
     {
-        // The cover tells the user to put a .gguf in the models folder "and come back here";
-        // switching to the tab is the coming back, so it has to re-run the availability check
-        // the way the Models tab re-reads its directory.
-        var (_, viewModel, _) = Open();
-        viewModel.SelectedTab = 0;
+        const string unavailable = "Install an answer model to continue.";
+        var provider = new AvailabilityProvider { WhyNot = unavailable };
+        var (window, viewModel, _) = Open(answerEngines: provider);
+        var notice = window.FindControl<Border>("AskNotice")!;
+        var panel = window.FindControl<DockPanel>("AskPanel")!;
+        Assert.True(notice.IsVisible);
+        Assert.False(panel.IsEnabled);
 
-        var refreshed = false;
-        viewModel.Ask.Chat.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(AskChatViewModel.PanelNotice))
-            {
-                refreshed = true;
-            }
-        };
+        viewModel.SelectedTab = 0;
+        provider.WhyNot = null;
+        var checksBefore = provider.Checks;
+        var refreshed = new List<string?>();
+        viewModel.Ask.Chat.PropertyChanged += (_, e) => refreshed.Add(e.PropertyName);
 
         viewModel.SelectedTab = 4;
-        Assert.True(refreshed);
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+
+        Assert.Contains(nameof(AskChatViewModel.PanelNotice), refreshed);
+        Assert.Contains(nameof(AskChatViewModel.IsPanelEnabled), refreshed);
+        Assert.True(provider.Checks > checksBefore);
+        Assert.Null(viewModel.Ask.Chat.PanelNotice);
+        Assert.False(notice.IsVisible);
+        Assert.True(panel.IsEnabled);
+        window.Close();
+    }
+
+    private sealed class AvailabilityProvider : IAnswerEngineProvider
+    {
+        private readonly FakeAnswerEngineProvider _inner = new();
+
+        public string? WhyNot { get; set; }
+
+        public int Checks { get; private set; }
+
+        public AskModePreference ModePreference => _inner.ModePreference;
+
+        public int EvidenceWindows => _inner.EvidenceWindows;
+
+        public AnswerEngineAvailability Check()
+        {
+            Checks++;
+            return WhyNot is null ? _inner.Check() : new AnswerEngineAvailability { WhyNot = WhyNot };
+        }
+
+        public AnswerEngineSelection SelectEngine() => _inner.SelectEngine();
+
+        public IAnswerEngine Create(AnswerEngineSelection selection, int contextTokens) =>
+            _inner.Create(selection, contextTokens);
     }
 
     [AvaloniaFact]
@@ -2842,15 +2915,29 @@ public class AskChatWindowTests
         });
         viewModel.Ask.Chat.SetRecording(job);
 
-        var suggestion = viewModel.Ask.Suggestions[1];
-        Assert.Equal("What did they decide?", suggestion);
-        await viewModel.Ask.Chat.AskSuggestionCommand.ExecuteAsync(suggestion);
+        const string suggestion = "What did they decide?";
         Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var chip = Assert.Single(window.GetVisualDescendants().OfType<Button>(), button =>
+            Equals(button.Content, suggestion) && button.IsEffectivelyVisible);
+        Assert.Equal(suggestion, chip.CommandParameter);
+        Click(window, chip);
+        await viewModel.Ask.Chat.AskSuggestionCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(5));
 
         var entry = Assert.Single(viewModel.Ask.Chat.Entries);
         Assert.Equal(suggestion, entry.Question);
         Assert.Null(entry.Failure);
         Assert.False(entry.Abstained);
         Assert.True(entry.CanCopy);
+        window.Close();
+    }
+
+    private static void Click(MainWindow window, Button button)
+    {
+        Assert.True(button.IsEffectivelyEnabled);
+        var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window);
+        Assert.NotNull(center);
+        window.MouseDown(center.Value, MouseButton.Left);
+        window.MouseUp(center.Value, MouseButton.Left);
     }
 }

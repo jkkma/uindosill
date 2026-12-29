@@ -1,12 +1,13 @@
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
-using Parakeet.Audio;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
+using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
 
@@ -18,32 +19,8 @@ public class TranslationTests
 {
     private static (TranscribeViewModel ViewModel, string Directory) Create()
     {
-        var directory = TestTemp.NewDirectory("uindosill-tr");
-        var main = new MainWindowViewModel(new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        main.Transcribe.OutputDirectory = directory;
-
-        main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor })
-            .GetAwaiter().GetResult();
-
-        return (main.Transcribe, directory);
-    }
-
-    private static string WriteWav(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        var samples = new float[16_000 * 4];
-        var random = new Random(5);
-
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var second = i / 16_000.0;
-            samples[i] = second is > 0.5 and < 3.2
-                ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / 16_000.0))
-                : (float)(random.NextDouble() * 0.001 - 0.0005);
-        }
-
-        WavWriter.WriteFile(path, samples, 16_000);
-        return path;
+        var (_, viewModel, directory) = TranscribeTestFixture.Create("uindosill-tr", static () => new FakeEngineProvider());
+        return (viewModel, directory);
     }
 
     /// <summary>
@@ -116,7 +93,7 @@ public class TranslationTests
             TranslatedTo = "en",
             Segments = [spoken.Segments[0] with { Text = "hello" }],
             TranslationModelId = "opus-mt-tc-bible-big-mul-en-fp32",
-            TranslationBackend = ComputeBackend.WebGpu,
+            TranslationBackend = ComputeBackend.Cpu,
         };
 
         var job = new JobViewModel("/tmp/a.wav");
@@ -125,7 +102,7 @@ public class TranslationTests
             source: spoken);
 
         Assert.Equal("Speakers: pyannote-speaker-diarization-community-1 on webgpu", job.SpeakerProvenance);
-        Assert.Equal("English: opus-mt-tc-bible-big-mul-en-fp32 on webgpu", job.TranslationProvenance);
+        Assert.Equal("English: opus-mt-tc-bible-big-mul-en-fp32 on cpu", job.TranslationProvenance);
 
         // Running the file again clears both, so a row cannot describe a run that is no longer
         // happening — the rule Reset already held for the transcript and the outputs.
@@ -163,7 +140,7 @@ public class TranslationTests
         var (viewModel, directory) = Create();
         Assert.Null(viewModel.SpokenLanguage.Code);
         viewModel.SpokenLanguage = TranscribeViewModel.SpokenLanguages.Single(choice => choice.Code == "ja");
-        viewModel.AddFiles([WriteWav(directory, "speech.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "speech.wav")]);
         foreach (var format in viewModel.Formats)
         {
             format.IsSelected = format.Id == "json";
@@ -186,7 +163,7 @@ public class TranslationTests
         Assert.True(viewModel.CanTranslate);      // the fake provider has a translator
         Assert.Null(viewModel.TranslationHint);
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         SelectPlainTextOnly(viewModel);
 
         // Off: one transcript, nothing to switch to.
@@ -215,12 +192,9 @@ public class TranslationTests
     [Fact]
     public async Task ATranslatedExportWritesTheEnglishBesideTheSpokenFilesNeverOverThem()
     {
-        // SubRip has no comment syntax, so SRT cannot carry the marker in-band and is covered by
-        // its name instead: exporting a translated row writes the spoken files under the plain
-        // stem and the English beside them under the .en one, and the infix is what keeps the
-        // second from destroying the first.
+        // Plain-text exports put the English document beside the spoken one under the .en infix.
         var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         SelectPlainTextOnly(viewModel);
 
         await viewModel.StartCommand.ExecuteAsync(null);
@@ -251,7 +225,7 @@ public class TranslationTests
         // wrong word at every moment and look entirely correct doing it, so the export writes the
         // word-timed file for the spoken transcript only and says so.
         var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
 
         foreach (var format in viewModel.Formats)
         {
@@ -277,11 +251,11 @@ public class TranslationTests
         SelectPlainTextOnly(viewModel);
 
         // One translated file, then a second that is not: the queue holds both kinds at once.
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         viewModel.TranslateToEnglish = true;
         await viewModel.StartCommand.ExecuteAsync(null);
 
-        viewModel.AddFiles([WriteWav(directory, "b.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "b.wav")]);
         viewModel.TranslateToEnglish = false;
         await viewModel.StartCommand.ExecuteAsync(null);
 
@@ -315,7 +289,7 @@ public class TranslationTests
         // already selected does not, and the switcher would stay hidden on the transcript that had
         // just been translated until the user clicked another file and back.
         var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         SelectPlainTextOnly(viewModel);
         viewModel.TranslateToEnglish = true;
 
@@ -461,14 +435,18 @@ public class TranslationTests
 
         // Bound to something, rather than a control the view never reads: this window has shipped
         // one of those before.
-        var optIn = window.FindControl<CheckBox>("TranslateToEnglish");
-        Assert.NotNull(optIn);
-        Assert.False(optIn!.IsChecked);
+        var optIn = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),
+            control => control.Name == "TranslateToEnglish");
+        Assert.True(optIn.IsEffectivelyVisible);
+        Assert.False(optIn.IsChecked);
         Assert.True(optIn.IsEnabled);   // the fake provider has a translator
 
         main.Transcribe.TranslateToEnglish = true;
         window.UpdateLayout();
         Assert.True(optIn.IsChecked);
+        optIn.IsChecked = false;
+        Assert.False(main.Transcribe.TranslateToEnglish);
+        window.Close();
     }
 
     /// <inheritdoc cref="TheTranscribeTabCarriesTheEnglishOptIn" />
@@ -501,7 +479,7 @@ public class TranslationTests
         var window = new MainWindow { DataContext = main };
         window.Show();
 
-        main.Transcribe.AddFiles([WriteWav(directory, "a.wav")]);
+        main.Transcribe.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         SelectPlainTextOnly(main.Transcribe);
         main.Transcribe.TranslateToEnglish = true;
         await main.Transcribe.StartCommand.ExecuteAsync(null);

@@ -57,12 +57,10 @@ class ProcessTreeTests(unittest.TestCase):
                 leader_children = (Path("/proc/self/task") / str(os.getpid()) / "children").read_text().split()
                 self.assertNotIn(str(child.pid), leader_children)
 
-                child_rss = lab.linux_rss_bytes(child.pid)
-                self.assertIsNotNone(child_rss)
+                child_rss, _ = lab.linux_memory_bytes(child.pid)
                 self.assertGreaterEqual(child_rss, 20 * 1024 * 1024)
                 parent_rss = _self_rss_bytes()
-                tree_rss = lab.linux_rss_bytes(os.getpid())
-                self.assertIsNotNone(tree_rss)
+                tree_rss, _ = lab.linux_memory_bytes(os.getpid())
                 # Allow small changes to resident sets between reads, while verifying inclusion and no double counting.
                 self.assertGreaterEqual(tree_rss, parent_rss + child_rss - 2 * 1024 * 1024)
                 self.assertLess(tree_rss, parent_rss + 2 * child_rss - 8 * 1024 * 1024)
@@ -76,11 +74,9 @@ class ProcessTreeTests(unittest.TestCase):
             ).result()
         with proc as child:
             self.assertEqual(child.stdout.readline(), b"ready\n")
-            child_rss = lab.linux_rss_bytes(child.pid)
-            self.assertIsNotNone(child_rss)
+            child_rss, _ = lab.linux_memory_bytes(child.pid)
             parent_rss = _self_rss_bytes()
-            tree_rss = lab.linux_rss_bytes(os.getpid())
-            self.assertIsNotNone(tree_rss)
+            tree_rss, _ = lab.linux_memory_bytes(os.getpid())
             self.assertGreaterEqual(tree_rss, parent_rss + child_rss - 2 * 1024 * 1024)
             self.assertLess(tree_rss, parent_rss + 2 * child_rss - 8 * 1024 * 1024)
 
@@ -97,13 +93,13 @@ class ProcessTreeTests(unittest.TestCase):
                     if children is not None:
                         (task / "children").write_text(children, encoding="utf-8")
 
-            self.assertEqual(lab.linux_rss_bytes(1, proc), (1 + 2 + 3 + 4) * 1024)
+            self.assertEqual(lab.linux_memory_bytes(1, proc), ((1 + 2 + 3 + 4) * 1024, 0))
 
     def test_handles_cycles_vanished_children_and_missing_root_or_proc(self):
         with tempfile.TemporaryDirectory() as directory:
             proc = Path(directory)
-            self.assertIsNone(lab.linux_rss_bytes(999, proc))
-            self.assertIsNone(lab.linux_rss_bytes(1, proc / "missing"))
+            self.assertIsNone(lab.linux_memory_bytes(999, proc))
+            self.assertIsNone(lab.linux_memory_bytes(1, proc / "missing"))
 
             # PID 1 lists a cycle back to 1, a live child 2, and a vanished child 99.
             # PID 2 lists 1 (cycle) and has a vanished task directory.
@@ -116,7 +112,7 @@ class ProcessTreeTests(unittest.TestCase):
                     task.mkdir(parents=True)
                     (task / "children").write_text(children, encoding="utf-8")
 
-            self.assertEqual(lab.linux_rss_bytes(1, proc), (10 + 20) * 1024)
+            self.assertEqual(lab.linux_memory_bytes(1, proc), ((10 + 20) * 1024, 0))
 
     def test_handles_thread_churn_reparenting_mid_walk(self):
         class ChurningTaskPath:
@@ -170,7 +166,7 @@ class ProcessTreeTests(unittest.TestCase):
                 (root / "task" / str(pid)).mkdir(parents=True)
                 (root / "status").write_text(f"PPid:\t{ppid}\nVmRSS:\t{rss_kb} kB\n", encoding="utf-8")
 
-            self.assertEqual(lab.linux_rss_bytes(10, proc), (100 + 200 + 300) * 1024)
+            self.assertEqual(lab.linux_memory_bytes(10, proc), ((100 + 200 + 300) * 1024, 0))
 
     @unittest.skipUnless(Path("/proc/thread-self/children").is_file(), "requires Linux procfs task children")
     def test_run_logged_samples_worker_thread_child_peak_rss(self):
@@ -214,7 +210,6 @@ class ProcessTreeTests(unittest.TestCase):
                 )
 
             self.assertEqual(lab.linux_memory_bytes(10, proc), (300 * 1024, 100 * 1024))
-            self.assertEqual(lab.linux_rss_bytes(10, proc), 300 * 1024)
 
 
 class ComputeWorkflowTests(unittest.TestCase):
@@ -457,7 +452,10 @@ class ComputeWorkflowTests(unittest.TestCase):
                 self.assertFalse(f_rep["process"]["sharedProcess"])
                 self.assertEqual(b_rep["process"]["runner"], "dotnet-exec")
                 self.assertTrue((Path(b_row["results"]).parent / "test.log").is_file())
-                for b_conv, f_conv in zip(b_rep["conversations"], f_rep["conversations"]):
+                b_convs, f_convs = b_rep["conversations"], f_rep["conversations"]
+                self.assertEqual([conv["id"] for conv in b_convs], [conv["id"] for conv in f_convs])
+                for b_conv, f_conv in zip(b_convs, f_convs):
+                    self.assertEqual([turn["id"] for turn in b_conv["turns"]], [turn["id"] for turn in f_conv["turns"]])
                     for b_turn, f_turn in zip(b_conv["turns"], f_conv["turns"]):
                         self.assertEqual(b_turn["disposition"], f_turn["disposition"])
                         self.assertEqual(b_turn["playableCitationFactCoverage"], f_turn["playableCitationFactCoverage"])

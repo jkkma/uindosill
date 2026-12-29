@@ -320,36 +320,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(SpeakerDurationWarning))]
     private bool _labelSpeakers;
 
-    /// <summary>
-    /// How many people are talking. Null is the field not yet filled in, and with the opt-in on
-    /// that is a state Start refuses rather than a request to estimate: this window requires the
-    /// number.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This is the window's half of the one repair this product has for a long recording. The
-    /// shipping diariser cannot be told a count, so the number does not steer the model: the labels
-    /// it produces are folded down to this many afterwards, merging the pair that talk over each
-    /// other least. That works because the failure past the length its labels are established to is
-    /// always over-segmentation — one person's identity drifting onto a second label — and merging
-    /// is the direction that can be repaired, where splitting one label back into two people is not.
-    /// </para>
-    /// <para>
-    /// Required rather than optional, and not because the estimate always fails — inside the
-    /// established bound it is measured correct. It is required because when the estimate fails it
-    /// fails silently: a drifted host arrives as a plausible extra speaker, nothing in the output
-    /// says which of "four people" and "one person heard twice" happened, and the one person who
-    /// trivially knows the real number was never asked. The command line keeps the blank-and-
-    /// estimate path, which is what the measurements run through.
-    /// </para>
-    /// <para>
-    /// Still blank rather than defaulting to two, because the number has to come from the user for
-    /// the fold to mean anything. The fold is wrong to apply unasked: on one of the eighteen AMI
-    /// development meetings the pair of <em>genuinely different</em> speakers who collide least
-    /// never overlap at all across the whole meeting, so a guessed default would merge two real
-    /// people there and stamp it with a margin. It fires only when somebody says they know.
-    /// </para>
-    /// </remarks>
+    /// <summary>Optional speaker count. Blank uses the model estimate.</summary>
+    /// <remarks>A supplied count may merge extra labels. Guessing too low can merge different people.</remarks>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SpeakerCountHint))]
     private int? _speakerCount;
@@ -620,21 +592,6 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
             if (SpeakerCount is not { } count)
             {
-                // Blank is an option again as of 2026-08-28, and this sentence is where that is
-                // said. It read "does not run without it. The model works the number out for
-                // itself" — a requirement and the reason it was pointless, in one breath — because
-                // the refusal outlived the model it was measured for.
-                //
-                // What a number costs is said here rather than only in the branch below, because
-                // that branch is reached by somebody who has already typed one. The direction
-                // matters and only one of the two is destructive: above the true count the fold
-                // finds nothing to merge, below it two people end up under one name.
-                //
-                // The clause that stood here — that the model's own estimate can silently hear one
-                // person as two on long recordings — was measured on the streaming ONNX diariser
-                // retired 2026-08-27, whose speaker cache had no long-term anchor. The pipeline
-                // that ships clusters globally and has no such known failure; borrowing the finding
-                // would be quoting one engine's measurement about another.
                 return "Leave this blank to estimate the speaker count. A number only merges extra labels; "
                     + "too low combines different people.";
             }
@@ -678,7 +635,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 return null;
             }
 
-            var over = JobsPastTheBound().ToList();
+            var over = Jobs.Where(job => SpeakerLabelling.DescribeDurationRisk(limits, job.Duration) is not null).ToList();
             if (over.Count == 0)
             {
                 return null;
@@ -692,19 +649,6 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 : $"{over.Count} of the files queued are longer than that. The longest, {longest.FileName}: {sentence}";
         }
     }
-
-    /// <summary>Every queued file longer than the labeller's labels have been established on.</summary>
-    private IEnumerable<JobViewModel> JobsPastTheBound() =>
-        _engines.SpeakerLimits is { } limits
-            ? Jobs.Where(job => SpeakerLabelling.DescribeDurationRisk(limits, job.Duration) is not null)
-            : [];
-
-    // The two members that stood here — the longest file past the bound, and that bound as a
-    // phrase — existed only for the sentence that refused a blank speaker count, and went with it
-    // on 2026-08-28. The bound itself is not retired: JobsPastTheBound above still feeds
-    // SpeakerDurationWarning, which is what warns beside the queue when a labeller declares a
-    // ReliableUpTo and a file runs past it. The one shipping here declares none, so that sentence
-    // is dormant rather than gone, and the fake labellers in the tests still drive it.
 
     /// <summary>
     /// Whether the English opt-in does anything. Disabled with a reason when it does not, on the
@@ -763,18 +707,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>
     /// Re-asks whether a translator is available and brings the checkbox and its hint into line.
     /// </summary>
-    /// <remarks>
-    /// The twin of <see cref="RefreshSpeakerAvailability"/> and called from the same places, for
-    /// the reason spelled out there: the view model is built once for the life of the window, so a
-    /// snapshot taken in the constructor tells a user to install the model they have just
-    /// installed. It also turns the opt-in <em>off</em> when the entry goes away, so a batch cannot
-    /// start with the box ticked and nothing behind it.
-    ///
-    /// No format comes and goes with this one — <c>rttm</c> is the speaker opt-in's output and
-    /// translation has no output of its own. What it has instead is a format it <em>forbids</em>,
-    /// handled at Start, because <c>vtt-words</c> is a legitimate choice right up until the moment
-    /// this box is ticked.
-    /// </remarks>
+    /// <remarks>Refresh after model changes. A missing model clears the opt-in; Export handles format compatibility.</remarks>
     public void RefreshTranslationAvailability()
     {
         if (!_engines.SupportsTranslation(TranslationRecogniser) && TranslateToEnglish)
@@ -910,11 +843,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>
     /// Puts the transcript inside the recording, as a subtitle track, in a new file beside it.
     /// </summary>
-    /// <remarks>
-    /// The transcript is rendered here rather than taken off disk, which is what makes a speaker
-    /// somebody renamed reach the file: the sidecars were written before the window had a chance to
-    /// show anyone a name. See <c>JobViewModel.Named</c>.
-    /// </remarks>
+    /// <remarks>Render the spoken transcript at mux time so the file uses the current speaker names.</remarks>
     [RelayCommand(CanExecute = nameof(CanAddToRecording))]
     private async Task AddToRecordingAsync(CancellationToken cancellationToken)
     {
@@ -930,8 +859,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         _addToRecordingResult = null;
         OnPropertyChanged(nameof(AddToRecordingNotice));
 
-        // Beside the transcript the run already wrote, and thrown away afterwards: what belongs to
-        // the user is the media file, and a second copy of a transcript they already have is litter.
+        // Stage the subtitle in the temporary directory and discard it after muxing.
         var scratch = Path.Combine(
             Path.GetTempPath(), "uindosill-mux-" + Guid.NewGuid().ToString("N")[..12]
                 + TranscriptFormats.Get(formatId).FileExtension);
@@ -1199,16 +1127,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     private bool IsCurrentRun(JobViewModel job, TranscriptDocument? source) =>
         Jobs.Contains(job) && ReferenceEquals(job.Document, source);
 
-    /// <summary>
-    /// The lines the transcript area draws: the English ones when the switcher is on them and the
-    /// row has them, the spoken ones otherwise.
-    /// </summary>
-    /// <remarks>
-    /// The fallback is not defensive tidiness. The switcher is hidden on a row with no
-    /// translation, so a person can leave it on English, click a file that was never translated,
-    /// and be looking at a pane that no longer exists — which without this returns an empty
-    /// collection and reads as a transcript that came back blank.
-    /// </remarks>
+    /// <summary>Lines from the selected pane, falling back to the spoken transcript when that pane is absent.</summary>
     public IEnumerable<TranscriptLineViewModel>? VisibleLines =>
         SelectedJob is not { } job ? null
         : TranscriptPane == 1 && job.HasTranslation ? job.TranslatedLines
@@ -1257,12 +1176,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>
     /// True when some row in the queue has not been transcribed yet — which is what Start runs.
     /// </summary>
-    /// <remarks>
-    /// A row that finished is done: its transcript, its output files and its "Done" are the result
-    /// of a run that happened, and running it a second time costs minutes of decoding and writes
-    /// <c>name (2).txt</c> beside the original. Failed and cancelled rows are not done and count
-    /// here, because pressing Start after a failure is how a person retries one.
-    /// </remarks>
+    /// <remarks>Start includes failed and cancelled rows so the user can retry them.</remarks>
     public bool HasWorkToDo => Jobs.Any(job => job.State != JobState.Completed);
 
     /// <summary>
@@ -1341,12 +1255,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         OnPropertyChanged(nameof(StartHint));
         OnPropertyChanged(nameof(TranscriptNotice));
 
-        // The queue is what the long-recording warning is computed over, so both move with it: a
-        // three-hour file dropped onto a window whose opt-in is already on has to raise the warning
-        // then, not at the next unrelated notification — and the hint beside the count field has to
-        // stop saying the field can be left blank at the same moment Start begins to refuse it.
         OnPropertyChanged(nameof(SpeakerDurationWarning));
-        OnPropertyChanged(nameof(SpeakerCountHint));
     }
 
     /// <summary>
@@ -1626,14 +1535,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>
     /// Runs the whole queue again, keeping each transcript until its replacement is ready.
     /// </summary>
-    /// <remarks>
-    /// Start runs what has not been run, so once every row says "Done" it is disabled, and there
-    /// has to be a way to ask for the same files a second time — after changing the output formats,
-    /// or turning the speaker opt-in on, both of which are reasons to want a transcript remade. A
-    /// button of its own rather than something Start decides, because the two intentions are not
-    /// distinguishable from a press and the cost of guessing wrong is minutes of decoding and a
-    /// second copy of every output file.
-    /// </remarks>
+    /// <remarks>Run again also includes completed rows, for example after changing an opt-in.</remarks>
     [RelayCommand]
     private Task RunAgainAsync() => RunAsync(rerun: true);
 
@@ -1709,13 +1611,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         {
             // With a session, the loaded engine is what runs — not whichever row happens to be
             // highlighted in the Models list, which may be a speaker model or nothing installed.
-            //
-            // Nothing loaded is no longer a refusal. Until 2026-08-23 this told the user to go to
-            // the Models tab and press Load, which is a second button for a decision they had
-            // already made by pressing this one: there is exactly one transcription entry, and
-            // wanting it loaded is the only reason to press Start. What it is *not* is a load at
-            // launch — the backend cannot be changed once any model is resident, so the load waits
-            // for the moment somebody actually asks for work.
+            // Start loads on demand. The first native load fixes the backend for this process.
             if (!_session.IsLoaded)
             {
                 if (!_engines.IsModelAvailable(selection))
@@ -1759,12 +1655,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             return;
         }
 
-        // No format questions at Start, and no files either — since later on 2026-08-23 a run
-        // fills the transcript on screen and nothing else, and the Export tab's button is what
-        // writes files, from the ticks beside it, for the recording selected in the queue. The
-        // refusals that used to stand here — a turns-only format with no speaker opt-in, a
-        // word-timed format over a translation — moved with the writing, into the export path
-        // that can now see the finished document instead of predicting it.
+        // Start keeps results in memory. Export chooses formats using the finished documents.
 
         // The Models tab can remove the translation entry while this window is open, and a ticked
         // box with nothing behind it would run a batch that quietly delivers no English. Asked of
@@ -1804,36 +1695,12 @@ public sealed partial class TranscribeViewModel : ObservableObject
             return;
         }
 
-        // **A blank count runs, and the refusal that stood here until 2026-08-28 was Sortformer's.**
-        // It was argued from a bound — fifty minutes, past which that model's estimate drifted and
-        // a host arrived as a plausible extra speaker — and widened from there to "required
-        // whenever the opt-in is on". Both halves of its evidence left with the model: the figure
-        // is in attic/sortformer/ with the graph that produced it, and the labeller here declares
-        // ReliableUpTo and MaxSpeakers null. What survived was a refusal resting on a bound that no
-        // longer exists, under a field whose own sentence said the model works the number out for
-        // itself.
-        //
-        // Requiring it also had the sign backwards. The count never reaches the clustering — this
-        // labeller reports SupportsFixedSpeakerCount false, as Sortformer did — so it is a fold
-        // applied afterwards, merging whichever pair collides least. Below the true count that does
-        // not correct an over-split; it puts two real people under one name, with no margin behind
-        // the merge. Demanding a number made that the path of least resistance, and the command
-        // line, which has always taken it as an optional flag that warns, was the half that had it
-        // right.
-        //
-        // Blank is therefore a decision like any other: take the model's own estimate. What is not
-        // offered is a default of two, because a fold nobody asked for is the one thing here that
-        // silently merges people.
-
         StatusMessage = null;
         LiveTranscript = string.Empty;
 
         ct.ThrowIfCancellationRequested();
 
-        // When the window has a session, the engine belongs to it and outlives this batch, so it is
-        // borrowed here and never disposed here — loading is the Models tab's job, and the guard
-        // above has already established one is resident. Without a session (the two-argument
-        // construction) the engine is built and torn down inside this method as it always was.
+        // Borrow the window session engine for the batch. A standalone batch owns and disposes its engine.
         ITranscriptionEngine engine;
         ITranscriptionEngine? owned = null;
 
@@ -2108,10 +1975,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
             : new TidyStage(tidier, TidyOptions.Default,
                 replacing ? null : (index, outcome) => landed.Enqueue((index, outcome)), ct);
 
-        // Per segment index, the rows drawn for it, so a tidied line can find the spoken rows it
-        // replaces; and the outcomes that landed before their segment was drawn at all.
+        // One row slot per submitted segment. Publish creates every slot before applying queued outcomes.
         var rowsBySegment = new List<TranscriptLineViewModel[]>();
-        var landedEarly = new Dictionary<int, TidyOutcome>();
 
         TranscriptLineViewModel[] RowsFor(TranscriptSegment segment, bool provisional)
         {
@@ -2181,18 +2046,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
                     continue;
                 }
 
-                // A segment whose tidy already landed is drawn tidied straight away; otherwise it
-                // is drawn as spoken and marked until its tidy arrives — or unmarked for good when
-                // there is no tidy running.
-                TranscriptLineViewModel[] rows;
-                if (landedEarly.Remove(lined, out var early) && early.Accepted)
-                {
-                    rows = RowsFor(early.Segment, provisional: false);
-                }
-                else
-                {
-                    rows = RowsFor(segment, provisional: stage is not null && early is null);
-                }
+                var rows = RowsFor(segment, provisional: stage is not null);
 
                 rowsBySegment.Add(rows);
                 foreach (var line in rows)
@@ -2203,14 +2057,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
             while (landed.TryDequeue(out var arrival))
             {
-                if (arrival.Index < rowsBySegment.Count)
-                {
-                    Swap(arrival.Index, arrival.Outcome);
-                }
-                else
-                {
-                    landedEarly[arrival.Index] = arrival.Outcome;
-                }
+                Swap(arrival.Index, arrival.Outcome);
             }
 
             if (ReferenceEquals(SelectedJob, vm))
@@ -2407,11 +2254,6 @@ public sealed partial class TranscribeViewModel : ObservableObject
             }
         }
 
-        // Written as what it is — the spoken transcript under the plain name when the translation
-        // failed, and with no turns-only format when the speakers did.
-        var written = await TranscriptWriter.WriteAsync(document, job.WithoutFailedPasses(failures), ct: ct)
-            .ConfigureAwait(true);
-
         var silence = Join(DescribeSilence(engine, transcribed), DescribeUnsegmented(engine, transcribed));
         var result = new JobResult
         {
@@ -2419,7 +2261,6 @@ public sealed partial class TranscribeViewModel : ObservableObject
             State = JobState.Completed,
             Document = document,
             TidiedDocument = tidied,
-            OutputFiles = written,
             Elapsed = DateTimeOffset.UtcNow - started,
             FailedPasses = failures,
 
@@ -2492,36 +2333,10 @@ public sealed partial class TranscribeViewModel : ObservableObject
         return "No speech was found in this file.";
     }
 
-    /// <summary>
-    /// The window's sentence for audible material the segmenter kept out of a transcript that is
-    /// not empty. The gate and a detector fail in different directions and the sentence says which
-    /// ran — the same branch the command line takes, with this window's own remedies. Until
-    /// 2026-08-29 this said "sat below the voice-activity gate" unconditionally, in a window whose
-    /// default cutter is the neural detector: the common case blamed a gate that never ran and
-    /// recommended decoding what is usually the music bed the detector correctly kept out.
-    /// </summary>
-    private static string? DescribeUnsegmented(ITranscriptionEngine engine, TranscriptDocument document)
-    {
-        if (document.IsEmpty
-            || (engine as SegmentingTranscriptionEngine)?.LastSegmentationReport is not { UnsegmentedAudibleIsMaterial: true } report)
-        {
-            return null;
-        }
-
-        if (!string.Equals(report.SpeechDetector, StreamingSegmenter.EnergyGateName, StringComparison.Ordinal))
-        {
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"{report.UnsegmentedAudibleAudio.TotalSeconds:0.#} s of audio above {report.AudibleThresholdDb:0} dBFS was " +
-                $"judged not to be speech by {report.SpeechDetector} and was not decoded: music, ambience, or speech it " +
-                $"missed. Untick 'Neural speech detection' on the Advanced tab of Settings to use the loudness gate, " +
-                $"or try 'fixed windows' there to decode everything.");
-        }
-
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{report.UnsegmentedAudibleAudio.TotalSeconds:0.#} s of audio above {report.AudibleThresholdDb:0} dBFS sat below " +
-            $"the voice-activity gate and was not decoded. If this is quiet speech over background noise, try " +
-            $"'fixed windows' on the Advanced tab of Settings, which decodes everything.");
-    }
+    private static string? DescribeUnsegmented(ITranscriptionEngine engine, TranscriptDocument document) =>
+        UnsegmentedAudioWarning.Describe(engine, document,
+            "Untick 'Neural speech detection' on the Advanced tab of Settings to use the loudness gate, " +
+            "or try 'fixed windows' there to decode everything.",
+            "If this is quiet speech over background noise, try 'fixed windows' on the Advanced tab of Settings, " +
+            "which decodes everything.");
 }

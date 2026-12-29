@@ -12,6 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/UnsegmentedAudioWarning.cs" Link="Shared/UnsegmentedAudioWarning.cs" />
     <ProjectReference Include="../Parakeet.Core/Parakeet.Core.csproj" />
     <ProjectReference Include="../Parakeet.Audio/Parakeet.Audio.csproj" />
     <ProjectReference Include="../Parakeet.Engine.LlamaServer/Parakeet.Engine.LlamaServer.csproj" />

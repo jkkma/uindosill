@@ -490,11 +490,12 @@ def main() -> int:
         else:
             degenerate_path.unlink(missing_ok=True)
 
+    manifest_snapshot = read_variant_manifest(args.variant)
     result = {
         "producedAt": datetime.now(timezone.utc).isoformat(),
-        "model": manifest_model(args.variant),
+        "model": manifest_model(args.variant, snapshot=manifest_snapshot),
         "variant": str(args.variant),
-        "variantManifest": manifest_digests(args.variant),
+        "variantManifest": manifest_digests(args.variant, snapshot=manifest_snapshot),
         "corpus": {"dataset": "google/fleurs", "split": args.split, "files": corpus},
         "sampling": {"sentencesPerLanguage": args.sentences or "all", "seed": args.seed},
         "decode": {"numBeams": args.num_beams, "targetToken": TARGET_TOKEN, "batchSize": args.batch_size},
@@ -528,7 +529,13 @@ def main() -> int:
     return 0
 
 
-def manifest_model(variant: Path) -> str | None:
+def read_variant_manifest(variant: Path) -> tuple[dict, dict | None]:
+    manifest = variant.parent / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+    return data, data.get("variants", {}).get(variant.name)
+
+
+def manifest_model(variant: Path, *, snapshot: tuple[dict, dict | None] | None = None) -> str | None:
     """The checkpoint the scored artefact was exported from, read from the export's own manifest.
 
     Not `MODEL`. That constant is the *default* export's checkpoint, and recording it unconditionally
@@ -543,26 +550,13 @@ def manifest_model(variant: Path) -> str | None:
     form. A field that is absent is a fact about the record; a field that names the wrong checkpoint
     is not.
     """
-    manifest = variant.parent / "manifest.json"
-    if not manifest.exists():
-        return None
-
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    entry = data.get("variants", {}).get(variant.name)
-    if entry is None:
-        return None
-
-    return entry.get("model", data.get("model"))
+    data, entry = snapshot if snapshot is not None else read_variant_manifest(variant)
+    return entry.get("model", data.get("model")) if entry is not None else None
 
 
-def manifest_digests(variant: Path) -> dict | None:
+def manifest_digests(variant: Path, *, snapshot: tuple[dict, dict | None] | None = None) -> dict | None:
     """What the scored artefact was, read from the export's own manifest if it is beside it."""
-    manifest = variant.parent / "manifest.json"
-    if not manifest.exists():
-        return None
-
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    entry = data.get("variants", {}).get(variant.name)
+    data, entry = snapshot if snapshot is not None else read_variant_manifest(variant)
     if entry is None:
         return None
 

@@ -310,7 +310,7 @@ class PowerShellLabRegressionTests(unittest.TestCase):
     def test_compare_transcripts_verdict_and_end_timestamp_reporting(self):
         with tempfile.TemporaryDirectory(prefix="cmp-tr-") as td:
             root = Path(td)
-            # Case 1 (S5-087): no word lists, different joined text -> must NOT say identical.
+            # The joined text differs even when both word lists are empty.
             a = root / "a.json"
             b = root / "b.json"
             a.write_text(json.dumps({
@@ -329,7 +329,7 @@ class PowerShellLabRegressionTests(unittest.TestCase):
             self.assertNotIn("The two transcripts are identical.", res1.stdout)
             self.assertIn("Joined text differs", res1.stdout)
 
-            # Case 2 (S5-088): end-only timestamp shift prints end boundary values, not start -> start.
+            # An end-only timestamp shift reports the two end times.
             c = root / "c.json"
             d = root / "d.json"
             c.write_text(json.dumps({
@@ -423,7 +423,7 @@ function Get-Prop {{
 . '{SCRIPTS / "measure-answer-recall.ps1"}'
 $segments = 1..5
 
-# S5-125: span starting at 0 must fail loudly rather than indexing $segments[-1]
+# A span starting at 0 must fail before it can index $segments[-1].
 $threw = $false
 try {{
     $bad = '{{"id":"bad","kind":"pointed","gold":{{"segments":[[0,2]]}}}}' | ConvertFrom-Json
@@ -433,7 +433,6 @@ try {{
 }}
 if (-not $threw) {{ throw 'Expected invalid gold span [0,2] to throw.' }}
 
-# S5-126: requiredFacts-only question resolves gold ranges cleanly
 $rfOnly = '{{"id":"rf","kind":"pointed","gold":{{"requiredFacts":[{{"id":"f1","alternatives":[[2,3]]}}]}}}}' | ConvertFrom-Json
 $parsed = Read-QuestionGold $rfOnly
 if ($parsed.Ranges.Count -ne 1 -or $parsed.Ranges[0].From -ne 2 -or $parsed.Ranges[0].To -ne 3) {{
@@ -450,7 +449,8 @@ Write-Output 'OK'
         with tempfile.TemporaryDirectory(prefix="m-trans-") as td:
             fake_repo = Path(td)
             (fake_repo / "scripts").mkdir()
-            shutil.copy2(SCRIPTS / "measure-transcribe.ps1", fake_repo / "scripts" / "measure-transcribe.ps1")
+            for script in ("measure-transcribe.ps1", "measure-common.ps1"):
+                shutil.copy2(SCRIPTS / script, fake_repo / "scripts" / script)
             cli_dir = fake_repo / "src" / "Parakeet.Cli" / "bin" / "Release" / "net10.0"
             cli_dir.mkdir(parents=True)
             args_log = fake_repo / "args.txt"
@@ -568,7 +568,8 @@ Write-Output 'OK'
         with tempfile.TemporaryDirectory(prefix="m-wer-") as td:
             fake_repo = Path(td)
             (fake_repo / "scripts").mkdir()
-            shutil.copy2(SCRIPTS / "measure-wer.ps1", fake_repo / "scripts" / "measure-wer.ps1")
+            for script in ("measure-wer.ps1", "measure-common.ps1"):
+                shutil.copy2(SCRIPTS / script, fake_repo / "scripts" / script)
             corpus = fake_repo / "corpus"
             (corpus / "media").mkdir(parents=True)
             (corpus / "nonverbatim").mkdir(parents=True)
@@ -606,7 +607,8 @@ Write-Output 'OK'
         with tempfile.TemporaryDirectory(prefix="der-skip-") as td:
             fake_repo = Path(td)
             (fake_repo / "scripts").mkdir()
-            shutil.copy2(SCRIPTS / "measure-der.ps1", fake_repo / "scripts" / "measure-der.ps1")
+            for script in ("measure-der.ps1", "measure-common.ps1"):
+                shutil.copy2(SCRIPTS / script, fake_repo / "scripts" / script)
             shutil.copy2(SCRIPTS / "test-measure-der.ps1", fake_repo / "scripts" / "test-measure-der.ps1")
             res = subprocess.run(
                 [PWSH, "-NoProfile", "-File", str(fake_repo / "scripts" / "test-measure-der.ps1")],

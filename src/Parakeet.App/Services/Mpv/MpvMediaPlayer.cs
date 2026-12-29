@@ -142,10 +142,6 @@ public sealed class MpvMediaPlayer : IMediaPlayer
                 SetOption("ytdl", "yes");
                 SetOption("script-opts", hookOptions);
             }
-            else
-            {
-                SetOption("ytdl", "no");
-            }
 
             var initialised = mpv_initialize(_handle);
             if (initialised < 0)

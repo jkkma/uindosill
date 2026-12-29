@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Reflection;
 using System.Text.Json;
 
 namespace Parakeet.Core.Models;
@@ -46,12 +45,7 @@ public sealed class ModelCatalog
     /// <summary>The models this build can select and install. Lookup by id searches only these.</summary>
     public IReadOnlyList<ModelDescriptor> Models { get; }
 
-    /// <summary>
-    /// Digests recorded for a later version, deliberately unreachable from <see cref="Models"/>,
-    /// <see cref="TryGet"/> and <see cref="Get"/>. See <see cref="DeferredModelPin"/> for why
-    /// these are a separate type rather than catalogue entries with a flag: a descriptor asserts a
-    /// licence, and for these files no licence has been established.
-    /// </summary>
+    /// <summary>Recorded pins outside the installable <see cref="Models"/> list.</summary>
     public IReadOnlyList<DeferredModelPin> Deferred { get; }
 
     /// <summary>
@@ -65,10 +59,10 @@ public sealed class ModelCatalog
     /// <summary>The entries <c>transcribe</c> may load.</summary>
     public IReadOnlyList<ModelDescriptor> TranscriptionModels => _byTask[ModelTask.Transcription];
 
-    /// <summary>The entries the speaker-labelling opt-in may load. Empty until a model is integrated.</summary>
+    /// <summary>The entries available for optional speaker labelling.</summary>
     public IReadOnlyList<ModelDescriptor> DiarisationModels => _byTask[ModelTask.Diarisation];
 
-    /// <summary>The entries the translation opt-in may load. Empty until a model is integrated.</summary>
+    /// <summary>The entries available for optional translation.</summary>
     public IReadOnlyList<ModelDescriptor> TranslationModels => _byTask[ModelTask.Translation];
 
     /// <summary>
@@ -94,7 +88,7 @@ public sealed class ModelCatalog
             .ToList();
     }
 
-    /// <summary>The entries the neural speech-detection opt-in may load in place of the energy gate.</summary>
+    /// <summary>The entries available for neural speech detection in place of the energy gate.</summary>
     public IReadOnlyList<ModelDescriptor> VoiceActivityModels => _byTask[ModelTask.VoiceActivity];
 
     /// <summary>The entries the Ask tab may load to answer questions about a transcript.</summary>
@@ -173,11 +167,7 @@ public sealed class ModelCatalog
             throw new InvalidDataException("Model manifest has no 'models' array.");
         }
 
-        var parsed = new List<ModelDescriptor>();
-        foreach (var element in models.EnumerateArray())
-        {
-            parsed.Add(ParseModel(element));
-        }
+        var parsed = models.EnumerateArray().Select(ParseModel).ToList();
 
         var duplicate = parsed.GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (duplicate is not null)
@@ -324,24 +314,6 @@ public sealed class ModelCatalog
     }
 
     /// <summary>
-    /// Reads an entry's files in either of the two shapes the manifest allows, and refuses a mix.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>Inline</b> — <c>fileName</c>, <c>url</c>, <c>sizeBytes</c>, <c>sha256</c> on the entry
-    /// itself, which is every entry that predates 2026-08-20 and is still the right shape for a
-    /// model that is one file. <b>Multi</b> — a <c>directory</c> and a <c>files</c> array of the
-    /// same four keys each.
-    /// </para>
-    /// <para>
-    /// An entry carrying both is refused rather than resolved, because there is no reading of it
-    /// that is obviously right and the two candidate readings — "the inline one is a member of the
-    /// set" and "the inline one is a legacy leftover to ignore" — differ by a whole file. Refusing
-    /// costs a release engineer one error message; guessing costs a user a model that installs and
-    /// does not load.
-    /// </para>
-    /// </remarks>
-    /// <summary>
     /// The notices an entry owes: <c>attributionId</c> for one, <c>attributionIds</c> for several.
     /// </summary>
     /// <remarks>
@@ -394,6 +366,7 @@ public sealed class ModelCatalog
         return ids;
     }
 
+    /// <summary>Reads either inline file fields or a named directory and file array. Mixed layouts are invalid.</summary>
     private static (IReadOnlyList<ModelFile> Files, string? Directory) ParseFiles(JsonElement element, string id)
     {
         var hasInline = element.TryGetProperty("fileName", out _);
@@ -408,12 +381,8 @@ public sealed class ModelCatalog
 
         if (!hasArray)
         {
-            // Inline. No directory: these land in the store root, exactly where they always have.
-            // <b>A single-file entry keeps the bare-name rule.</b> It has no directory of its own,
-            // so it lands in the store root and its name becomes <c>StorageName</c> — a subpath there
-            // would mean the store looking for the entry under a name that is not the one it wrote.
-            // The widening of 2026-08-27 is for entries that DO have a directory to be beneath.
-            return ([ParseFile(element, id, "fileName", allowSubpath: false)], null);
+            // Root-level files use a bare name, which also becomes StorageName.
+            return ([ParseFile(element, id, allowSubpath: false)], null);
         }
 
         if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() == 0)
@@ -424,7 +393,7 @@ public sealed class ModelCatalog
         var files = new List<ModelFile>();
         foreach (var file in array.EnumerateArray())
         {
-            files.Add(ParseFile(file, id, "fileName", allowSubpath: true));
+            files.Add(ParseFile(file, id, allowSubpath: true));
         }
 
         var duplicate = files
@@ -455,7 +424,7 @@ public sealed class ModelCatalog
         return (files, directory);
     }
 
-    private static ModelFile ParseFile(JsonElement element, string id, string fileNameKey, bool allowSubpath)
+    private static ModelFile ParseFile(JsonElement element, string id, bool allowSubpath)
     {
         var url = RequireString(element, "url");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
@@ -469,7 +438,7 @@ public sealed class ModelCatalog
             throw new InvalidDataException($"Model '{id}' has a sha256 that is not 64 hex characters.");
         }
 
-        var fileName = RequireString(element, fileNameKey);
+        var fileName = RequireString(element, "fileName");
         if (!IsSafeRelativeFileName(fileName) || (!allowSubpath && fileName.Contains('/', StringComparison.Ordinal)))
         {
             throw new InvalidDataException(
@@ -504,9 +473,7 @@ public sealed class ModelCatalog
             return ModelTask.Transcription;
         }
 
-        // Present but not a string — null, a number, an array — is refused like a misspelling: only
-        // absence means "transcription", because defaulting a broken value would list a diarisation
-        // model as an ASR model, which is what the field exists to stop.
+        // Only an absent task defaults to transcription. A present value must be recognised.
         var task = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         return task switch
         {
@@ -527,14 +494,8 @@ public sealed class ModelCatalog
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Bare names were the only shape until 2026-08-27</b>, and widening this is the security-
-    /// sensitive part of adding an entry whose upstream layout has subdirectories: a
-    /// <c>fileName</c> comes out of a JSON manifest and ends up as the target of a file write, so
-    /// anything this accepts is somewhere the installer can be made to write. The pyannote entry
-    /// needs <c>segmentation/pytorch_model.bin</c> because its pipeline resolves its parts through
-    /// its own <c>config.yaml</c>; flattening them would mean rewriting a config the installer
-    /// pinned. (Its digest is not pinned — the repository is gated and Hugging Face masks the LFS
-    /// object ids — but its size is, and rewriting a config would change that too.)
+    /// A manifest filename becomes a write destination in the store. Multi-file entries may
+    /// preserve safe relative paths within the catalogue-defined directory.
     /// </para>
     /// <para>
     /// <b>What is refused is everything that could leave the directory or mean two things.</b>
@@ -576,29 +537,11 @@ public sealed class ModelCatalog
         return true;
     }
 
-    internal static bool IsSha256Hex(string value)
-    {
-        if (value.Length != 64)
-        {
-            return false;
-        }
-
-        foreach (var c in value)
-        {
-            var isHex = c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
-            if (!isHex)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    internal static bool IsSha256Hex(string value) =>
+        value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
     private static string RequireString(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()!
-            : throw new InvalidDataException($"Model manifest entry is missing required string '{name}'.");
+        OptionalString(element, name) ?? throw new InvalidDataException($"Model manifest entry is missing required string '{name}'.");
 
     private static string? OptionalString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -631,7 +574,7 @@ public sealed class ModelCatalog
 
     private static ModelCatalog LoadEmbedded()
     {
-        var assembly = typeof(ModelCatalog).GetTypeInfo().Assembly;
+        var assembly = typeof(ModelCatalog).Assembly;
         const string ResourceName = "Parakeet.Core.Models.models.json";
 
         using var stream = assembly.GetManifestResourceStream(ResourceName)

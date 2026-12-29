@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Parakeet.App.Services.Tools;
 
 /// <summary>
@@ -57,31 +59,23 @@ public static class BundledTools
     /// Nothing here needs yt-dlp to have a muxer; the one thing that does is
     /// <c>FfmpegSubtitleMuxer</c>, which runs it by absolute path.
     /// </para>
-    /// <para>
-    /// Giving yt-dlp ffmpeg may well be an improvement — it is what would let it repair the DASH
-    /// m4a its own warning is about — but it is a change to what a download produces, and that is a
-    /// thing to decide and measure rather than to inherit from where a file was put.
-    /// </para>
     /// </remarks>
-    public static string? FfmpegPath => Find("ffmpeg.exe", FfmpegDirectories());
+    public static string? FfmpegPath => FindFfmpeg(AppContext.BaseDirectory);
 
     /// <summary>Whether a link can be fetched at all: both halves have to be there.</summary>
-    public static bool CanFetchUrls => YtDlpPath is not null && DenoPath is not null;
+    public static bool CanFetchUrls => CanFetchUrlsFrom(AppContext.BaseDirectory);
+
+    internal static string? FindFfmpeg(string baseDirectory) => Find("ffmpeg.exe", FfmpegDirectories(baseDirectory));
+
+    internal static bool CanFetchUrlsFrom(string baseDirectory) =>
+        Find("yt-dlp.exe", CandidateDirectories(baseDirectory)) is not null
+        && Find("deno.exe", CandidateDirectories(baseDirectory)) is not null;
 
     /// <summary>
     /// Why a link cannot be fetched, or null when it can. Names which half is missing rather than
     /// saying "unavailable", because the two are vendored by the same script and a half-drop is
     /// the likely way this goes wrong.
     /// </summary>
-    /// <remarks>
-    /// Written for whoever is looking at the window, not for whoever builds it. It used to name
-    /// the vendoring script and a repository document, on the assumption that only a developer
-    /// would ever see a build without the tools — and then <c>v1.0.0-rc.3</c> shipped without them
-    /// (the channel prune in <c>scripts/package-windows.ps1</c> dropped every directory that was
-    /// not a backend) and every user met a sentence telling them to run a PowerShell script from a
-    /// clone they do not have. Reinstalling is the action a user can actually take; the developer's
-    /// route is in <c>docs/NATIVE-BINARIES.md</c>, where a developer will look anyway.
-    /// </remarks>
     public static string? DescribeUnavailable()
     {
         if (CanFetchUrls)
@@ -125,7 +119,7 @@ public static class BundledTools
         }
     }
 
-    private static string? Find(string fileName) => Find(fileName, CandidateDirectories());
+    private static string? Find(string fileName) => Find(fileName, CandidateDirectories(AppContext.BaseDirectory));
 
     private static string? Find(string fileName, IEnumerable<string> directories)
     {
@@ -141,7 +135,7 @@ public static class BundledTools
         return null;
     }
 
-    private static IEnumerable<string> CandidateDirectories()
+    private static IEnumerable<string> CandidateDirectories(string baseDirectory)
     {
         if (Environment.GetEnvironmentVariable(DirectoryEnvironmentVariable) is { Length: > 0 } fromEnvironment)
         {
@@ -159,8 +153,6 @@ public static class BundledTools
         // they gave. See `ToolUpdater`.
         yield return ToolUpdater.UserToolsDirectory;
 
-        var baseDirectory = AppContext.BaseDirectory;
-
         yield return Path.Combine(baseDirectory, "native", "win-x64", "tools");
         yield return Path.Combine(baseDirectory, "native", "tools");
     }
@@ -169,16 +161,37 @@ public static class BundledTools
     /// Where the muxer is looked for — deliberately not beside yt-dlp. See
     /// <see cref="FfmpegPath"/>.
     /// </summary>
-    private static IEnumerable<string> FfmpegDirectories()
+    private static IEnumerable<string> FfmpegDirectories(string baseDirectory)
     {
         if (Environment.GetEnvironmentVariable(FfmpegDirectoryEnvironmentVariable) is { Length: > 0 } fromEnvironment)
         {
             yield return Path.GetFullPath(fromEnvironment);
         }
 
-        var baseDirectory = AppContext.BaseDirectory;
-
         yield return Path.Combine(baseDirectory, "native", "win-x64", "ffmpeg");
         yield return Path.Combine(baseDirectory, "native", "ffmpeg");
+    }
+
+    internal static async Task KillAndWaitAsync(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Already gone between the check and the kill.
+        }
+        catch (System.ComponentModel.Win32Exception) when (process.HasExited)
+        {
+            // Windows can report a failed kill when the process exited in the meantime.
+        }
+
+        // Kill requests termination; it does not wait for the process or its redirected streams.
+        // Keep cancellation pending until its handles have closed, before deleting partials.
+        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
     }
 }

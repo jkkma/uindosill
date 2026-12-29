@@ -10,14 +10,11 @@ namespace Parakeet.Core.Answers;
 /// </summary>
 /// <remarks>
 /// Ids are 1-based positions in the transcript's segment array — the file format carries no id
-/// field, so position is the id, and a citation is only meaningful against the one transcript
-/// it was answered from. <see cref="Raw"/> is kept exactly as written even when it parses,
-/// because a defect report that cannot show what the model actually said is a defect report
-/// about something else.
+/// field, so the one-based position identifies a segment only in the source transcript.
 /// </remarks>
 public sealed record Citation
 {
-    /// <summary>The text between the brackets, exactly as the model wrote it.</summary>
+    /// <summary>The trimmed text between the brackets, including malformed labels.</summary>
     public required string Raw { get; init; }
 
     /// <summary>1-based first segment of the cited run, or null when <see cref="Raw"/> did not parse.</summary>
@@ -49,16 +46,8 @@ public sealed record Citation
             return Uncited;
         }
 
-        var dash = text.IndexOf('-', StringComparison.Ordinal);
-        if (dash < 0)
-        {
-            return TryId(text, out var id)
-                ? new Citation { Raw = text, StartSegment = id, EndSegment = id }
-                : new Citation { Raw = text };
-        }
-
-        return TryId(text[..dash], out var first) && TryRangeEnd(text[(dash + 1)..], out var second)
-            ? new Citation { Raw = text, StartSegment = first, EndSegment = second }
+        return TryBounds(text, out var first, out var last)
+            ? new Citation { Raw = text, StartSegment = first, EndSegment = last }
             : new Citation { Raw = text };
     }
 
@@ -66,15 +55,7 @@ public sealed record Citation
     public static bool LooksLikeCitation(string raw)
     {
         var text = raw.Trim();
-        if (text == "?")
-        {
-            return true;
-        }
-
-        var dash = text.IndexOf('-', StringComparison.Ordinal);
-        return dash < 0
-            ? TryId(text, out _)
-            : TryId(text[..dash], out _) && TryRangeEnd(text[(dash + 1)..], out _);
+        return text == "?" || TryBounds(text, out _, out _);
     }
 
     // Extract citation-shaped syntax failures as unresolved chips so an en dash or a bad
@@ -85,14 +66,28 @@ public sealed record Citation
         return trimmed.Length >= 2 && trimmed[0] == 'S' && char.IsDigit(trimmed[1]);
     }
 
+    private static bool TryBounds(ReadOnlySpan<char> text, out int first, out int last)
+    {
+        var dash = text.IndexOf('-');
+        if (dash < 0)
+        {
+            var parsed = TryId(text, out first);
+            last = first;
+            return parsed;
+        }
+
+        last = 0;
+        return TryId(text[..dash], out first) && TryRangeEnd(text[(dash + 1)..], out last);
+    }
+
     // A leading S establishes that this is a segment range. The second endpoint may omit it,
     // as real model output does; a bare number is still never admitted as a point citation.
     // NumberStyles.None rejects signs and additional separators rather than guessing at them.
-    private static bool TryRangeEnd(string text, out int id) =>
+    private static bool TryRangeEnd(ReadOnlySpan<char> text, out int id) =>
         TryId(text, out id)
         || int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out id);
 
-    private static bool TryId(string text, out int id)
+    private static bool TryId(ReadOnlySpan<char> text, out int id)
     {
         id = 0;
         var trimmed = text.Trim();

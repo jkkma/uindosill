@@ -59,21 +59,9 @@ internal sealed record TranslatorRequest
 /// <summary>
 /// Resolves the translator behind <c>--translate</c> and behind <c>uindosill translate</c>.
 /// </summary>
-/// <remarks>
-/// The shape is <c>LabellerFactory</c>'s, and for the same reason: resolution has several ways to
-/// fail — no translation entry in the catalogue, an entry that is not installed, a directory that
-/// is not a checkpoint — and each wants a message saying which one happened. Two copies of that
-/// become two different messages.
-/// </remarks>
 internal static class TranslatorFactory
 {
-    /// <summary>
-    /// The nine files a translation entry installs, of which these eight must be present — the
-    /// sidecar's own list (<c>translator/engine.py</c>'s <c>REQUIRED_FILES</c>), which is the
-    /// authority: without <c>generation_config.json</c> the decode loads and silently loses its
-    /// <c>bad_words_ids</c>, so a host list that did not name it let a checkpoint through that the
-    /// sidecar then refused, until 2026-08-22.
-    /// </summary>
+    /// <summary>Required checkpoint files, matching <c>translator/engine.py</c>.</summary>
     private static readonly string[] RequiredFiles =
     [
         "encoder_model.onnx", "decoder_model_merged.onnx", "config.json", "generation_config.json",
@@ -84,23 +72,7 @@ internal static class TranslatorFactory
     /// Builds the translator and loads it, so that its capabilities are real before anything is
     /// said about them.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Loading here rather than lazily, and asynchronous for that reason, exactly as
-    /// <c>LabellerFactory.CreateAsync</c> is. With the engine out of process the provider is chosen
-    /// inside the sidecar — only ONNX Runtime knows what will initialise — so the answer has to come
-    /// back before it can be reported, and it is the load that runs the parity check whose warning
-    /// belongs in front of a run rather than after it.
-    /// </para>
-    /// <para>
-    /// <b>What it costs is 1.34 GiB held through the decode.</b> In <c>transcribe --translate</c> the
-    /// translator now loads before the ASR does, and its graphs sit in the sidecar unused until the
-    /// last pass. That is the price of finding out here that the bundled Python will not start, that
-    /// the checkpoint is unreadable, or that the provider does not reproduce the reference — none of
-    /// which <see cref="Resolve"/> can discover from the file system, and all of which would
-    /// otherwise be discovered after a three-hour decode.
-    /// </para>
-    /// </remarks>
+    /// <remarks>Load eagerly so provider and parity diagnostics arrive before ASR decoding.</remarks>
     public static async Task<ITranscriptTranslator> CreateAsync(
         CliContext context,
         TranslatorRequest request,
@@ -117,7 +89,7 @@ internal static class TranslatorFactory
 
         var (directory, descriptor) = ResolveModel(context, request);
 
-        ITranscriptTranslator translator = new SidecarTranscriptTranslator(new SidecarTranslatorOptions
+        var translator = new SidecarTranscriptTranslator(new SidecarTranslatorOptions
         {
             ModelDirectory = directory,
             ModelId = descriptor?.Id ?? Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
@@ -144,10 +116,6 @@ internal static class TranslatorFactory
             throw;
         }
 
-        // Which provider ran changes the English and not only the clock. Nothing is said for cpu,
-        // webgpu or cuda, and that silence is a measurement rather than an oversight: measured
-        // 2026-08-21 on 32 FLEURS sentences at beam 6, webgpu returned the CPU's own translations on
-        // 32 of 32 and cuda on 240 of 240. DirectML is the one worth a line.
         if (translator.Capabilities.Backend == ComputeBackend.DirectMl)
         {
             context.WriteError(
@@ -159,10 +127,10 @@ internal static class TranslatorFactory
         // `auto` tried something better first and it did not build — said once, with the reason,
         // for the same reason LabellerFactory says it: a translation at CPU speed on a machine with
         // a GPU is a question until somebody reads why.
-        if (translator is SidecarTranscriptTranslator { FellBackFrom.Count: > 0 } sidecar)
+        if (translator.FellBackFrom.Count > 0)
         {
             context.WriteError(
-                $"{request.BackendOption} auto passed over {string.Join("; ", sidecar.FellBackFrom)}: this run is on " +
+                $"{request.BackendOption} auto passed over {string.Join("; ", translator.FellBackFrom)}: this run is on " +
                 $"{translator.Capabilities.Backend.ToString().ToLowerInvariant()}.");
         }
 
@@ -216,20 +184,13 @@ internal static class TranslatorFactory
     /// Checks that a translator can be had, without building one — so <c>transcribe</c> refuses
     /// before it loads 2.19 GiB of ASR weights and decodes a file whose translation it cannot write.
     /// </summary>
-    public static void Resolve(CliContext context, TranslatorRequest request, IReadOnlyList<string>? formats = null)
+    public static void Resolve(CliContext context, TranslatorRequest request, IReadOnlyList<string> formats)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        // The word-timed format is refused here rather than only after the load, because whether it
-        // is refused does not depend on anything the load discovers. Leaving it to Check alone meant
-        // `--translate -f vtt-words` started a Python, loaded 1.34 GiB of graphs and ran a parity
-        // fixture before refusing on a combination of two flags — a usage error reported at the cost
-        // of a model load.
-        if (formats is not null)
-        {
-            RefuseWordTimings(formats);
-        }
+        // Reject word-timed output before loading the translator, including under --fake.
+        RefuseWordTimings(formats);
 
         if (request.Fake)
         {
@@ -373,23 +334,10 @@ internal static class TranslatorFactory
     private static string ModelOption(TranslatorRequest request) =>
         request.BackendOption == "--backend" ? "--model" : "--translate-model";
 
-    /// <summary>
-    /// What a caller must be told before a pass runs, given what the translator turned out to be.
-    /// </summary>
-    /// <remarks>
-    /// The capabilities are the translator's to declare and the caller's to honour, the way
-    /// <c>LabellerFactory</c> says out loud that a speaker count was ignored rather than dropping
-    /// it. Three of them bind here. A translator that needs to be told the source language cannot
-    /// be driven at all, because nothing in this pipeline detects one. One that does not preserve
-    /// word timings — which is every translator this product can ship — makes the word-timed
-    /// subtitle format meaningless, so that format is refused rather than written against times
-    /// that no longer belong to the words. And one that does not read the context option is said to
-    /// have ignored it, because a lever that silently does nothing is worse than no lever.
-    /// </remarks>
-    public static void Check(ITranscriptTranslator translator, IReadOnlyList<string> formats, TranslationOptions? options = null)
+    /// <summary>Require a translator the CLI can drive without a known source language.</summary>
+    public static void CheckSourceLanguage(ITranscriptTranslator translator)
     {
         ArgumentNullException.ThrowIfNull(translator);
-        ArgumentNullException.ThrowIfNull(formats);
 
         var capabilities = translator.Capabilities;
 
@@ -400,23 +348,8 @@ internal static class TranslatorFactory
                 "automatic ASR does not report a source language. " +
                 "Only a many-to-one translator can run this pass.");
         }
-
-        if (!capabilities.PreservesWordTimings)
-        {
-            RefuseWordTimings(formats);
-        }
     }
 
-    /// <summary>
-    /// Refuses the word-timed subtitle format under a translation pass.
-    /// </summary>
-    /// <remarks>
-    /// Shared by the pre-flight and the post-load check so the two cannot come to differ. The
-    /// pre-flight can make this call without a translator because the answer is a property of
-    /// translation rather than of a checkpoint — no translator this product can ship preserves word
-    /// timings — and <see cref="Check"/> makes it again because one that somehow did should not be
-    /// refused.
-    /// </remarks>
     private static void RefuseWordTimings(IReadOnlyList<string> formats)
     {
         if (!formats.Contains(TranscriptFormats.WordTimedVtt.Id, StringComparer.OrdinalIgnoreCase))
@@ -434,13 +367,6 @@ internal static class TranslatorFactory
     /// <summary>
     /// Says so when this machine's translator does not reproduce the committed reference.
     /// </summary>
-    /// <remarks>
-    /// The sibling of <c>LabellerFactory</c>'s parity line, and it exists for the same reason: a
-    /// provider measured faithful elsewhere is a prior, and what happened here is the evidence. What
-    /// it catches is a translation that is wrong in a way nothing about it reveals — measured
-    /// 2026-08-21, DirectML returned the CPU's translation on 0 of 32 FLEURS sentences while every
-    /// one of them came back as an ordinary-looking sentence.
-    /// </remarks>
     public static void ReportParity(CliContext context, ITranscriptTranslator translator, string backendOption)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -459,7 +385,7 @@ internal static class TranslatorFactory
             $"describes it. {backendOption} cpu is the one that does.");
     }
 
-    /// <summary>The context report, which needs the options and so cannot live in <see cref="Check"/>'s caller.</summary>
+    /// <summary>Warn when the chosen translator ignores a requested context window.</summary>
     public static void ReportIgnoredContext(CliContext context, ITranscriptTranslator translator, TranslationOptions options)
     {
         ArgumentNullException.ThrowIfNull(context);

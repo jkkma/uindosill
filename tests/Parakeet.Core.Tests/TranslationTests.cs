@@ -350,10 +350,9 @@ public class TranslationTests
     }
 
     [Fact]
-    public async Task CancellationStopsThePassAndTheCapabilitySaysItCan()
+    public async Task APreCancelledPassPropagatesCancellationAndAdvertisesSupport()
     {
-        await using var translator = new FakeTranscriptTranslator(
-            new FakeTranslatorOptions { PerSegmentDelay = TimeSpan.FromMilliseconds(20) });
+        await using var translator = new FakeTranscriptTranslator();
 
         Assert.True(translator.Capabilities.SupportsCancellation);
 
@@ -373,7 +372,7 @@ public class TranslationTests
         var document = Document(Spoken(0, 3, "uno"), Spoken(3, 6, "dos"));
 
         await TranscriptTranslation.TranslateAsync(
-            document, translator, progress: new SynchronousProgress(reports.Add));
+            document, translator, progress: new ImmediateProgress<TranscriptionProgress>(reports.Add));
 
         await translator.LoadAsync();
         Assert.Equal(1, translator.LoadCount);
@@ -454,15 +453,6 @@ public class TranslationTests
                 }
             }
         }
-    }
-
-    private sealed class SynchronousProgress : IProgress<TranscriptionProgress>
-    {
-        private readonly Action<TranscriptionProgress> _report;
-
-        public SynchronousProgress(Action<TranscriptionProgress> report) => _report = report;
-
-        public void Report(TranscriptionProgress value) => _report(value);
     }
 
     /// <summary>

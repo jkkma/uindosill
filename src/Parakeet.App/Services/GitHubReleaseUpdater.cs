@@ -103,7 +103,7 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
             }
 
             _outcomeConsumed = true;
-            _repairReason = RefreshRepairReason();
+            _repairReason = RefreshRepairReason(_installation);
             var outcome = _attemptStore.Reconcile(
                 _installation,
                 _currentVersion,
@@ -134,7 +134,7 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            _repairReason = RefreshRepairReason();
+            _repairReason = RefreshRepairReason(_installation);
             var needsRepair = _repairReason is not null;
             var assetName = $"{PackagingIdentity.PackageId}-{_installation.Channel}-Setup.exe";
             Update? candidate = null;
@@ -231,10 +231,6 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
             foreach (var entry in header.Split(','))
             {
                 var segments = entry.Split(';');
-                if (segments.Length < 2)
-                {
-                    continue;
-                }
 
                 var isNext = false;
                 for (var i = 1; i < segments.Length; i++)
@@ -331,7 +327,9 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
             }
 
             ResetDownload();
-            var directory = Directory.CreateTempSubdirectory(DownloadPrefix);
+            var directory = _tempRoot == Path.GetTempPath()
+                ? Directory.CreateTempSubdirectory(DownloadPrefix)
+                : Directory.CreateDirectory(Path.Combine(_tempRoot, DownloadPrefix + Guid.NewGuid().ToString("N")));
             _downloadPath = Path.Combine(directory.FullName, "Setup.exe");
             try
             {
@@ -386,7 +384,7 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
         var received = 0L;
         var lastProgress = 0;
 
-        for (var attempt = 1; attempt <= _maxDownloadAttempts; attempt++)
+        for (var attempt = 1; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -463,9 +461,8 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
                     throw new InvalidDataException("The installer download ended before all bytes arrived.");
                 }
             }
-            catch (DownloadReadException ex) when (attempt < _maxDownloadAttempts)
+            catch (DownloadReadException) when (attempt < _maxDownloadAttempts)
             {
-                _ = ex;
                 received = file.Position;
             }
             catch (DownloadReadException ex)
@@ -483,8 +480,6 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
 
             await DelayRetryAsync(attempt, ct).ConfigureAwait(false);
         }
-
-        throw new InvalidDataException("The installer download ended before all bytes arrived.");
     }
 
     private async Task<long> CopyChunkAsync(
@@ -696,16 +691,11 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
         Environment.Exit(0);
     }
 
-    private string? RefreshRepairReason()
+    private string? RefreshRepairReason(DesktopInstallation installation)
     {
-        if (_installation is null || _currentVersion is null)
-        {
-            return null;
-        }
-
-        return _installation.CheckDiskHealth
-            ? PackagingIdentity.CheckInstallationHealth(_installation.RootDirectory, _isSetupRunning)
-            : _installation.RepairReason;
+        return installation.CheckDiskHealth
+            ? PackagingIdentity.CheckInstallationHealth(installation.RootDirectory, _isSetupRunning)
+            : installation.RepairReason;
     }
 
     public void Dispose()
@@ -808,7 +798,6 @@ internal sealed class GitHubReleaseUpdater : IAppUpdater, IDisposable
     {
         public bool Equals(Update? other) =>
             other is not null
-            && Version.CompareTo(other.Version) == 0
             && string.Equals(Version.Text, other.Version.Text, StringComparison.Ordinal)
             && Uri == other.Uri
             && Size == other.Size

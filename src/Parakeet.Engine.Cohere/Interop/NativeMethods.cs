@@ -11,6 +11,10 @@ internal static unsafe partial class NativeMethods
     internal const int OutOfMemory = 7;
     internal const int BackendFailure = 8;
 
+    [UnmanagedCallersOnly]
+    internal static byte ShouldAbort(nint state) =>
+        GCHandle.FromIntPtr(state).Target is CancellationToken { IsCancellationRequested: true } ? (byte)1 : (byte)0;
+
     internal enum Backend { Cpu = 1, Vulkan = 3, Cuda = 5 }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -91,6 +95,21 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Library)] internal static partial int transcribe_batch_n_words(nint session, int index);
     [LibraryImport(Library)] internal static partial void transcribe_word_init(out Word word);
     [LibraryImport(Library)] internal static partial int transcribe_batch_get_word(nint session, int index, int wordIndex, ref Word word);
+
+    internal static ModelHandle OpenModel(string path, Backend backend, string operationSuffix,
+        string engine = "Cohere Transcribe 2")
+    {
+        transcribe_model_load_params_init(out var parameters);
+        parameters.Backend = backend;
+        var status = transcribe_model_load_file(path, parameters, out var model);
+        if (status != 0)
+        {
+            model.Dispose();
+            Check(status, $"load '{path}'{operationSuffix} on {backend}", engine);
+        }
+
+        return model;
+    }
 
     internal static void Check(int status, string operation, string engine = "Cohere Transcribe 2")
     {

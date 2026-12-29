@@ -9,12 +9,6 @@ namespace Parakeet.App.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Before this existed the engine was created and disposed inside a single Start, so "which model
-/// is loaded" had no answer to show: nothing stayed loaded for longer than one batch. Holding it
-/// here makes the question answerable, and gives somebody who has loaded the recogniser a
-/// way to put it back down without closing the window.
-/// </para>
-/// <para>
 /// One caveat this surfaces rather than hides. Unloading frees the weights, not the backend:
 /// transcribe.cpp fixes its allowed backend mask on the first registration.
 /// So the backend of the first load is the backend for the rest of the process. Load and unload

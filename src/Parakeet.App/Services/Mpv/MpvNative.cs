@@ -8,11 +8,7 @@ namespace Parakeet.App.Services.Mpv;
 /// <remarks>
 /// <para>
 /// Hand-written against <c>include/mpv/client.h</c> and <c>include/mpv/render.h</c> from the
-/// vendored build (client API 2.5), the way <c>Parakeet.Engine.Cohere</c>'s interop is
-/// hand-written against parakeet.h, and for the same reason: a binding package is a dependency
-/// whose idea of the API has to be reconciled with the binary actually vendored, and this project
-/// pins its binaries by digest. The constants below are the header's, copied by hand and checked
-/// against it; they are ABI, not style, and must not be "tidied".
+/// vendored build (client API 2.5). The declarations and constants match the pinned mpv client headers.
 /// </para>
 /// <para>
 /// Everything takes and returns raw handles. The ownership rules live in
@@ -44,7 +40,6 @@ internal static unsafe partial class MpvNative
     internal const int EventFileLoaded = 8;
 
     // ── mpv_end_file_reason ─────────────────────────────────────────────────────────────────
-    internal const int EndFileEof = 0;
     internal const int EndFileStop = 2;
     internal const int EndFileQuit = 3;
     internal const int EndFileError = 4;

@@ -104,8 +104,6 @@ namespace Parakeet.Cli
                                           or PythonEngineException
                                           or SegmentTooLongException
                                           or SpeechDetectorException
-                                          or FileNotFoundException
-                                          or DirectoryNotFoundException
                                           or IOException
                                           or UnauthorizedAccessException)
             {
@@ -115,78 +113,28 @@ namespace Parakeet.Cli
         }
 
         private static Task<int> DispatchAsync(
-            CliContext context, CommandSpec command, ParsedCommandLine parsed, CancellationToken ct)
+            CliContext context, CommandSpec command, ParsedCommandLine parsed, CancellationToken ct) =>
+            command switch
+            {
+                _ when command == Commands.Transcribe => TranscribeCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Diarise => DiariseCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Translate => TranslateCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Models => ModelsCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Bench => BenchCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Doctor => DoctorCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Probe => Task.FromResult(DoctorCommand.Probe(context, parsed)),
+                _ when command == Commands.Notice => Task.FromResult(NoticeCommand.Run(context)),
+                _ when command == Commands.Formats => Task.FromResult(NoticeCommand.Formats(context)),
+                _ when command == Commands.Wer => Task.FromResult(WerCommand.Run(context, parsed)),
+                _ when command == Commands.Der => Task.FromResult(DerCommand.Run(context, parsed)),
+                _ when command == Commands.Rttm => RttmCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Retrieve => RetrieveCommand.RunAsync(context, parsed, ct),
+                _ when command == Commands.Find => Task.FromResult(FindCommand.Run(context, parsed)),
+                _ => MissingHandler(context, command),
+            };
+
+        private static Task<int> MissingHandler(CliContext context, CommandSpec command)
         {
-            if (command == Commands.Transcribe)
-            {
-                return TranscribeCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Diarise)
-            {
-                return DiariseCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Translate)
-            {
-                return TranslateCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Models)
-            {
-                return ModelsCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Bench)
-            {
-                return BenchCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Doctor)
-            {
-                return DoctorCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Probe)
-            {
-                return Task.FromResult(DoctorCommand.Probe(context, parsed));
-            }
-
-            if (command == Commands.Notice)
-            {
-                return Task.FromResult(NoticeCommand.Run(context));
-            }
-
-            if (command == Commands.Formats)
-            {
-                return Task.FromResult(NoticeCommand.Formats(context));
-            }
-
-            if (command == Commands.Wer)
-            {
-                return Task.FromResult(WerCommand.Run(context, parsed));
-            }
-
-            if (command == Commands.Der)
-            {
-                return Task.FromResult(DerCommand.Run(context, parsed));
-            }
-
-            if (command == Commands.Rttm)
-            {
-                return RttmCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Retrieve)
-            {
-                return RetrieveCommand.RunAsync(context, parsed, ct);
-            }
-
-            if (command == Commands.Find)
-            {
-                return Task.FromResult(FindCommand.Run(context, parsed));
-            }
-
             context.WriteError($"Command '{command.Name}' has no handler.");
             return Task.FromResult(ExitCodes.UsageError);
         }

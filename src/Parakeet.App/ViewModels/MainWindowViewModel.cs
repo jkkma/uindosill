@@ -163,9 +163,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // the chat's first question unloads the transcription model through it — and the
         // IsRunning probe, together with the session's own busy flag for the stretch a load
         // spends inside its await, is what keeps the two model loads from overlapping.
-        // Kept as well as handed over, so the model picker can ask it what is on the disk. The
-        // tests supply their own provider and leave this null; the picker is then just its
-        // automatic row, which is the honest thing to show when nothing can enumerate a folder.
+        // The picker uses the provider to enumerate available model files.
         if (answerEngines is null)
         {
             _llamaAnswerEngines = new LlamaAnswerEngineProvider(
@@ -295,17 +293,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         Transcribe.RefreshSpeechDetectionAvailability();
                         break;
 
-                    // The answering entry, from 2026-08-27. It has to be named rather than left to
-                    // the default below, which refreshes the transcribe panel: installing a
-                    // language model would have lit up a control that does not use it and left the
-                    // Ask panel still saying it has no model until the next selection change.
                     case ModelTask.Answering:
                         Ask.Chat.RefreshDocument();
                         break;
 
-                    // The transcription entry joined this on 2026-08-23, when Start began loading
-                    // for itself: whether Start is live now depends on weights being on disk, so
-                    // downloading them has to light the button and removing them has to darken it.
                     default:
                         Transcribe.RefreshModelAvailability();
                         break;
@@ -349,10 +340,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// <summary>The launch check, the notice it produces, and the setting that switches it off.</summary>
     public UpdatesViewModel Updates { get; }
 
-    /// <summary>
-    /// What the About window shows. Not a tab: the Licences page retired into that window on
-    /// 2026-08-23, and it is opened from the Settings tab rather than reached along the switcher.
-    /// </summary>
+    /// <summary>The display model for the About dialog.</summary>
     public AboutViewModel About { get; }
 
     /// <summary>The one loaded model, shared by the Models tab that controls it and the
@@ -435,7 +423,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await WaitQuietlyAsync(UpdateToolsCommand.ExecutionTask).ConfigureAwait(true);
     }
 
-    private static async Task WaitQuietlyAsync(Task? task)
+    internal static async Task WaitQuietlyAsync(Task? task)
     {
         if (task is null || task.IsCompleted)
         {
@@ -468,7 +456,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnAskModeChanged(AskModePreference value)
     {
         OnPropertyChanged(nameof(SelectedAskMode));
-        PersistAskMode(value);
+        _settings.Update(current => current with { AskMode = value });
     }
 
     /// <summary>Remembers the depth. The panel reads it at the next question — no new engine is
@@ -693,7 +681,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         RegisteredDiariserProviders = registered;
     }
 
-    /// <summary>The twin of the above, and for the same reason.</summary>
+    /// <summary>Whether speaker graph preparation has a status message.</summary>
     partial void OnDiarisationBatchSizeChanged(int? value)
     {
         OnPropertyChanged(nameof(SelectedDiarisationBatchSize));
@@ -710,10 +698,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(SpeakerGraphsInstalled));
         OnPropertyChanged(nameof(HasSpeakerGraphsMessage));
     }
-
-    /// <summary>Remembers the choice; the panel reads it at the next question.</summary>
-    private void PersistAskMode(AskModePreference value) =>
-        _settings.Update(current => current with { AskMode = value });
 
     /// <summary>
     /// Re-reads the model directory whenever the Models tab is opened.
@@ -797,7 +781,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         new(AskEvidenceDepth.Fast, "Fast"),
     ];
 
-    /// <summary>The twin of <see cref="SelectedAskMode"/>, and for the same reason.</summary>
     public AskEvidenceChoice SelectedAskEvidence
     {
         get => AskEvidenceLevels.First(choice => choice.Depth == AskEvidence);
@@ -822,7 +805,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         new(MoeExpertPlacement.SystemMemory, "System memory"),
     ];
 
-    /// <summary>The twin of <see cref="SelectedAskMode"/>, and for the same reason.</summary>
     public AskExpertPlacementChoice SelectedAskExpertPlacement
     {
         get => AskExpertPlacements.First(choice => choice.Placement == AskExpertPlacement);
@@ -873,14 +855,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public string AskModelExplanation =>
         "Automatic uses the recommended model when installed, otherwise the largest available. Changes apply to your next question.";
 
-    // Explain the Automatic row in terms of the material the answer will use.
     public string AskModeExplanation =>
         "Automatic reads the whole transcript for summaries and matching passages for other questions.";
 
-    // **What this used to say was true and unusable**: `--cpu-moe`, expert tensors, 13.4 of
-    // 15.8 GiB, 22.4 tok/s on CUDA. Every figure in it was measured and none of it told the
-    // person reading it which row to pick. The numbers are in `docs/UNPROVEN.md`, where somebody
-    // looking for them can find them and the panel does not have to carry them.
     public string AskExpertPlacementExplanation =>
         "Choose graphics or system memory for large mixture models. Automatic adapts to your graphics hardware.";
 
@@ -919,27 +896,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<string>? _registeredDiariserProviders;
 
-    /// <summary>
-    /// The rows on offer: Automatic, the CPU, and CUDA.
-    /// </summary>
-    /// <remarks>
-    /// <b>Three fixed rows, because the diariser has one vocabulary.</b> It is a torch pipeline, so
-    /// these are torch devices; <c>webgpu</c> and <c>dml</c> are ONNX Runtime execution providers
-    /// and the sidecar refuses them by name rather than falling back to the CPU.
-    /// <para>
-    /// <b>This filtered by what ONNX Runtime had registered until 2026-08-27, and that machinery is
-    /// gone with the engine it served.</b> Two corrections landed on it that day — a CUDA row the
-    /// bundle's <c>onnxruntime-webgpu</c> wheel could not have provided, then a WebGPU row the torch
-    /// pipeline would have refused — and shelving the ONNX diariser removed the question both were
-    /// answering. What went with them is a real capability: <b>nothing now checks whether this
-    /// machine can use the CUDA row before offering it.</b> A torch build without CUDA answers at
-    /// load, which is later and worse than not offering it, and restoring the check means asking
-    /// torch rather than ONNX Runtime — which nothing does. <c>docs/UNPROVEN.md</c> carries it.
-    /// </para>
-    /// </remarks>
+    /// <summary>The fixed sidecar provider choices. A listed provider may be unavailable at runtime.</summary>
     public IReadOnlyList<DiarisationProviderChoice> DiarisationProviders => AllDiarisationProviders;
 
-    /// <summary>The twin of <see cref="SelectedAskExpertPlacement"/>, and for the same reason.</summary>
     public DiarisationProviderChoice SelectedDiarisationProvider
     {
         get => DiarisationProviders.FirstOrDefault(choice => choice.Provider == DiarisationProvider)
@@ -1013,7 +972,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         new(32, "32 windows: higher memory use"),
     ];
 
-    /// <summary>The twin of the above.</summary>
     public DiarisationBatchSizeChoice SelectedDiarisationBatchSize
     {
         get => DiarisationBatchSizes.FirstOrDefault(choice => choice.Size == DiarisationBatchSize)
@@ -1033,19 +991,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public string? DiarisationBatchSizeHint =>
         CanSetDiarisationBatchSize
             ? null
-            // Until 2026-08-27 this said the setting belonged to one of two speaker models and not
-            // to the built-in one. There is one model, it is not built in, and this property is
-            // false only when speaker labelling is unavailable at all — so the sentence named a
-            // cause that could not be the cause.
             : "Install the speaker model and use a build with bundled Python to change memory use.";
 
     /// <summary>
     /// What the choices mean, naming only the ones on offer.
     /// </summary>
     /// <remarks>
-    /// Built from the offered rows rather than written once, because the earlier fixed text
-    /// explained CUDA on machines where no CUDA row exists — a paragraph about a control that is
-    /// not there reads as a missing feature rather than as an absent one.
+    /// The sidecar picker has a fixed provider list. If it becomes hardware-filtered, omit
+    /// explanations for rows the picker no longer offers.
     /// </remarks>
     public string DiarisationProviderExplanation
     {
@@ -1056,64 +1009,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 return "Automatic shares Vulkan with transcription when available and otherwise uses CPU.";
             }
 
-            var offered = DiarisationProviders.Select(row => row.Provider).ToArray();
-
-            // **What automatic means gained a second state on 2026-08-28, and the CUDA pack makes
-            // a third.** It was the processor unconditionally — the diariser is torch and the
-            // bundled torch is the CPU build. The sidecar's auto is now a shortlist tried
-            // best-first: CUDA where a torch with it is present, which is what the pack installs,
-            // then WebGPU where the derived graphs exist, then the processor.
             // Disk state does not prove a provider can initialise, so describe the fallback
             // policy rather than promising which hardware will run the next recording.
-            //
-            // The accuracy sentence that stood here — "nothing here has been measured for accuracy
-            // on any option" — and the equivalence sentences below it left on 2026-09-06 at the
-            // maintainer's request, with every other measurement figure on the Settings page. The
-            // copy says what each option does and makes no speed or accuracy claim, so there is
-            // nothing to hedge; the measurements themselves stay in docs/UNPROVEN.md.
             var text = "Automatic tries available graphics acceleration, then CPU.";
 
-            if (offered.Contains("webgpu"))
-            {
-                // **This sentence has made three different claims.** Until 2026-08-28 it was
-                // Sortformer's warning that the labels would not match; from that day it reported
-                // the shipping pipeline's equivalence run — the same turns to the millisecond on a
-                // five-minute recording — hedged as "on what has been tried"; since 2026-09-06 it
-                // says only what the option does, on the terms in the note above.
-                text += SpeakerGraphsInstalled
-                    ? " WebGPU uses the prepared speaker model."
-                    : " WebGPU needs a one-time model preparation.";
-            }
+            text += SpeakerGraphsInstalled
+                ? " WebGPU uses the prepared speaker model."
+                : " WebGPU needs a one-time model preparation.";
 
-            if (offered.Contains("cuda"))
-            {
-                // **"Has not been checked" stood here until it stopped being true**, and the
-                // 2026-08-28 equivalence run that replaced it — six runs on a ten-minute recording,
-                // processor against CUDA, every RTTM byte-identical, docs/UNPROVEN.md — left the
-                // copy on 2026-09-06 with the rest of the page's measurements. The entry is still
-                // the record; the sentence just no longer quotes it.
-                text += " CUDA needs NVIDIA hardware and compatible runtime files.";
-            }
+            text += " CUDA needs NVIDIA hardware and compatible runtime files.";
 
-            // **No availability claim, because this list makes none.** `DiariserRunsInTorch` is
-            // unconditionally true since 2026-08-27, so `DiarisationProviders` is a fixed torch
-            // device list and the probe's answer is never applied; CUDA is offered whether or not
-            // this torch build has it, which is what the CUDA sentence above says. "Takes effect at
-            // your next recording" left on 2026-09-06 for the Advanced banner, which says it once
-            // for the whole page — two lines per description, measured by tools/measure-lines.
             return text;
         }
     }
 
-    // **The 11 GB figure and the "same labels either way" assurance were DiariZen's**, measured on
-    // the engine this setting used to belong to. That engine was shelved on 2026-08-27 and this
-    // control now applies to the pyannote pipeline, on which neither has been measured — so both
-    // sentences left rather than being re-pointed at a model they were never about.
     public string DiarisationBatchSizeExplanation =>
-        // No identifiers here. They sat on a reference line under this control until
-        // 2026-09-07, when every such line left the page; a description that spends one of its
-        // two lines on `segmentation_batch_size` is not explaining the control to the person
-        // changing it.
         "Process fewer audio windows at once to use less memory. Keep the model default unless you need to reduce memory use.";
 
     // ---- The CUDA pack ------------------------------------------------------------------------
@@ -1132,7 +1042,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// <summary>What the driver said, asked once and cached: the probe pays a driver init.</summary>
     private CudaDriver? _cudaDriver;
 
-    private CudaDriver CudaDriver => _cudaDriver ??= CudaDriverProbe.Describe();
+    internal Func<CudaDriver> DescribeCudaDriver { get; init; } = CudaDriverProbe.Describe;
+    internal Func<bool> CheckCudaPackInstalled { get; init; } = () => CudaPackInstaller.IsInstalled(CudaPackRoot);
+    internal Func<CudaPackManifest?> ReadCudaPackManifest { get; init; } = () => CudaPackManifest.Shipped;
+    internal Func<CudaPackManifest, IProgress<CudaPackProgress>, CancellationToken, Task> InstallCudaPackFiles { get; init; }
+        = InstallCudaPackFilesAsync;
+
+    private CudaDriver CudaDriver => _cudaDriver ??= DescribeCudaDriver();
 
     /// <summary>Where the pack would be installed — the directory holding the bundle.</summary>
     private static string CudaPackRoot => UserDataPaths.RootDirectory();
@@ -1142,7 +1058,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CudaDriver.Availability == CudaDriverAvailability.Present && !IsCudaPackInstalled;
 
     /// <summary>True when the pack is on disk, whatever the driver says.</summary>
-    public bool IsCudaPackInstalled => CudaPackInstaller.IsInstalled(CudaPackRoot);
+    public bool IsCudaPackInstalled => CheckCudaPackInstalled();
 
     /// <summary>Whether to draw the block at all: either it is installed, or it could be.</summary>
     public bool ShowCudaPack => CanOfferCudaPack || IsCudaPackInstalled;
@@ -1189,13 +1105,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>The pinned manifest, or null where it could not be read — never a throw into the UI.</summary>
-    private static CudaPackManifest? CudaPackManifestOrNull
+    private CudaPackManifest? CudaPackManifestOrNull
     {
         get
         {
             try
             {
-                return CudaPackManifest.Shipped;
+                return ReadCudaPackManifest();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PythonSidecarException
                                                   or System.Text.Json.JsonException)
@@ -1255,16 +1171,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         try
         {
-            var root = CudaPackRoot;
-            var store = new LocalModelStore(Path.Combine(root, "models"));
-
-            // No Hugging Face token, unlike every other download this application makes: the pack
-            // is a release asset of this project rather than a model from the hub, and handing a
-            // credential to a request that does not need one is how a credential reaches a host it
-            // was never meant for.
-            using var downloader = new ModelInstaller(store);
-            var installer = new CudaPackInstaller(store, downloader);
-
             var progress = new Progress<CudaPackProgress>(p =>
             {
                 lock (progressGate)
@@ -1287,13 +1193,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 }
             });
 
-            await installer.InstallAsync(
-                manifest,
-                root,
-                CudaPackInstaller.BundledTorchVersion,
-                allowUnverified: false,
-                progress,
-                ct).ConfigureAwait(true);
+            await InstallCudaPackFiles(manifest, progress, ct).ConfigureAwait(true);
 
             StopReporting();
             CudaPackMessage = "Installed. Speaker labelling can use NVIDIA acceleration from your next recording.";
@@ -1323,6 +1223,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
             IsInstallingCudaPack = false;
             RefreshCudaPack();
         }
+    }
+
+    private static async Task InstallCudaPackFilesAsync(
+        CudaPackManifest manifest, IProgress<CudaPackProgress> progress, CancellationToken ct)
+    {
+        var root = CudaPackRoot;
+        var store = new LocalModelStore(Path.Combine(root, "models"));
+
+        // The pack is a Uindosill release asset. Keep Hugging Face credentials off that request.
+        using var downloader = new ModelInstaller(store);
+        var installer = new CudaPackInstaller(store, downloader);
+        await installer.InstallAsync(manifest, root, CudaPackInstaller.BundledTorchVersion,
+            allowUnverified: false, progress, ct).ConfigureAwait(true);
     }
 
     // ---- The launch that starts the pack itself -------------------------------------------------
@@ -1552,10 +1465,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
                     report.Add($"{name} updated from {status.InstalledVersion} to {installed}.");
                 }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
                 catch (Exception exception) when (exception is HttpRequestException or IOException
                                                       or InvalidOperationException
                                                       or UnauthorizedAccessException)
@@ -1617,18 +1526,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
 /// </remarks>
 public sealed record DiarisationProviderChoice(string? Provider, string Label)
 {
-    /// <summary>What the picker shows. The list is bound directly, so this is the label.</summary>
     public override string ToString() => Label;
 }
 
 /// <summary>One row of the speaker batch-size picker.</summary>
 public sealed record DiarisationBatchSizeChoice(int? Size, string Label)
 {
-    /// <summary>What the picker shows. The list is bound directly, so this is the label.</summary>
     public override string ToString() => Label;
 }
 
-/// <summary>One row of the ask-mode picker: the setting, under the name a person reads.</summary>
+/// <summary>A labeled evidence-depth choice.</summary>
 public sealed record AskEvidenceChoice(AskEvidenceDepth Depth, string Label)
 {
     public override string ToString() => Label;
@@ -1636,7 +1543,6 @@ public sealed record AskEvidenceChoice(AskEvidenceDepth Depth, string Label)
 
 public sealed record AskModeChoice(AskModePreference Mode, string Label)
 {
-    /// <summary>What the picker shows. The list is bound directly, so this is the label.</summary>
     public override string ToString() => Label;
 }
 
@@ -1649,7 +1555,6 @@ public sealed record AskModelChoice(string? FileName, string Label)
 /// <summary>One row of the expert-placement picker: the setting, under the name a person reads.</summary>
 public sealed record AskExpertPlacementChoice(MoeExpertPlacement Placement, string Label)
 {
-    /// <summary>What the picker shows. The list is bound directly, so this is the label.</summary>
     public override string ToString() => Label;
 }
 

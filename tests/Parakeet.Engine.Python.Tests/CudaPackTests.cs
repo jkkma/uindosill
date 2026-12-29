@@ -85,22 +85,12 @@ public class CudaPackTests : IDisposable
     }
 
     [Fact]
-    public void AVerifiedManifestNamesAReleaseItsPartsCanBeFetchedFrom()
+    public void TheShippedManifestPinsTheVerifiedCudaPackReleaseUrl()
     {
-        // Was TheShippedManifestIsUnverifiedUntilTheAssetsAreUploaded, an Assert.False standing as
-        // a reminder to flip the flag in the same commit as the upload. The upload happened on
-        // 2026-08-29 for v1.0.0-rc.8, so the reminder is spent — and this is what it was really
-        // protecting. `verified` asserts the parts are fetchable; a flag set true over a baseUrl
-        // still naming a tag nobody released is exactly the failure it exists to prevent, and it
-        // would present to a user as four 404s after they agreed to a 1.8 GB download.
         var manifest = CudaPackManifest.Shipped;
 
-        if (!manifest.Verified)
-        {
-            return;
-        }
-
-        Assert.Matches(@"^https://.+/releases/download/v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$", manifest.BaseUrl);
+        Assert.True(manifest.Verified);
+        Assert.Equal("https://github.com/jkkma/uindosill/releases/download/v1.0.0", manifest.BaseUrl);
     }
 
     // ---- Parsing -----------------------------------------------------------------------------

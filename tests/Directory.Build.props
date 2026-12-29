@@ -7,12 +7,9 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <!-- Every test in this repository runs on Linux with no model weights present. A test that
-         needs 670 MB of weights is not a test CI will ever run, and therefore not a test. -->
+    <!-- The default Linux CI test run requires no model weights. -->
 
-    <!-- xUnit1051 wants TestContext.Current.CancellationToken threaded through every awaited
-         call. These tests are hermetic and finish in milliseconds, so the token would add noise
-         without making anything more cancellable. -->
+    <!-- Tests pass cancellation tokens where cancellation is part of the behavior under test. -->
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
 

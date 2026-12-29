@@ -11,66 +11,10 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class EndToEndTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness(ModelCatalog? catalog = null) : CliHarness("uindosill-cli", catalog)
     {
-        public Harness(ModelCatalog? catalog = null)
-        {
-            Directory = TestTemp.NewDirectory("uindosill-cli");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = catalog ?? ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string WriteWav(string name, params (double Seconds, bool Loud)[] parts)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new List<float>();
-            var random = new Random(11);
-
-            foreach (var (seconds, loud) in parts)
-            {
-                var count = (int)(seconds * rate);
-                for (var i = 0; i < count; i++)
-                {
-                    samples.Add(loud
-                        ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate))
-                        : (float)(random.NextDouble() * 0.001 - 0.0005));
-                }
-            }
-
-            WavWriter.WriteFile(path, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(samples), rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, params (double Seconds, bool Loud)[] parts) =>
+            CliWavFixture.WriteMultipart(Path_(name), parts);
     }
 
     [Fact]
@@ -318,7 +262,6 @@ public class EndToEndTests
         var srt = await File.ReadAllTextAsync(Path.ChangeExtension(input, ".srt"));
 
         Assert.StartsWith("1\n", srt, StringComparison.Ordinal);
-        Assert.Contains(" --> ", srt, StringComparison.Ordinal);
         Assert.Matches(@"\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}", srt);
     }
 
@@ -627,11 +570,8 @@ public class EndToEndTests
         await harness.RunAsync("models", "list");
         var output = harness.Out.ToString();
 
-        // No entry carries either warning. Counted rather than merely searched for, in the same
-        // spirit as before: asserting zero occurrences is what catches an entry arriving unpinned,
-        // which is the drift this test exists to catch and is now the only direction it can drift.
-        Assert.Equal(0, CountOccurrences(output, "unverified catalogue entry"));
-        Assert.Equal(0, CountOccurrences(output, "no pinned digest"));
+        Assert.DoesNotContain("unverified catalogue entry", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("no pinned digest", output, StringComparison.Ordinal);
 
         // Still listed, and now listed clean — the entry that used to carry both warnings is the
         // one worth naming here.
@@ -743,13 +683,11 @@ public class EndToEndTests
     {
         using var harness = new Harness();
 
-        await harness.RunAsync("formats");
-        var output = harness.Out.ToString();
+        Assert.Equal(ExitCodes.Success, await harness.RunAsync("formats"));
+        var ids = harness.Out.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split(' ', 2)[0]).ToArray();
 
-        foreach (var id in Parakeet.Core.Formatting.TranscriptFormats.Ids)
-        {
-            Assert.Contains(id, output, StringComparison.Ordinal);
-        }
+        Assert.Equal(["txt", "srt", "vtt", "vtt-words", "json", "md", "rttm"], ids);
     }
 
     [Fact]
@@ -831,11 +769,6 @@ public class EndToEndTests
     /// <summary>
     /// How many times <paramref name="needle"/> appears in <paramref name="haystack"/>.
     /// </summary>
-    /// <remarks>
-    /// Counting rather than searching is what makes a listing assertion hold as the catalogue
-    /// grows: <c>Assert.Contains</c> on a warning passes just as happily when a second entry has
-    /// started carrying the same warning, which is the drift worth catching.
-    /// </remarks>
     private static int CountOccurrences(string haystack, string needle)
     {
         var count = 0;

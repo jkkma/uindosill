@@ -7,17 +7,9 @@
   </PropertyGroup>
 
   <!--
-    One project owns one engine's interop, as Parakeet.Engine.Cohere owns transcribe.cpp's.
-    What this one owns is a process rather than a library: the diariser and the translator run in
-    a bundled Python, and everything about that — finding the interpreter, the line protocol, the
-    lifetime of the child — is here so that Parakeet.Core keeps knowing nothing about it.
-
-    No ONNX Runtime reference on purpose. This project starts a process; it does not run a graph,
-    and the day it needs Microsoft.ML.OnnxRuntime is the day something has leaked across the seam.
-
-    Parakeet.Audio is referenced for WavWriter and Resampler: the sidecar is handed a 16 kHz mono
-    WAV by path rather than PCM down the pipe, so the host owns the decode and the rate conversion
-    exactly as it did when the engine was in-process.
+    Owns bundled Python discovery, protocol and child lifetime outside Parakeet.Core.
+    Model execution stays in the child, so this project has no managed ONNX dependency.
+    Parakeet.Audio supplies Float32WavFileWriter and Resampler for the 16 kHz mono WAV handoff.
   -->
   <ItemGroup>
     <ProjectReference Include="../Parakeet.Core/Parakeet.Core.csproj" />
@@ -30,12 +22,7 @@
     <EmbeddedResource Include="../../python/requirements-bundle.txt" LogicalName="Parakeet.Engine.Python.requirements-bundle.txt" />
   </ItemGroup>
 
-  <!--
-    The CUDA pack's pins travel beside the assembly rather than embedded in it, for the reason
-    models.json is a file: the release step that produces the parts writes their digests back into
-    the repository as data, and a resource compiled into a DLL is not something a packaging script
-    can update. CudaPackManifest.Shipped reads it out of AppContext.BaseDirectory.
-  -->
+  <!-- Release packaging updates cuda-pack.json as data. Shipped loads it beside the assembly. -->
   <ItemGroup>
     <None Update="cuda-pack.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

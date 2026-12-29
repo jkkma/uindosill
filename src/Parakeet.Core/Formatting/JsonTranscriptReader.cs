@@ -266,7 +266,7 @@ public static class JsonTranscriptReader
         return value.GetString();
     }
 
-    private static TimeSpan? OptionalSeconds(JsonElement element, string name)
+    private static JsonElement? OptionalNumber(JsonElement element, string name)
     {
         if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
         {
@@ -278,34 +278,20 @@ public static class JsonTranscriptReader
             throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
         }
 
-        return Seconds(value, name, "the transcript");
+        return value;
     }
 
-    private static int? OptionalInt(JsonElement element, string name)
-    {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
-        {
-            return null;
-        }
+    private static TimeSpan? OptionalSeconds(JsonElement element, string name) =>
+        OptionalNumber(element, name) is { } value ? Seconds(value, name, "the transcript") : null;
 
-        if (value.ValueKind != JsonValueKind.Number)
-        {
-            throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
-        }
-
-        return value.GetInt32();
-    }
+    private static int? OptionalInt(JsonElement element, string name) =>
+        OptionalNumber(element, name)?.GetInt32();
 
     private static float? OptionalFloat(JsonElement element, string name)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+        if (OptionalNumber(element, name) is not { } value)
         {
             return null;
-        }
-
-        if (value.ValueKind != JsonValueKind.Number)
-        {
-            throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
         }
 
         var number = value.GetSingle();
@@ -313,20 +299,8 @@ public static class JsonTranscriptReader
         return number;
     }
 
-    private static double? OptionalDouble(JsonElement element, string name)
-    {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
-        {
-            return null;
-        }
-
-        if (value.ValueKind != JsonValueKind.Number)
-        {
-            throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
-        }
-
-        return ExportableNumber(value.GetDouble(), name);
-    }
+    private static double? OptionalDouble(JsonElement element, string name) =>
+        OptionalNumber(element, name) is { } value ? ExportableNumber(value.GetDouble(), name) : null;
 
     // The formatter rounds these fields through decimal. decimal.MaxValue rounds up
     // to 2^96 as a double, so even equality would overflow the conversion.
@@ -342,17 +316,11 @@ public static class JsonTranscriptReader
 
     private static ComputeBackend? OptionalBackend(JsonElement element, string name)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+        if (OptionalString(element, name) is not { } spelled)
         {
             return null;
         }
 
-        if (value.ValueKind != JsonValueKind.String)
-        {
-            throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a string.");
-        }
-
-        var spelled = value.GetString()!;
         if (!Enum.TryParse<ComputeBackend>(spelled, ignoreCase: true, out var backend)
             || !string.Equals(Enum.GetName(backend), spelled, StringComparison.OrdinalIgnoreCase))
         {
@@ -404,5 +372,5 @@ public static class JsonTranscriptReader
     };
 
     private static string Capitalise(string text) =>
-        text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+        char.ToUpperInvariant(text[0]) + text[1..];
 }

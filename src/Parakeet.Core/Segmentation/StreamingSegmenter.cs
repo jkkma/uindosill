@@ -12,10 +12,8 @@ namespace Parakeet.Core.Segmentation;
 /// on the recordings people actually have.
 /// </para>
 /// <para>
-/// The detector is an adaptive energy gate with hysteresis. It has one job — put boundaries
-/// in gaps rather than through words — and two rules it never breaks: audio classified as
-/// speech is never dropped, and when the cap forces a cut, the cut goes at the quietest
-/// frame nearby instead of at an arbitrary sample.
+/// An energy gate or an injected detector places speech boundaries. At the duration cap,
+/// a cut is chosen at the quietest frame in the final search window.
 /// </para>
 /// <para>
 /// TEN-VAD is deliberately not used here: its modified Apache-2.0 licence carries an Agora
@@ -113,13 +111,8 @@ public sealed class StreamingSegmenter
         _minSegmentFrames = FramesFor(_options.MinSegmentLength, minimum: 1);
         _splitSearchFrames = Math.Clamp(FramesFor(_options.ForcedSplitSearchWindow, minimum: 1), 1, _maxSegmentFrames - 1);
 
-        // Start from "quiet room" and adapt upward, never from the first frame. Seeding from the
-        // first frame means a recording that opens on speech teaches the detector that speech is
-        // the noise floor, and the file comes back empty. Seeded one margin *below* the absolute
-        // line rather than on it, so that the gate opens at the line: seeded on it, the opening
-        // threshold was line plus margin — −47 dBFS with the defaults — and quiet speech sat under
-        // it until a sub-floor pause let the floor fall. Until 2026-08-22 that lost the first ten
-        // seconds of a −45.6 dBFS tone with no warning.
+        // Seed the quiet-room estimate one margin below the absolute threshold. Speech at the
+        // start of a recording can then cross the opening threshold before the estimate adapts.
         _noiseFloorDb = _options.AbsoluteThresholdDb - _options.SpeechMarginDb;
     }
 
@@ -192,31 +185,22 @@ public sealed class StreamingSegmenter
             EmitFrames(_frameDb.Count, completed, speechDetected: _options.Enabled);
         }
 
-        // The padding above is measurement scaffolding, not audio. Left in place it makes the
-        // final segment end after the file does — a transcript whose last timestamp is past the
-        // end of the media, and a subtitle cue a player has nowhere to show. Trimmed only from a
-        // segment that actually holds it: the silence rule can close a segment short of the
-        // buffer's end inside the padded frame's own processing, and until 2026-08-22 that segment
-        // lost its last samples to padding it never contained — 24 ms early in the reproduction,
-        // with the segmented-audio figure under-counted by the same.
+        // Trim measurement padding only when the last emitted segment contains the padded frame.
         if (padding > 0 && completed.Count > emittedBefore && _lastEmitReachedBufferEnd)
         {
             var last = completed[^1];
             var real = last.Samples.Length - padding;
 
-            if (real > 0)
+            completed[^1] = new AudioSegment
             {
-                completed[^1] = new AudioSegment
-                {
-                    Index = last.Index,
-                    SampleRate = last.SampleRate,
-                    Start = last.Start,
-                    Samples = last.Samples[..real],
-                    SpeechDetected = last.SpeechDetected,
-                };
+                Index = last.Index,
+                SampleRate = last.SampleRate,
+                Start = last.Start,
+                Samples = last.Samples[..real],
+                SpeechDetected = last.SpeechDetected,
+            };
 
-                _segmentedSamples -= padding;
-            }
+            _segmentedSamples -= padding;
         }
 
         // Whatever is still buffered was never in a segment and never will be — the pre-roll an
@@ -438,10 +422,7 @@ public sealed class StreamingSegmenter
             var searchStart = Math.Max(_maxSegmentFrames - _splitSearchFrames, _leadingFrames);
             var cut = FindQuietestFrame(searchStart, _maxSegmentFrames);
 
-            // A cap cut mid-utterance is still detected speech — the clock placed the cut, the
-            // detector affirmed the content — so the flag follows the mode, not the cut: in
-            // fixed-window mode, where every segment but the flush's tail lands here and speech
-            // is by fiat, it is false, which is the distinction the property documents.
+            // A forced cut preserves the mode’s speech-detection flag.
             EmitFrames(cut + 1, completed, speechDetected: _options.Enabled);
 
             // Still mid-utterance; the remaining tail carries whatever silence run it had.
@@ -449,12 +430,9 @@ public sealed class StreamingSegmenter
         }
     }
 
-    /// <summary>Index of the lowest-energy frame in [from, to), clamped to a valid range.</summary>
+    /// <summary>Index of the first lowest-energy frame in the valid range [from, to).</summary>
     private int FindQuietestFrame(int from, int to)
     {
-        from = Math.Clamp(from, 1, Math.Max(1, _frameDb.Count - 1));
-        to = Math.Clamp(to, from + 1, _frameDb.Count);
-
         var best = from;
         var bestDb = float.MaxValue;
         for (var i = from; i < to; i++)
@@ -477,11 +455,7 @@ public sealed class StreamingSegmenter
             return;
         }
 
-        var sampleCount = Math.Min(frameCount * _frameSamples, _buffer.Count);
-        if (sampleCount == 0)
-        {
-            return;
-        }
+        var sampleCount = frameCount * _frameSamples;
 
         var samples = new float[sampleCount];
         _buffer.CopyTo(0, samples, 0, sampleCount);
@@ -529,8 +503,7 @@ public sealed class StreamingSegmenter
             return;
         }
 
-        frameCount = Math.Min(frameCount, _frameDb.Count);
-        var sampleCount = Math.Min(frameCount * _frameSamples, _buffer.Count);
+        var sampleCount = frameCount * _frameSamples;
 
         _buffer.RemoveRange(0, sampleCount);
         _frameDb.RemoveRange(0, frameCount);

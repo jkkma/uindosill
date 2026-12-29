@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Parakeet.Audio;
 using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
@@ -13,78 +12,21 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class DerCommandTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness(ModelCatalog? catalog = null) : CliHarness("uindosill-der", catalog)
     {
-        public Harness(ModelCatalog? catalog = null)
-        {
-            Directory = TestTemp.NewDirectory("uindosill-der");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = catalog ?? ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string Write(string name, string content)
-        {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, content);
-            return path;
-        }
-
         /// <summary>
-        /// As <see cref="Write"/>, with a UTF-8 byte order mark in front: the shape a file
+        /// As <see cref="WriteText"/>, with a UTF-8 byte order mark in front: the shape a file
         /// written by another tool arrives in.
         /// </summary>
         public string WriteWithByteOrderMark(string name, string content)
         {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var path = PrepareFilePath(name);
             File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(content)]);
             return path;
         }
 
-        public string WriteWav(string name, double seconds)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new float[(int)(seconds * rate)];
-            for (var i = 0; i < samples.Length; i++)
-            {
-                samples[i] = (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate));
-            }
-
-            WavWriter.WriteFile(path, samples, rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, double seconds) =>
+            CliWavFixture.WriteTone(Path_(name), seconds);
     }
 
     // Reference A [0,10], B [8,20]; hypothesis x [0,9], y [9,20]: at collar 0.25 the reference speech
@@ -101,8 +43,8 @@ public class DerCommandTests
     public async Task DerPrintsTheThreeNumbersAndNamesTheConvention()
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var hypothesis = harness.Write("stretch.rttm", Hypothesis);
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var hypothesis = harness.WriteText("stretch.rttm", Hypothesis);
 
         var exit = await harness.RunAsync("der", "--reference", reference, hypothesis);
         var output = harness.Out.ToString();
@@ -140,8 +82,8 @@ public class DerCommandTests
     public async Task DerJsonCarriesEveryBlockAndTheSummedRow()
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var hypothesis = harness.Write("stretch.rttm", Hypothesis);
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var hypothesis = harness.WriteText("stretch.rttm", Hypothesis);
 
         var exit = await harness.RunAsync("der", "--reference", reference, "--json", hypothesis, hypothesis);
 
@@ -167,14 +109,32 @@ public class DerCommandTests
     public async Task DerMatchesReferencesByStemFromADirectory()
     {
         using var harness = new Harness();
-        harness.Write("refs/a.rttm", Reference);
-        harness.Write("refs/b.rttm", Reference);
-        var a = harness.Write("hyps/a.rttm", Hypothesis);
-        var b = harness.Write("hyps/b.rttm", Hypothesis);
+        var aReference = harness.WriteText("refs/a.rttm", Reference);
+        const string secondFile = "SPEAKER second 1 30.000 8.000 <NA> <NA> A <NA> <NA>\n";
+        var bReference = harness.WriteText("refs/b.rttm", secondFile);
+        var a = harness.WriteText("hyps/a.rttm", Hypothesis);
+        var b = harness.WriteText("hyps/b.rttm", secondFile);
+        var references = Path.Combine(harness.Directory, "refs");
 
-        var exit = await harness.RunAsync("der", "--reference-dir", Path.Combine(harness.Directory, "refs"), a, b);
+        var exit = await harness.RunAsync("der", "--reference-dir", references, "--json", a, b);
 
         Assert.Equal(ExitCodes.Success, exit);
+        using var json = JsonDocument.Parse(harness.Out.ToString());
+        Assert.Collection(json.RootElement.GetProperty("hypotheses").EnumerateArray(),
+            first =>
+            {
+                Assert.Equal(aReference, first.GetProperty("reference").GetString());
+                Assert.Equal(1.75 / 21, first.GetProperty("headline").GetProperty("rate").GetDouble(), 6);
+            },
+            second =>
+            {
+                Assert.Equal(0, second.GetProperty("headline").GetProperty("rate").GetDouble());
+                Assert.Equal(bReference, second.GetProperty("reference").GetString());
+            });
+        Assert.Equal(1.75 / 28.75, json.RootElement.GetProperty("summed").GetProperty("headline").GetProperty("rate").GetDouble(), 6);
+
+        harness.Out.GetStringBuilder().Clear();
+        Assert.Equal(ExitCodes.Success, await harness.RunAsync("der", "--reference-dir", references, a, b));
         Assert.Contains("(all, summed)", harness.Out.ToString(), StringComparison.Ordinal);
     }
 
@@ -182,8 +142,8 @@ public class DerCommandTests
     public async Task DerHonoursTheCollarAndSkipOverlap()
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var hypothesis = harness.Write("stretch.rttm", Hypothesis);
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var hypothesis = harness.WriteText("stretch.rttm", Hypothesis);
 
         await harness.RunAsync("der", "--reference", reference, "--collar", "0", "--skip-overlap", "--json", hypothesis);
 
@@ -201,8 +161,8 @@ public class DerCommandTests
     public async Task DerUsageErrorsAreUsageErrors(params string[] args)
     {
         using var harness = new Harness();
-        harness.Write("x.rttm", Reference);
-        harness.Write("h.rttm", Hypothesis);
+        harness.WriteText("x.rttm", Reference);
+        harness.WriteText("h.rttm", Hypothesis);
         var withPaths = args.Select(a => a is "x.rttm" or "h.rttm" ? Path.Combine(harness.Directory, a) : a).ToArray();
 
         var exit = await harness.RunAsync(withPaths);
@@ -215,8 +175,8 @@ public class DerCommandTests
     public async Task AMalformedRttmIsRefusedByNameAndLine()
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var broken = harness.Write("broken.rttm", "SPEAKER stretch 1 0.000 -4 <NA> <NA> x <NA> <NA>\n");
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var broken = harness.WriteText("broken.rttm", "SPEAKER stretch 1 0.000 -4 <NA> <NA> x <NA> <NA>\n");
 
         var exit = await harness.RunAsync("der", "--reference", reference, broken);
 
@@ -229,7 +189,7 @@ public class DerCommandTests
     public async Task RttmConvertsAnAudacityExportAndSummarisesIt()
     {
         using var harness = new Harness();
-        var labels = harness.Write("two-hosts-a.txt",
+        var labels = harness.WriteText("two-hosts-a.txt",
             "0.500000\t6.200000\tHost A\n" +
             "\\\t-1.000000\t-1.000000\n" +
             "6.000000\t9.800000\tHost B\n" +
@@ -257,8 +217,8 @@ public class DerCommandTests
     public async Task CancelledRttmConversionPreservesAnExistingOutput()
     {
         using var harness = new Harness();
-        var labels = harness.Write("labels.txt", "0.0\t5.0\tA\n");
-        var output = harness.Write("labels.rttm", "existing reference");
+        var labels = harness.WriteText("labels.txt", "0.0\t5.0\tA\n");
+        var output = harness.WriteText("labels.rttm", "existing reference");
 
         var exit = await CliEntryPoint.RunAsync(["rttm", labels, "--out", output], harness.Context, new CancellationToken(true));
 
@@ -277,8 +237,8 @@ public class DerCommandTests
         }
 
         using var harness = new Harness();
-        var labels = harness.Write("labels.txt", "0.0\t5.0\tA\n");
-        var output = harness.Write("labels.rttm", "existing reference");
+        var labels = harness.WriteText("labels.txt", "0.0\t5.0\tA\n");
+        var output = harness.WriteText("labels.rttm", "existing reference");
         const UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         File.SetUnixFileMode(output, privateMode);
 
@@ -293,7 +253,7 @@ public class DerCommandTests
     public async Task RttmWritesToStdoutWithoutOutAndTakesAFileIdAndBridge()
     {
         using var harness = new Harness();
-        var labels = harness.Write("labels.txt", "0.0\t5.0\tA\n7.3\t9.0\tA\n");
+        var labels = harness.WriteText("labels.txt", "0.0\t5.0\tA\n7.3\t9.0\tA\n");
 
         var exit = await harness.RunAsync("rttm", labels, "--file-id", "stretch 01", "--bridge", "0.5");
 
@@ -375,7 +335,7 @@ public class DerCommandTests
     {
         using var harness = new Harness();
         var input = harness.WriteWav("call.wav", 3);
-        harness.Write("models/tdt-0.6b-v3-f16.gguf", "not a model");   // so the engine resolves; the diariser is what is missing
+        harness.WriteText("models/tdt-0.6b-v3-f16.gguf", "not a model");   // so the engine resolves; the diariser is what is missing
 
         var exit = await harness.RunAsync("transcribe", "--speakers", "--model-path", Path.Combine(harness.Directory, "models", "tdt-0.6b-v3-f16.gguf"), input);
 
@@ -420,9 +380,9 @@ public class DerCommandTests
     public async Task ScoringTwoSystemsOnOneStretchTellsTheRowsApart()
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var a = harness.Write("sherpa/stretch.rttm", Hypothesis);
-        var b = harness.Write("sortformer/stretch.rttm", Hypothesis);
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var a = harness.WriteText("sherpa/stretch.rttm", Hypothesis);
+        var b = harness.WriteText("sortformer/stretch.rttm", Hypothesis);
 
         var exit = await harness.RunAsync("der", "--reference", reference, a, b);
         var output = harness.Out.ToString();
@@ -438,8 +398,8 @@ public class DerCommandTests
     public async Task AnAbsurdCollarIsAUsageErrorRatherThanAnOverflow(string collar)
     {
         using var harness = new Harness();
-        var reference = harness.Write("stretch.ref.rttm", Reference);
-        var hypothesis = harness.Write("stretch.rttm", Hypothesis);
+        var reference = harness.WriteText("stretch.ref.rttm", Reference);
+        var hypothesis = harness.WriteText("stretch.rttm", Hypothesis);
 
         var exit = await harness.RunAsync("der", "--reference", reference, "--collar", collar, hypothesis);
 
@@ -488,8 +448,8 @@ public class DerCommandTests
     {
         using var harness = new Harness(ModelCatalog.Parse(CatalogueWithADiariser));
         var input = harness.WriteWav("call.wav", 3);
-        harness.Write("models/a.gguf", "x");
-        harness.Write("models/d.onnx", "x");
+        harness.WriteText("models/a.gguf", "x");
+        harness.WriteText("models/d.onnx", "x");
 
         // Explicitly, by id: refused with the reason.
         var exit = await harness.RunAsync("transcribe", "--model", "diar-x", input);

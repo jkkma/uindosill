@@ -88,7 +88,7 @@ public sealed class LlamaServerTidierIntegrationTests
     private const string BackendVariable = "UINDOSILL_LLM_TEST_BACKEND";
 
     [Fact]
-    public async Task ATidyRunsFourLinesInFlightAgainstTheRealServerAndEveryLineComesBackThroughTheContract()
+    public async Task TheRealServerTidierPreservesTheSourceSubsequenceAndModelProvenance()
     {
         var model = Environment.GetEnvironmentVariable(ModelVariable);
         var serverRoot = Environment.GetEnvironmentVariable(ServerRootVariable);

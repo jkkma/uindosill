@@ -51,9 +51,9 @@ public static class AnswerParser
         AnswerBullet? lead = null;
         var abstained = false;
 
-        foreach (var rawLine in output.Split('\n'))
+        foreach (var rawLine in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var line = rawLine.TrimEnd('\r').Trim();
+            var line = rawLine.Trim();
             if (line.Length == 0)
             {
                 continue;
@@ -72,12 +72,6 @@ public static class AnswerParser
                 continue;
             }
 
-            // The sentinel is judged on the parsed bullet, not the raw line, so the dressing a
-            // post-hoc model puts on it — a marker, emphasis, punctuation, an admitted-uncited
-            // [?] — comes off through the same machinery that takes it off everything else.
-            // "**NOT_IN_TRANSCRIPT**." defeated the raw-line check: the period blocked the
-            // asterisk trim, and the raw token rendered as the answer's framing sentence
-            // (found 2026-08-30).
             if (IsSentinelBullet(bullet))
             {
                 abstained = true;

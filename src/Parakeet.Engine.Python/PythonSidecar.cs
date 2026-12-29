@@ -10,12 +10,7 @@ namespace Parakeet.Engine.Python;
 /// </summary>
 /// <remarks>
 /// <para>
-/// One process for a whole run rather than one per file: the translator's weights are 1.34 GiB and
-/// the diariser loads a torch pipeline whose resident size has not been measured, and a batch that
-/// reloads them per file spends more time loading than working. (This said "the diariser's graph is
-/// 453 MiB" until 2026-08-27; that graph is in <c>attic/sortformer/</c> and the diariser has no
-/// graph at all now.) It is started lazily — nothing spawns until a model is actually wanted — and stopped on
-/// dispose.
+/// Starts one reusable process lazily when a model is needed, then stops it on disposal.
 /// </para>
 /// <para>
 /// <b>stdout is the protocol and stderr is everything else.</b> The Python side redirects its own
@@ -36,17 +31,8 @@ public sealed class PythonSidecar : IAsyncDisposable
 {
     /// <summary>The protocol number this host speaks. Must match the sidecar's.</summary>
     /// <remarks>
-    /// <b>This is a second copy of <c>PROTOCOL_VERSION</c> in
-    /// <c>python/uindosill_engines/protocol.py</c>, and it is the load-bearing one.</b> The host
-    /// refuses a sidecar whose number differs, so a stale value here does not degrade anything --
-    /// it rejects the sidecar outright at <c>hello</c>, taking diarisation and translation with it.
-    /// It went stale exactly once, on 2026-08-26, when the diariser gained a second engine and the
-    /// Python side moved to 2: the suite stayed green because the fake sidecar answers whatever this
-    /// constant says, so nothing in CI could see it. <c>ProtocolVersionTests</c> now reads the Python
-    /// constant out of the source and asserts it against this one, which is the check that would
-    /// have caught it. It moved to 5 on 2026-08-27, when the diariser lost its <c>kind</c> field
-    /// along with the Sortformer engine that made two of them necessary, and to 6 on 2026-08-28,
-    /// when the sidecar gained <c>exportDiariserGraphs</c> and the diariser an ONNX route.
+    /// The host rejects a different version at hello. ProtocolVersionTests checks this value
+    /// against PROTOCOL_VERSION in the Python source.
     /// </remarks>
     public const int ProtocolVersion = 6;
 
@@ -163,10 +149,7 @@ public sealed class PythonSidecar : IAsyncDisposable
 
     /// <summary>Starts the interpreter and completes the handshake. Idempotent.</summary>
     /// <remarks>
-    /// "Started" means handshaken. A child whose handshake failed is not started a second time and
-    /// is not pretended to have started: it was killed when the handshake failed, the reason was
-    /// recorded, and every later call throws it again — otherwise a protocol-2 sidecar refused once
-    /// would be answering a protocol-1 host's requests from the second file on.
+    /// Startup completes at hello. A failed handshake is recorded and refused on later starts.
     /// </remarks>
     public async Task StartAsync(CancellationToken ct = default)
     {
@@ -178,15 +161,7 @@ public sealed class PythonSidecar : IAsyncDisposable
             return;
         }
 
-        // The idempotence check above is a fast path, not the mechanism: everything else in this
-        // class serves concurrent callers, and the constructor parameter that shares one sidecar
-        // between two engines makes concurrent first calls reachable. Unguarded, both observed
-        // no child and both spawned an interpreter — the second assignment orphaned the first
-        // child behind open pipes, and a hello written to the child whose stdout nobody was
-        // reading never completed. The gate also makes "started means handshaken" true for a
-        // caller arriving mid-start: keyed on _started rather than _process, it waits out the
-        // winner's whole handshake rather than returning the moment a process exists — and
-        // leaves with the winner's fault when the handshake fails, via the re-check below.
+        // Serialize starts through the handshake; the second check sees success or the recorded fault.
         await _startGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -368,19 +343,8 @@ public sealed class PythonSidecar : IAsyncDisposable
             throw;
         }
 
-        // **Once the gate is held the write is committed, and the caller's token stops the wait
-        // for it rather than the write itself.** A line longer than the writer's buffer crosses
-        // the pipe in more than one flush, and a token honoured inside the write could tear it
-        // between two: the prefix would sit on the pipe with no terminator, the next request's
-        // line would glue onto it, and the child would answer the glued line with an id of null —
-        // which Dispatch records as noise, leaving that request's caller waiting forever. Long
-        // lines are real (a translate request carries its whole segment, with every non-ASCII
-        // character escaped to six), and so is the window: a busy child is not reading, so the
-        // pipe backs up and a mid-line write parks for as long as the child works. The write
-        // therefore runs to completion on its own, holding the gate so no other line can
-        // interleave with it, and a caller that stops waiting mid-write abandons the request
-        // exactly as one that stops waiting after it. The wait for the pipe to drain moves to
-        // the next request's gate wait, where it is cancellable.
+        // Taking the gate commits one whole line. The caller may cancel its wait, but the writer
+        // retains the gate until the full line has crossed the pipe so later writes cannot interleave.
         async Task<PythonSidecarException?> WriteWholeLineAsync()
         {
             try
@@ -425,28 +389,13 @@ public sealed class PythonSidecar : IAsyncDisposable
                 _pending.TryRemove(id, out _);
                 throw failure;
             }
-        }
-        catch (OperationCanceledException)
-        {
-            // The caller stopped waiting while the line was still crossing the pipe. The write
-            // finishes without it — see above — so this request is abandoned exactly as one
-            // cancelled after the write: the entry stays for the late reply, and the flag tells
-            // disposal to kill a child working on something nobody wants.
-            pending.Abandoned = true;
 
-            throw;
-        }
-
-        try
-        {
             return await pending.Completion.Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // The request reached the child and the caller has stopped waiting. The entry stays, so
-            // the late reply is consumed and discarded rather than read as some other request's —
-            // and it is marked, because a child still working on something nobody wants is a child
-            // a disposal should kill at once rather than wait five seconds for.
+            // Once committed, a line finishes writing independently of the caller. Keep the
+            // entry for its late reply and mark it so disposal can kill abandoned work.
             pending.Abandoned = true;
 
             throw;
@@ -485,16 +434,8 @@ public sealed class PythonSidecar : IAsyncDisposable
 
     /// <summary>Routes one line of the child's stdout to the request it answers, or records it as noise.</summary>
     /// <remarks>
-    /// The envelope is the <c>id</c>: a line that is not a JSON object carrying an integer one is
-    /// not a protocol message, whatever else it is — a library's stray <c>print</c>, a bare JSON
-    /// value, an id that is not an integer — and it goes into the stderr tail rather than ending
-    /// the run. Inside the envelope each field is read only when it has the type the protocol
-    /// gives it: a progress report with a count that is not an integer is recorded and skipped
-    /// rather than reported as zero, and an error's <c>kind</c>, <c>message</c> and
-    /// <c>traceback</c> default as they do when they are missing. Nothing here throws on the
-    /// shape of a message. This runs on the reader, and a reader that died on one message would
-    /// take every later request down with it — which it did, until 2026-08-22, on a bare
-    /// <c>0</c>.
+    /// Only JSON objects with integer IDs are protocol envelopes. Malformed stdout and invalid
+    /// progress counts go to diagnostics, while optional error fields retain their defaults.
     /// </remarks>
     private void Dispatch(string line)
     {
@@ -660,12 +601,8 @@ public sealed class PythonSidecar : IAsyncDisposable
             return;
         }
 
-        // Ask first: a clean shutdown lets Python release the graph and flush anything it is
-        // holding. Killing works too, and is what happens if it does not answer promptly — or at
-        // once, when a request was cancelled in flight and never answered: the child is mid-way
-        // through work nobody wants and cannot read the shutdown line until it finishes, so the
-        // five seconds would be paid in full for nothing. Until 2026-08-22 every cancel-then-close
-        // paid them.
+        // Ask for graceful shutdown unless abandoned work would keep the child busy. In that case
+        // kill at once; a graceful shutdown also falls back to termination if it takes too long.
         if (_pending.Values.Any(p => p.Abandoned))
         {
             TryKill();

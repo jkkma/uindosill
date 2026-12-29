@@ -31,11 +31,11 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
 
             if (options.IncludeMetadata)
             {
-                WriteStringOrNull(writer, "source", document.SourceName);
-                WriteStringOrNull(writer, "model", document.ModelId);
-                WriteStringOrNull(writer, "quantisation", document.Quantisation);
-                WriteStringOrNull(writer, "backend", document.Backend?.ToString().ToLowerInvariant());
-                WriteStringOrNull(writer, "language", document.Language);
+                writer.WriteString("source", document.SourceName);
+                writer.WriteString("model", document.ModelId);
+                writer.WriteString("quantisation", document.Quantisation);
+                writer.WriteString("backend", document.Backend?.ToString().ToLowerInvariant());
+                writer.WriteString("language", document.Language);
                 WriteSecondsOrNull(writer, "audioDurationSec", document.AudioDuration);
                 WriteSecondsOrNull(writer, "processingSec", document.ProcessingTime);
 
@@ -44,9 +44,7 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                     writer.WriteNumber("realTimeFactor", Round(rtf, 4));
                 }
 
-                // The model's own share of processingSec, when the engine measured it: the read and
-                // the segmentation are inside the wall figure and not inside this one. Absent from a
-                // document that predates it or an engine that does not time itself.
+                // Measured decode time alone, or null when the engine did not report it.
                 WriteSecondsOrNull(writer, "decodeSec", document.DecodeTime);
 
                 if (document.DecodeRealTimeFactor is { } decodeRtf)
@@ -54,60 +52,27 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                     writer.WriteNumber("decodeRealTimeFactor", Round(decodeRtf, 4));
                 }
 
-                // What cut the recording into the pieces the model decoded — the gate, a neural
-                // detector with its runtime, or fixed windows. Present only when the engine
-                // reported it, so a transcript written before 2026-08-23 serialises as it did;
-                // absent, the cut was the gate's or --no-vad's, and the flags that made it are the
-                // only record.
-                if (document.SpeechDetector is { } speechDetector)
-                {
-                    writer.WriteString("speechDetector", speechDetector);
-                }
+                WriteOptionalString(writer, "speechDetector", document.SpeechDetector);
 
-                // Present only when a labeller ran, like every speaker field below: a transcript made
-                // without the opt-in serialises exactly as it did before the field existed.
-                if (document.SpeakerModelId is { } speakerModel)
-                {
-                    writer.WriteString("speakerModel", speakerModel);
-                }
+                WriteOptionalString(writer, "speakerModel", document.SpeakerModelId);
 
-                // Which provider produced those labels, not merely which model was loaded. The two
-                // are separate answers here in a way they are not for the ASR engine above: the
-                // diariser's device is resolved inside the sidecar. That providers *can* disagree
-                // was measured on the diariser retired 2026-08-27 — AMI test scoring 16.3324% DER on
-                // the CPU, 16.3319% on WebGPU and 16.1021% on CUDA — and whether the pipeline that
-                // replaced it has the same property is unmeasured, which is why the field is still
-                // written rather than dropped.
-                if (document.SpeakerBackend is { } speakerBackend)
-                {
-                    writer.WriteString("speakerBackend", speakerBackend.ToString().ToLowerInvariant());
-                }
+                // The provider that actually labelled the speakers is known after load.
+                WriteOptionalString(writer, "speakerBackend", document.SpeakerBackend?.ToString().ToLowerInvariant());
 
-                // And which runtime, when the labeller has more than one. The second diariser's
-                // torch embedder and ONNX Runtime's CPU provider both write "cpu" above and do not
-                // produce the same labels, so the line before this one is ambiguous without it.
+                // The embedding runtime can differ from the segmentation provider.
                 if (document.SpeakerEmbeddingBackend is { Length: > 0 } speakerEmbeddingBackend)
                 {
                     writer.WriteString("speakerEmbeddingBackend", speakerEmbeddingBackend);
                 }
 
-                // What the caller asked for, beside what produced it — and present even when it
-                // changed nothing, because that is the case it exists for. A run made with
-                // --speaker-count 2 that the model had already satisfied merges nothing, and
-                // without this it archives byte-for-byte identical to a run given no count at all.
+                // Preserve the requested count even when it produced no folds.
                 if (document.RequestedSpeakerCount is { } requestedSpeakers)
                 {
                     writer.WriteNumber("requestedSpeakerCount", requestedSpeakers);
                 }
 
-                // And what honouring it cost, which is an edit made to the model's output rather
-                // than a fact about what produced it: two labels the diariser kept apart, joined
-                // because a number was supplied. Each merge carries the evidence it was made on —
-                // "overlapSec" near zero is one voice that drifted onto a second label, while a
-                // large one whose "runnerUpSec" is barely larger is two people the count has just
-                // put under one name. Both labels are the labeller's own cluster ids, as they were
-                // before display renaming: "from" names something that no longer exists in
-                // "speakerTurns" below, its turns having been moved under "into".
+                // Fold IDs are the labeller's clusters before display renaming. The overlap
+                // and runner-up describe the evidence behind each merge.
                 if (document.SpeakerFolds.Count > 0)
                 {
                     writer.WriteStartArray("speakerFolds");
@@ -136,45 +101,17 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                     writer.WriteEndArray();
                 }
 
-                // Likewise present only when a translation pass ran. "text" and every segment below
-                // are the English in that case, and these two fields are the only thing that says so.
-                if (document.TranslatedTo is { } target)
-                {
-                    writer.WriteString("translatedTo", target);
-                }
+                WriteOptionalString(writer, "translatedTo", document.TranslatedTo);
 
-                if (document.TranslationModelId is { } translationModel)
-                {
-                    writer.WriteString("translationModel", translationModel);
-                }
+                WriteOptionalString(writer, "translationModel", document.TranslationModelId);
 
-                // And which provider wrote it, for the same reason and with a sharper edge: a
-                // translator that diverges does not shift a score, it returns different sentences.
-                if (document.TranslationBackend is { } translationBackend)
-                {
-                    writer.WriteString("translationBackend", translationBackend.ToString().ToLowerInvariant());
-                }
+                WriteOptionalString(writer, "translationBackend", document.TranslationBackend?.ToString().ToLowerInvariant());
 
-                // And the search over the graph — beam, length cap, penalty, early stopping — because
-                // the graphs are pinned and the search is not, and a transcript that names the
-                // checkpoint has named half of what produced its English.
-                if (document.TranslationDecode is { } translationDecode)
-                {
-                    writer.WriteString("translationDecode", translationDecode);
-                }
+                WriteOptionalString(writer, "translationDecode", document.TranslationDecode);
 
-                // Present only when the tidy ran. The words below are spoken words in spoken
-                // order except where a word carries "replacedFrom", and these fields are what
-                // says a second model edited the text at all.
-                if (document.TidyModelId is { } tidyModel)
-                {
-                    writer.WriteString("tidyModel", tidyModel);
-                }
+                WriteOptionalString(writer, "tidyModel", document.TidyModelId);
 
-                if (document.TidyBackend is { } tidyBackend)
-                {
-                    writer.WriteString("tidyBackend", tidyBackend.ToString().ToLowerInvariant());
-                }
+                WriteOptionalString(writer, "tidyBackend", document.TidyBackend?.ToString().ToLowerInvariant());
 
                 if (document.TidyRefusedSegments is { } tidyRefused)
                 {
@@ -192,10 +129,7 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                 writer.WriteNumber("end", Seconds(segment.End));
                 writer.WriteString("text", segment.Text);
 
-                if (segment.Speaker is { } segmentSpeaker)
-                {
-                    writer.WriteString("speaker", segmentSpeaker);
-                }
+                WriteOptionalString(writer, "speaker", segment.Speaker);
 
                 if (segment.MeanConfidence is { } confidence)
                 {
@@ -216,17 +150,10 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                             writer.WriteNumber("conf", Round(wordConfidence, 4));
                         }
 
-                        if (word.Speaker is { } wordSpeaker)
-                        {
-                            writer.WriteString("speaker", wordSpeaker);
-                        }
+                        WriteOptionalString(writer, "speaker", word.Speaker);
 
-                        // The one place a tidied word may not be what was said, and the reader
-                        // is told which and what was said instead.
-                        if (word.ReplacedFrom is { } replacedFrom)
-                        {
-                            writer.WriteString("replacedFrom", replacedFrom);
-                        }
+                        // Preserve the spoken form when cleanup replaced this word.
+                        WriteOptionalString(writer, "replacedFrom", word.ReplacedFrom);
 
                         writer.WriteEndObject();
                     }
@@ -239,8 +166,7 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
 
             writer.WriteEndArray();
 
-            // The labeller's own output, distinct from the per-word attribution above: what an RTTM
-            // file carries and what a diarisation scorer reads.
+            // Raw labeller turns are distinct from word-level speaker assignment.
             if (document.SpeakerTurns.Count > 0)
             {
                 writer.WriteStartArray("speakerTurns");
@@ -263,13 +189,9 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
         return options.NewLine == "\n" ? json : json.ReplaceLineEndings(options.NewLine);
     }
 
-    private static void WriteStringOrNull(Utf8JsonWriter writer, string name, string? value)
+    private static void WriteOptionalString(Utf8JsonWriter writer, string name, string? value)
     {
-        if (value is null)
-        {
-            writer.WriteNull(name);
-        }
-        else
+        if (value is not null)
         {
             writer.WriteString(name, value);
         }

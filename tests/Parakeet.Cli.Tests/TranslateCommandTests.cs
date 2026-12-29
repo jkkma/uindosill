@@ -1,7 +1,8 @@
 using System.Text.Json;
-using Parakeet.Audio;
+using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
+using Parakeet.Core.Translation;
 
 namespace Parakeet.Cli.Tests;
 
@@ -14,68 +15,10 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class TranslateCommandTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness(ModelCatalog? catalog = null) : CliHarness("uindosill-translate", catalog)
     {
-        public Harness(ModelCatalog? catalog = null)
-        {
-            Directory = TestTemp.NewDirectory("uindosill-translate");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = catalog ?? ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string Write(string name, string content)
-        {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, content);
-            return path;
-        }
-
-        public string WriteWav(string name, double seconds)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new float[(int)(seconds * rate)];
-            for (var i = 0; i < samples.Length; i++)
-            {
-                samples[i] = (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate));
-            }
-
-            WavWriter.WriteFile(path, samples, rate);
-            return path;
-        }
-
-        public string Path_(string name) => Path.Combine(Directory, name);
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, double seconds) =>
+            CliWavFixture.WriteTone(Path_(name), seconds);
     }
 
     [Fact]
@@ -162,7 +105,7 @@ public class TranslateCommandTests
     {
         using var harness = new Harness();
         var input = harness.WriteWav("call.wav", 3);
-        harness.Write("models/tdt-0.6b-v3-f16.gguf", "not a model");   // so the engine would resolve
+        harness.WriteText("models/tdt-0.6b-v3-f16.gguf", "not a model");   // so the engine would resolve
 
         var exit = await harness.RunAsync(
             "transcribe", "--translate", "--model-path", harness.Path_("models/tdt-0.6b-v3-f16.gguf"), input);
@@ -234,15 +177,25 @@ public class TranslateCommandTests
             ExitCodes.UsageError,
             await harness.RunAsync("transcribe", "--fake", "--context-segments", "2", input));
         Assert.Contains("only means something with --translate", harness.Error.ToString(), StringComparison.Ordinal);
+        harness.Error.GetStringBuilder().Clear();
 
         Assert.Equal(
             ExitCodes.UsageError,
             await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", "-1", input));
+        Assert.Contains("--context-segments needs a non-negative integer", harness.Error.ToString(), StringComparison.Ordinal);
+    }
 
-        // Zero is legal and is the default: each segment translated on its own.
+    [Theory]
+    [InlineData("0")]
+    [InlineData("2")]
+    public async Task TranslateAcceptsZeroAndPositiveContextSegments(string count)
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 6);
+
         Assert.Equal(
             ExitCodes.Success,
-            await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", "2", input));
+            await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", count, input));
         Assert.True(File.Exists(harness.Path_("call.en.txt")));
     }
 
@@ -413,7 +366,7 @@ public class TranslateCommandTests
         // comes before any Python starts.
         var catalog = ModelCatalog.Parse(CatalogueWithTwoTranslators);
         using var harness = new Harness(catalog);
-        var input = harness.Write("ja.txt", "猫はかわいいです。\n");
+        var input = harness.WriteText("ja.txt", "猫はかわいいです。\n");
 
         Assert.Equal(ExitCodes.UsageError, await harness.RunAsync("translate", input));
         Assert.Contains("none of them is", harness.Error.ToString(), StringComparison.Ordinal);
@@ -445,8 +398,8 @@ public class TranslateCommandTests
     {
         using var harness = new Harness(ModelCatalog.Parse(CatalogueWithATranslator));
         var input = harness.WriteWav("call.wav", 3);
-        harness.Write("models/a.gguf", "x");
-        harness.Write("models/t.onnx", "x");
+        harness.WriteText("models/a.gguf", "x");
+        harness.WriteText("models/t.onnx", "x");
 
         // Explicitly, as the ASR model: refused with the reason.
         Assert.Equal(ExitCodes.UsageError, await harness.RunAsync("transcribe", "--model", "mt-x", input));
@@ -474,14 +427,9 @@ public class TranslateCommandTests
     }
 
     [Fact]
-    public void TheAnomalyReportReadsTheTranscriptRatherThanItsTranslation()
+    public void TheAnomalyReportUsesScriptAndWordConfidence()
     {
-        // Both signals it rests on are destroyed by translation: a translated segment carries no
-        // word confidences, and a stretch the model emitted in Cyrillic comes back as English
-        // prose. So the warning is computed from the document the engine produced, before the pass
-        // runs — and this is the test of why, because no CLI invocation can reach the difference.
-        // The canned engine writes Latin at confidences well above the threshold, and the threshold
-        // is not a flag, so both documents are handed to it directly.
+        // Translation replaces the decoded text and drops word confidences.
         var options = TranscriptionOptions.Default;
 
         var transcribed = new TranscriptDocument
@@ -528,6 +476,27 @@ public class TranslateCommandTests
                 Confidence = confidence,
             })],
         };
+    }
+
+    [Fact]
+    public async Task TheTranslationJobReportsLowConfidenceFromTheDecodedWords()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 6);
+        var job = new TranscriptionJob { InputPath = input, Formats = ["txt"], StemSuffix = ".en" };
+        var options = TranscriptionOptions.Default with { WordTimestamps = true, LowConfidenceThreshold = 0.99f };
+        await using var engine = new FakeTranscriptionEngine();
+        await using var translator = new FakeTranscriptTranslator();
+
+        var result = await TranscribeCommand.RunOneAsync(
+            harness.Context, engine, engine.LoadAsync, labeller: null, translator, job, options,
+            speakerOptions: null, TranslationOptions.Default, tidier: null, tidyOptions: null,
+            quiet: true, CancellationToken.None);
+
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Empty(result.FailedPasses);
+        Assert.Equal("en", result.Document?.TranslatedTo);
+        Assert.Contains("a word below 0.99", result.Warning, StringComparison.Ordinal);
     }
 
     [Fact]

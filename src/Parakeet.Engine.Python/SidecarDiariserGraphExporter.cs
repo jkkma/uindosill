@@ -6,12 +6,8 @@ namespace Parakeet.Engine.Python;
 /// What the exported graphs are, where they live, and whether a model directory has them.
 /// </summary>
 /// <remarks>
-/// <b>The names are duplicated in two other places on purpose, and each copy earns its keep.</b>
-/// The sidecar's <c>onnx_export</c> writes them, and <c>LabellerFactory</c> checks for them before
-/// the CLI starts a subprocess. This copy is the one the application reads, so that the Settings
-/// window can offer the GPU row only when it would work. A shared constant across a process
-/// boundary and a language boundary is not available; a test asserting the three agree is, and is
-/// cheaper than the coupling.
+/// The desktop and CLI share these names for preflight checks. The Python sidecar defines the
+/// export and load names independently across the process boundary.
 /// </remarks>
 public static class DiariserGraphs
 {
@@ -149,7 +145,7 @@ public sealed class SidecarDiariserGraphExporter
         }
         finally
         {
-            CleanUpOwnedDirectory(staging);
+            PythonBundleInstaller.TryDeleteDirectory(staging);
         }
     }
 
@@ -222,28 +218,10 @@ public sealed class SidecarDiariserGraphExporter
                     new AggregateException(new[] { publicationFailure }.Concat(rollbackFailures)));
             }
 
-            CleanUpOwnedDirectory(backup);
+            PythonBundleInstaller.TryDeleteDirectory(backup);
             throw;
         }
 
-        CleanUpOwnedDirectory(backup);
-    }
-
-    private static void CleanUpOwnedDirectory(string directory)
-    {
-        try
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
-            // A leftover private staging directory is never offered as installed graphs.
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        PythonBundleInstaller.TryDeleteDirectory(backup);
     }
 }

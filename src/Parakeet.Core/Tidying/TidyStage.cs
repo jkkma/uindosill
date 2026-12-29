@@ -50,8 +50,9 @@ public sealed class TidyStage : IAsyncDisposable
     private bool _completed;
 
     /// <param name="onTidied">
-    /// Called with each outcome as it lands, on a worker thread — a window marshals it. The index
-    /// is the one <see cref="Enqueue"/> returned.
+    /// Called with each outcome as it lands. An empty segment calls back synchronously inside
+    /// <see cref="Enqueue"/>; other outcomes call back on a worker thread. The callback index
+    /// is the segment index returned by <see cref="Enqueue"/>.
     /// </param>
     public TidyStage(
         ITranscriptTidier tidier,
@@ -259,7 +260,8 @@ public sealed class TidyStage : IAsyncDisposable
             slots[outcome.Piece.Ordinal] = outcome;
             if (slots.All(slot => slot is not null))
             {
-                ready = Assemble(_segments[index], slots);
+                // The slots stay filled and locked for the entire read in Assemble.
+                ready = Assemble(_segments[index], slots!);
             }
         }
 
@@ -275,9 +277,8 @@ public sealed class TidyStage : IAsyncDisposable
     /// counts summed — or the spoken segment kept whole with the first refusal, when any piece was
     /// refused. A segment carried in one whole piece comes out exactly as the contract judged it.
     /// </summary>
-    private static TidyOutcome Assemble(TranscriptSegment source, TidyPieceOutcome?[] slots)
+    private static TidyOutcome Assemble(TranscriptSegment source, ReadOnlySpan<TidyPieceOutcome> pieces)
     {
-        var pieces = slots.Select(slot => slot ?? throw new InvalidOperationException("A piece was never judged.")).ToArray();
         foreach (var piece in pieces)
         {
             if (!piece.Accepted)

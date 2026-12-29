@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
 
@@ -10,71 +9,25 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class WerCommandTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-wer")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-wer");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string Write(string name, string content)
-        {
-            var path = Path.Combine(Directory, name);
-            var parent = Path.GetDirectoryName(path)!;
-            System.IO.Directory.CreateDirectory(parent);
-            File.WriteAllText(path, content);
-            return path;
-        }
-
         /// <summary>A transcript JSON of the shape JsonTranscriptFormatter writes, reduced to what wer reads.</summary>
         public string WriteHypothesisJson(string name, string text) =>
-            Write(name, JsonSerializer.Serialize(new { backend = "fake", text, segments = Array.Empty<object>() }));
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+            WriteText(name, JsonSerializer.Serialize(new { backend = "fake", text, segments = Array.Empty<object>() }));
     }
 
     [Fact]
     public async Task APerfectHypothesisScoresZeroAndTheNormalisationIsNamed()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "Good morning, and welcome to the call.\n");
+        var reference = harness.WriteText("ref.txt", "Good morning, and welcome to the call.\n");
         var hypothesis = harness.WriteHypothesisJson("call.json", "Good morning and welcome to the call");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, hypothesis);
         var output = harness.Out.ToString();
 
         Assert.Equal(ExitCodes.Success, exit);
-        Assert.Contains("0.00%", output, StringComparison.Ordinal);
+        Assert.Matches(@"(?m)^call\.json +\d+ +\d+ +0\.00% +", output);
         Assert.Contains("not the leaderboard normaliser", output, StringComparison.Ordinal);
         Assert.Contains("English cardinal number words are converted to digits", output, StringComparison.Ordinal);
         Assert.Contains("fillers (uh, um, hmm, mm, mhm, mmm) dropped", output, StringComparison.Ordinal);
@@ -86,7 +39,7 @@ public class WerCommandTests
         using var harness = new Harness();
         // 9 reference words after normalisation. Hypothesis: "morning" -> "evening" (S), "the"
         // dropped (D), "very" added (I): 3 errors, 33.33%, and no other alignment costs three.
-        var reference = harness.Write("ref.txt", "Good morning, and welcome to the call. Thank you.");
+        var reference = harness.WriteText("ref.txt", "Good morning, and welcome to the call. Thank you.");
         var hypothesis = harness.WriteHypothesisJson("call.json", "Good evening and welcome to call. Thank you very");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, "--json", hypothesis);
@@ -113,8 +66,8 @@ public class WerCommandTests
     public async Task TheTxtOutputIsReadWithItsTimestampsStripped()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "one two three four");
-        var hypothesis = harness.Write("clip.txt", "[00:00:00] one two\n[00:00:01] three four\n");
+        var reference = harness.WriteText("ref.txt", "one two three four");
+        var hypothesis = harness.WriteText("clip.txt", "[00:00:00] one two\n[00:00:01] three four\n");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, "--json", hypothesis);
 
@@ -141,7 +94,7 @@ public class WerCommandTests
             "Q1|0||||CA|[]|[]",
             "2020|0|||.|CA|['0:YEAR']|['0']",
             "");
-        var reference = harness.Write("call.nlp", nlp);
+        var reference = harness.WriteText("call.nlp", nlp);
         var hypothesis = harness.WriteHypothesisJson("call.json", "Good morning, and welcome to Q1 2020.");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, "--json", hypothesis);
@@ -159,7 +112,7 @@ public class WerCommandTests
     public async Task ANlpFileWithoutItsHeaderIsRefusedWithTheWayOut()
     {
         using var harness = new Harness();
-        var reference = harness.Write("call.nlp", "just some words\n");
+        var reference = harness.WriteText("call.nlp", "just some words\n");
         var hypothesis = harness.WriteHypothesisJson("call.json", "just some words");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, hypothesis);
@@ -172,8 +125,8 @@ public class WerCommandTests
     public async Task AReferenceDirectoryMatchesByStemAndSumsAcrossFiles()
     {
         using var harness = new Harness();
-        harness.Write("refs/a.txt", "one two three four");          // 4 words
-        harness.Write("refs/b.nlp", "token|speaker|ts|endTs|punctuation|case|tags|wer_tags\nfive|0||||LC|[]|[]\nsix|0||||LC|[]|[]\n"); // 2 words
+        harness.WriteText("refs/a.txt", "one two three four");          // 4 words
+        harness.WriteText("refs/b.nlp", "token|speaker|ts|endTs|punctuation|case|tags|wer_tags\nfive|0||||LC|[]|[]\nsix|0||||LC|[]|[]\n"); // 2 words
         var a = harness.WriteHypothesisJson("hyps/a.json", "one two three");   // 1 deletion
         var b = harness.WriteHypothesisJson("hyps/b.json", "five six seven"); // 1 insertion
 
@@ -197,7 +150,7 @@ public class WerCommandTests
     public async Task AMissingReferenceInTheDirectoryIsNamed()
     {
         using var harness = new Harness();
-        harness.Write("refs/a.txt", "one");
+        harness.WriteText("refs/a.txt", "one");
         var orphan = harness.WriteHypothesisJson("hyps/orphan.json", "one");
 
         var exit = await harness.RunAsync("wer", "--reference-dir", Path.Combine(harness.Directory, "refs"), orphan);
@@ -210,10 +163,13 @@ public class WerCommandTests
     public async Task ExactlyOneReferenceModeIsRequired()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "one");
+        var reference = harness.WriteText("ref.txt", "one");
         var hypothesis = harness.WriteHypothesisJson("a.json", "one");
 
         Assert.Equal(ExitCodes.UsageError, await harness.RunAsync("wer", hypothesis));
+        Assert.Contains("exactly one of", harness.Error.ToString(), StringComparison.Ordinal);
+        harness.Error.GetStringBuilder().Clear();
+
         Assert.Equal(ExitCodes.UsageError, await harness.RunAsync("wer", "--reference", reference, "--reference-dir", harness.Directory, hypothesis));
         Assert.Contains("exactly one of", harness.Error.ToString(), StringComparison.Ordinal);
     }
@@ -222,7 +178,7 @@ public class WerCommandTests
     public async Task FillersAreDroppedUnlessKept()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "we think yes");
+        var reference = harness.WriteText("ref.txt", "we think yes");
         var hypothesis = harness.WriteHypothesisJson("a.json", "um we think, uh, yes");
 
         await harness.RunAsync("wer", "--reference", reference, "--json", hypothesis);
@@ -243,7 +199,7 @@ public class WerCommandTests
     public async Task ShowPrintsTheErrorSitesWithContext()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "the quarter was strong across every region we serve");
+        var reference = harness.WriteText("ref.txt", "the quarter was strong across every region we serve");
         var hypothesis = harness.WriteHypothesisJson("a.json", "the quarter were strong across every region we serve");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, "--show", "1", hypothesis);
@@ -258,8 +214,8 @@ public class WerCommandTests
     public async Task MalformedTranscriptJsonIsAFileSpecificUsageError()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "the reference");
-        var hypothesis = harness.Write("broken.json", "{\"text\":");
+        var reference = harness.WriteText("ref.txt", "the reference");
+        var hypothesis = harness.WriteText("broken.json", "{\"text\":");
 
         var exit = await harness.RunAsync("wer", "--reference", reference, hypothesis);
 
@@ -272,7 +228,7 @@ public class WerCommandTests
     public async Task CerErrorSitesUseCharacterPositions()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "abc");
+        var reference = harness.WriteText("ref.txt", "abc");
         var hypothesis = harness.WriteHypothesisJson("hyp.json", "axc");
 
         var exit = await harness.RunAsync("wer", "--cer", "--show", "1", "--reference", reference, hypothesis);
@@ -301,7 +257,7 @@ public class WerCommandTests
     {
         using var harness = new Harness();
         // 群島 -> 離島: one character wrong in the 21 the sentence has once punctuation is stripped.
-        var reference = harness.Write("ref.txt", "群島や湖では、必ずしもヨットは必要ありません。");
+        var reference = harness.WriteText("ref.txt", "群島や湖では、必ずしもヨットは必要ありません。");
         var hypothesis = harness.WriteHypothesisJson("clip.json", "離島や湖では、必ずしもヨットは必要ありません。");
 
         var exit = await harness.RunAsync("wer", "--cer", "--reference", reference, "--json", hypothesis);
@@ -333,7 +289,7 @@ public class WerCommandTests
         static async Task<int> ReferenceCountAsync(bool cer)
         {
             using var harness = new Harness();
-            var reference = harness.Write("ref.txt", Sentence);
+            var reference = harness.WriteText("ref.txt", Sentence);
             var hypothesis = harness.WriteHypothesisJson("clip.json", Sentence);
             string[] args = cer
                 ? ["wer", "--cer", "--reference", reference, "--json", hypothesis]
@@ -356,7 +312,7 @@ public class WerCommandTests
     {
         using var harness = new Harness();
         const string Sentence = "群島や湖では、必ずしもヨットは必要ありません。";
-        var reference = harness.Write("ref.txt", Sentence);
+        var reference = harness.WriteText("ref.txt", Sentence);
         var hypothesis = harness.WriteHypothesisJson("clip.json", Sentence);
 
         var exit = await harness.RunAsync("wer", "--cer", "--keep-punctuation", "--reference", reference, "--json", hypothesis);
@@ -373,7 +329,7 @@ public class WerCommandTests
     public async Task CerNamesItsMetricAndRefusesToBeQuotedBesideAWordRate()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "群島や湖では、必ずしもヨットは必要ありません。");
+        var reference = harness.WriteText("ref.txt", "群島や湖では、必ずしもヨットは必要ありません。");
         var hypothesis = harness.WriteHypothesisJson("clip.json", "離島や湖では、必ずしもヨットは必要ありません。");
 
         var exit = await harness.RunAsync("wer", "--cer", "--reference", reference, hypothesis);
@@ -391,7 +347,7 @@ public class WerCommandTests
     public async Task KeepPunctuationWithoutCerIsRefused()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "good morning");
+        var reference = harness.WriteText("ref.txt", "good morning");
         var hypothesis = harness.WriteHypothesisJson("clip.json", "good morning");
 
         var exit = await harness.RunAsync("wer", "--keep-punctuation", "--reference", reference, hypothesis);
@@ -404,7 +360,7 @@ public class WerCommandTests
     public async Task KeepFillersWithCerIsRefused()
     {
         using var harness = new Harness();
-        var reference = harness.Write("ref.txt", "good morning");
+        var reference = harness.WriteText("ref.txt", "good morning");
         var hypothesis = harness.WriteHypothesisJson("clip.json", "good morning");
 
         var exit = await harness.RunAsync("wer", "--cer", "--keep-fillers", "--reference", reference, hypothesis);

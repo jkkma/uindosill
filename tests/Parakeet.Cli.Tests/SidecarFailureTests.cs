@@ -1,5 +1,3 @@
-using Parakeet.Audio;
-using Parakeet.Core.Models;
 using Parakeet.Engine.Python;
 
 namespace Parakeet.Cli.Tests;
@@ -24,31 +22,8 @@ namespace Parakeet.Cli.Tests;
 [Collection("environment")]
 public class SidecarFailureTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-sidecar")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-sidecar");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
         /// <summary>A checkpoint directory that is complete enough to get past the file checks.</summary>
         public string StageCheckpoint()
         {
@@ -67,33 +42,8 @@ public class SidecarFailureTests
         }
 
         /// <summary>A real WAV, so the command reaches the labeller rather than failing on the file.</summary>
-        public string WriteWav(string name, double seconds)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new float[(int)(seconds * rate)];
-            for (var i = 0; i < samples.Length; i++)
-            {
-                samples[i] = (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate));
-            }
-
-            WavWriter.WriteFile(path, samples, rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, double seconds) =>
+            CliWavFixture.WriteTone(Path_(name), seconds);
     }
 
     /// <summary>
@@ -154,8 +104,12 @@ public class SidecarFailureTests
         Assert.DoesNotContain("Unhandled exception", harness.Error.ToString(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AskingForWebgpuWithoutTheExportedGraphsNamesTheMissingFilesAndStartsNothing()
+    [Theory]
+    [InlineData(null, "segmentation.onnx, embedding.onnx")]
+    [InlineData("segmentation.onnx", "embedding.onnx")]
+    [InlineData("embedding.onnx", "segmentation.onnx")]
+    public async Task AskingForWebgpuWithoutTheExportedGraphsNamesTheMissingFilesAndStartsNothing(
+        string? available, string missing)
     {
         // The ONNX route is a derived artefact: nothing installs the graphs, so the common case is
         // asking for a provider whose graphs are not there. That has to fail as a usage error
@@ -165,7 +119,12 @@ public class SidecarFailureTests
         using var _ = new NoInterpreter();
 
         var model = Path.Combine(harness.Directory, "pyannote");
-        System.IO.Directory.CreateDirectory(model);
+        var graphs = Path.Combine(model, "onnx");
+        System.IO.Directory.CreateDirectory(graphs);
+        if (available is not null)
+        {
+            await File.WriteAllTextAsync(Path.Combine(graphs, available), "not a real graph");
+        }
 
         var exit = await harness.RunAsync(
             "diarise", "--model-path", model, "--backend", "webgpu", harness.WriteWav("a.wav", 1));
@@ -173,9 +132,11 @@ public class SidecarFailureTests
         Assert.Equal(ExitCodes.UsageError, exit);
 
         var error = harness.Error.ToString();
-        Assert.Contains("segmentation.onnx", error, StringComparison.Ordinal);
-        Assert.Contains("embedding.onnx", error, StringComparison.Ordinal);
-        Assert.Contains("export-diariser-onnx.py", error, StringComparison.Ordinal);
+        Assert.Contains(
+            $"--backend webgpu uses ONNX Runtime for speaker embedding and requires the exported graphs. " +
+            $"{graphs} is missing {missing}. Export them with " +
+            "scripts/export-diariser-onnx.py against this model directory, or choose cpu.",
+            error, StringComparison.Ordinal);
 
         // The interpreter is missing here too, and the point is that it never mattered: the refusal
         // happens before a subprocess is started, which is what makes it cost nothing.

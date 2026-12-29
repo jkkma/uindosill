@@ -102,21 +102,9 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
         var backend = TranscribeNativeLibrary.EnsureLoaded(
             _options.Backend, _options.NativeDirectory, _options.AllowBackendFallback, ConfigureVulkan,
             _options.RegistrationBackend);
-        return LoadWithCpuFallback(backend, _options.AllowBackendFallback, LoadModelFile, model => FinishLoad(model, ct), ct);
-    }
-
-    private ModelHandle LoadModelFile(Backend backend)
-    {
-        transcribe_model_load_params_init(out var p);
-        p.Backend = backend;
-        var status = transcribe_model_load_file(_options.ModelPath, p, out var model);
-        if (status != 0)
-        {
-            model.Dispose();
-            Check(status, $"load '{_options.ModelPath}' as a transcribe.cpp GGUF on {backend}");
-        }
-
-        return model;
+        return LoadWithCpuFallback(backend, _options.AllowBackendFallback,
+            candidate => OpenModel(_options.ModelPath, candidate, " as a transcribe.cpp GGUF"),
+            model => FinishLoad(model, ct), ct);
     }
 
     private void FinishLoad(ModelHandle model, CancellationToken ct)
@@ -258,10 +246,6 @@ public sealed class CohereEngine : SegmentingTranscriptionEngine
 
         return prepared;
     }
-
-    [UnmanagedCallersOnly]
-    private static byte ShouldAbort(nint state) =>
-        GCHandle.FromIntPtr(state).Target is CancellationToken { IsCancellationRequested: true } ? (byte)1 : (byte)0;
 
     private static unsafe DecodedSegment[] Decode(
         ModelHandle model, IReadOnlyList<AudioSegment> batch, TranscriptionOptions options, CancellationToken ct)

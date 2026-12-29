@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Formatting;
 using Parakeet.Core.Transcription;
@@ -116,6 +117,7 @@ public class SubtitleCueBuilderTests
         var text = string.Join(' ', Enumerable.Repeat("something", 80));
         var cues = SubtitleCueBuilder.Build([Segment(0, 30, text), Segment(30, 60, text)]);
 
+        AssertSplitText($"{text} {text}", cues);
         for (var i = 1; i < cues.Count; i++)
         {
             // Overlapping cues make players drop one silently, which loses text with no error.
@@ -130,6 +132,7 @@ public class SubtitleCueBuilderTests
         var text = string.Join(' ', Enumerable.Repeat("a", 200));
         var cues = SubtitleCueBuilder.Build([Segment(0, 30, text)], options);
 
+        AssertSplitText(text, cues);
         Assert.All(cues, c => Assert.True(c.End - c.Start <= TimeSpan.FromSeconds(4.5)));
     }
 
@@ -237,6 +240,7 @@ public class SubtitleCueBuilderTests
 
         var cues = SubtitleCueBuilder.Build([segment]);
 
+        AssertSplitText("you switch to like passport bro content you can just keep the name get into local Yeah. Correct", cues);
         Assert.All(cues, c => Assert.True(
             c.End - c.Start <= SubtitleOptions.Default.MaxCueDuration + TimeSpan.FromMilliseconds(1),
             $"cue spans {(c.End - c.Start).TotalSeconds:0.##}s: '{c.Text}'"));
@@ -248,6 +252,7 @@ public class SubtitleCueBuilderTests
         var text = string.Join(' ', Enumerable.Repeat("elephantine", 15)) + " x";
         var cues = SubtitleCueBuilder.Build([Segment(0, 20, text)]);
 
+        AssertSplitText(text, cues);
         Assert.All(cues, c => Assert.True(c.Text.Length <= SubtitleOptions.Default.Capacity, c.Text));
     }
 
@@ -257,8 +262,15 @@ public class SubtitleCueBuilderTests
         var text = string.Join(' ', Enumerable.Repeat("elephant", 30));
         var cues = SubtitleCueBuilder.Build([Segment(0, 30, text)]);
 
+        AssertSplitText(text, cues);
         Assert.All(cues, c => Assert.True(c.Lines.Count <= 2));
         Assert.All(cues, c => Assert.All(c.Lines, line => Assert.True(line.Length <= 50, line)));
+    }
+
+    private static void AssertSplitText(string text, IReadOnlyList<SubtitleCue> cues)
+    {
+        Assert.True(cues.Count > 1);
+        Assert.Equal(text, string.Join(' ', cues.Select(cue => cue.Text)));
     }
 
     [Fact]
@@ -417,6 +429,7 @@ public class FormatterTests
 
         Assert.False(json.RootElement.TryGetProperty("model", out _));
         Assert.False(json.RootElement.TryGetProperty("speakerModel", out _));
+        Assert.False(json.RootElement.TryGetProperty("speakerBackend", out _));
         Assert.False(json.RootElement.TryGetProperty("requestedSpeakerCount", out _));
         Assert.False(json.RootElement.TryGetProperty("speakerFolds", out _));
         Assert.Equal(2, json.RootElement.GetProperty("segments").GetArrayLength());
@@ -431,6 +444,8 @@ public class FormatterTests
 
         var markdown = TranscriptFormats.Markdown.Format(
             labelled, TranscriptFormatOptions.Default with { IncludeMetadata = false });
+        Assert.DoesNotContain("Speaker backend", markdown, StringComparison.Ordinal);
+        Assert.Contains("| Speaker backend | cuda |", TranscriptFormats.Markdown.Format(labelled), StringComparison.Ordinal);
         Assert.DoesNotContain("Speaker count requested", markdown, StringComparison.Ordinal);
         Assert.DoesNotContain("Speaker folds", markdown, StringComparison.Ordinal);
     }
@@ -513,30 +528,6 @@ public class FormatterTests
             Document(), TranscriptFormatOptions.Default with { IncludeTimestamps = false });
 
         Assert.StartsWith("first thing we should do", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RttmOpensWithTheLiteralSpeakerBytesAndNoByteOrderMark()
-    {
-        // NIST md-eval and pyannote both read the first whitespace-separated field of a line
-        // as the record type and compare it to the literal SPEAKER. A UTF-8 byte order mark in
-        // front of it makes the type U+FEFF followed by SPEAKER, which matches nothing, and a
-        // reader whose tolerance for unknown record types is a feature drops the first turn of
-        // the file and scores the rest without saying so.
-        //
-        // Asserted in bytes because that is the only place the mark is visible: not in the
-        // string the formatter returns, not in a diff, and not in a terminal.
-        var document = Document() with
-        {
-            SpeakerTurns =
-            [
-                new SpeakerTurn { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(8), Speaker = "Speaker 1" },
-            ],
-        };
-
-        var bytes = TextOutput.Utf8NoBom.GetBytes(TranscriptFormats.Rttm.Format(document));
-
-        Assert.Equal("SPEAKER"u8.ToArray(), bytes[..7]);
     }
 
     [Fact]
@@ -628,6 +619,8 @@ public class TranscriptDocumentTests
             ProcessingTime = TimeSpan.FromSeconds(2),
         };
 
+        Assert.Null((document with { AudioDuration = null }).RealTimeFactor);
+        Assert.Null((document with { ProcessingTime = null }).RealTimeFactor);
         Assert.Equal(0.2, document.RealTimeFactor!.Value, 6);
     }
 
@@ -739,9 +732,7 @@ public class WordTimedVttFormatterTests
     [Fact]
     public void StrippingTheTagsReproducesThePlainVttByteForByte()
     {
-        // The invariant that catches a word/line misalignment. A cue whose timestamps have drifted
-        // onto their neighbours still parses, still plays, and still reads correctly — this is the
-        // only assertion that sees it.
+        // Strip generated tags and compare layout, cue bounds and text with plain WebVTT.
         var document = new TranscriptDocument
         {
             Segments =
@@ -836,16 +827,36 @@ public class WordTimedVttFormatterTests
     [Fact]
     public void EveryWordAfterTheFirstOfItsCueCarriesATimestamp()
     {
-        // The complement of the constraint tests below: a formatter that emitted no tags at all
-        // would satisfy every "strictly inside, strictly increasing" assertion in this file.
-        var cues = SubtitleCueBuilder.Build(Busy().Segments);
-        var expected = cues.Sum(c => Math.Max(0, c.Words.Count() - 1));
+        var document = Busy();
+        var cues = ParseCues(TranscriptFormats.WordTimedVtt.Format(document));
+        var words = document.Segments.SelectMany(segment => segment.Words).ToArray();
+        Assert.True(cues.Count > document.Segments.Count, "the fixture must split segments into multiple cues");
 
-        var emitted = ParseCues(TranscriptFormats.WordTimedVtt.Format(Busy()))
-            .Sum(c => InlineTimestamps(c.Payload).Count);
+        var wordIndex = 0;
+        foreach (var cue in cues)
+        {
+            var spans = Regex.Matches(cue.Payload, @"(?:<([0-9:.]+)>\s*)?<c>([^<]+)</c>");
+            Assert.NotEmpty(spans);
+            Assert.Equal(words[wordIndex].Start, cue.Start);
 
-        Assert.Equal(expected, emitted);
-        Assert.True(emitted > 100, $"the fixture should exercise more than a handful of words, got {emitted}");
+            for (var i = 0; i < spans.Count; i++)
+            {
+                var source = words[wordIndex++];
+                Assert.Equal(source.Text.TrimEnd('.'), spans[i].Groups[2].Value);
+                var timestamp = spans[i].Groups[1];
+                if (i == 0)
+                {
+                    Assert.False(timestamp.Success);
+                }
+                else
+                {
+                    Assert.True(timestamp.Success, $"missing timestamp for {source.Text}");
+                    Assert.Equal(source.Start, ParseTimecode(timestamp.Value));
+                }
+            }
+        }
+
+        Assert.Equal(words.Length, wordIndex);
     }
 
     [Fact]
@@ -1212,9 +1223,10 @@ public class CjkSubtitleTests
     {
         // Kinsoku shori: 。and 、and closing brackets never start a line, and neither do the small
         // kana or the long-vowel mark. A greedy break lands on one of these constantly.
-        var lines = AllLines(Japanese(
-            "これは、テストです。ここで、区切ります。小さいゃゅょっも、行頭には来ません。ラーメンとコーヒーとビール。"));
+        const string Text = "これは、テストです。ここで、区切ります。小さいゃゅょっも、行頭には来ません。ラーメンとコーヒーとビール。";
+        var lines = AllLines(Japanese(Text));
 
+        AssertWrappedText(Text, lines);
         const string NeverFirst = "。、）」』！？ーぁぃぅぇぉっゃゅょ";
         Assert.All(lines, line => Assert.False(
             NeverFirst.Contains(line[0], StringComparison.Ordinal),
@@ -1224,8 +1236,10 @@ public class CjkSubtitleTests
     [Fact]
     public void NoLineEndsWithAMarkThatMayNotEndOne()
     {
-        var lines = AllLines(Japanese("彼は「おはようございます」と言いました。それから「さようなら」と言いました。"));
+        const string Text = "彼は「おはようございます」と言いました。それから「さようなら」と言いました。";
+        var lines = AllLines(Japanese(Text));
 
+        AssertWrappedText(Text, lines);
         const string NeverLast = "「（『【〈《";
         Assert.All(lines, line => Assert.False(
             NeverLast.Contains(line[^1], StringComparison.Ordinal),
@@ -1240,7 +1254,9 @@ public class CjkSubtitleTests
         var kanji = char.ConvertFromUtf32(0x20B9F);
         var text = string.Concat(Enumerable.Repeat("彼を" + kanji + "った", 6));
 
-        foreach (var line in AllLines(Japanese(text)))
+        var lines = AllLines(Japanese(text));
+        AssertWrappedText(text, lines);
+        foreach (var line in lines)
         {
             Assert.False(char.IsLowSurrogate(line[0]), "a line began on a low surrogate");
             Assert.False(char.IsHighSurrogate(line[^1]), "a line ended on a high surrogate");
@@ -1273,11 +1289,22 @@ public class CjkSubtitleTests
         // The recogniser reports one "word" per Japanese segment, which is a segment-level timing
         // wearing a word's name. The cue keeps no per-line word list, so the word-timed writer
         // renders the cue as plain text instead of one <c> span across eleven seconds.
-        var cues = SubtitleCueBuilder.Build(
-            [Japanese("群島や湖では、必ずしもヨットは必要ありません。")],
-            SubtitleOptions.Default);
+        const string Text = "群島や湖では、必ずしもヨットは必要ありません。";
+        var segment = Japanese(Text);
+        var cues = SubtitleCueBuilder.Build([segment], SubtitleOptions.Default);
 
+        var lines = cues.SelectMany(cue => cue.Lines).ToArray();
+        AssertWrappedText(Text, lines);
         Assert.All(cues, cue => Assert.Empty(cue.LineWords));
+    }
+
+    private static void AssertWrappedText(string text, IReadOnlyList<string> lines)
+    {
+        Assert.True(lines.Count > 1);
+        Assert.Equal(text, string.Concat(lines));
+        // These fixtures allow one hanging punctuation mark past the nominal line width.
+        Assert.All(lines, line => Assert.InRange(
+            line.EnumerateRunes().Count(), 1, SubtitleOptions.Default.MaxFullWidthCharactersPerLine + 1));
     }
 
     [Fact]

@@ -1,37 +1,12 @@
 <!--
-  The interface design's tokens, and the Fluent keys they override.
+  Theme tokens and Fluent overrides.
 
-  This colour and type system began with the token sheet decided 2026-08-19. The accent ramps
-  preserve that design; later readability refinements adjust the neutral ink and text roles.
-  docs/PHASES.md § "Designed 2026-08-19" records the original rationale; the notes here describe
-  the current tokens and how to change them safely.
+  1. Matcha identifies v1 features and taro identifies Ask. Their oklch ramps share lightness
+     and chroma with different hues. The app mark uses both accents in the Main and About windows.
+  2. #F0D983 is reserved for the spoken word. Speaker-only hues follow the same one-purpose rule.
 
-  ── Two rules that decide where a colour may go ────────────────────────────────────────────────
-
-  1. A surface's colour says which product generation it belongs to. Matcha is everything v1 does;
-     taro is everything v2 adds. The two ramps are the same six points in oklch — lightness and
-     chroma identical at every step to within 0.001 — rotated in hue alone, which is what lets a
-     taro panel sit beside a matcha one without either shouting.
-
-     Taro arrived with the Ask tab on 2026-08-22, which is the condition this file used to state
-     for admitting it: nothing in v1 may draw it, and a brush that exists is a brush something will
-     eventually use, so it waited until there was a v2 surface to put it on. The Ask tab is the
-     only thing that draws it. This is also why speaker labelling is matcha despite having been
-     purple: it is a v1 feature, and #6B4E9C would read as v2 now that an Ask tab exists.
-
-  2. #F0D983 is pinned to exactly one job — the word being spoken — and it is the one place a
-     third hue is admitted. Anywhere else and the system has drifted. It was written down for the
-     word-by-word view, which is still not built; the Ask tab's transcript draws the same mark on
-     the same data from 2026-08-23, and that is the same job on a different surface rather than a
-     second use.
-
-  ── The two accent keys that are Colors rather than Brushes ────────────────────────────────────
-
-  SystemAccentColor and its Light/Dark relatives are `Color` resources; Fluent derives brushes from
-  them. The rest are brushes. Getting that backwards produces a resource that loads and an app that
-  ignores it, which is the failure mode this file is most exposed to — see the note that opens the
-  Fluent overrides below about the three keys that do not exist at all, and the scroll-bar block at
-  the foot for a key that exists and is still never read.
+  Fluent derives its accent brushes from SystemAccentColor and the related Color resources.
+  An override must use the key and resource type the theme looks up. See the scroll-bar notes.
 -->
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -96,47 +71,16 @@
   <SolidColorBrush x:Key="Taro600Brush" Color="{StaticResource Taro600}" />
   <SolidColorBrush x:Key="Taro700Brush" Color="{StaticResource Taro700}" />
 
-  <!-- ── The speaker hues ────────────────────────────────────────────────────────────────────
-       Four more hues, pinned to exactly one job: telling speakers apart in a transcript. They are
-       admitted the way #F0D983 is admitted by rule 2 above — a hue outside the two ramps, tied to
-       one job, and wrong anywhere else — rather than as a third product generation. Nothing but a
-       speaker chip may draw them.
+  <LinearGradientBrush x:Key="BrandBadgeBrush" StartPoint="0%,0%" EndPoint="100%,0%">
+    <GradientStop Offset="0.5" Color="{StaticResource Matcha100}" />
+    <GradientStop Offset="0.5" Color="{StaticResource Taro100}" />
+  </LinearGradientBrush>
 
-       **Added 2026-08-27, and the reason is a cap that stopped existing.** Speaker labelling had
-       four chips because the ONNX diariser had four speaker slots: a fifth speaker could not occur,
-       so the palette needed no fifth entry. That engine was retired the same day and the clustering
-       pipeline that replaced it has no cap — AMI-style meetings routinely have five to seven — so
-       the wrap at four went from unreachable to a collision, and the honest fix was more chips
-       rather than a comment explaining the repeat.
-
-       **They are matcha's own lightness and chroma, rotated in hue, exactly as taro is.** Each pair
-       below was produced by rendering oklch at the 100 and 700 steps of the table above — L 0.9364
-       C 0.0355 and L 0.4580 C 0.0813 — at a new hue. The generator was validated first by
-       reproducing the shipped matcha and taro hexes byte for byte from those same figures, so these
-       are the ramps this file already describes rather than a second method.
-
-       **The hues are what sRGB allows, not what a wheel would suggest.** At this chroma the 100 and
-       700 steps are only both in gamut over three arcs — 49-183, 216-235 and 300-356 — and a hue
-       outside them clips, which silently changes the lightness the design claims is identical. The
-       four were chosen inside those arcs to maximise the smallest gap between any two of the seven
-       hues now in the file (these four, matcha at 128.2, taro at 304.0, the spoken-word yellow at
-       94.9). That smallest gap is 32.8 degrees, and it is the constraint rather than the ambition:
-       a wider spread is not available at matcha's chroma without leaving sRGB.
-
-       What the round trip reports, against the L 0.9364 / C 0.0355 and L 0.4580 / C 0.0813 targets:
-
-         apricot  h  49   100  L 0.9372 C 0.0353   700  L 0.4590 C 0.0816
-         mint     h 161   100  L 0.9364 C 0.0363   700  L 0.4569 C 0.0813
-         sky      h 216   100  L 0.9369 C 0.0360   700  L 0.4571 C 0.0812
-         blossom  h 337   100  L 0.9361 C 0.0369   700  L 0.4579 C 0.0812
-
-       — inside 0.0010 of lightness and 0.0014 of chroma, which is the same 8-bit rounding residue
-       taro's own table records rather than a different colour.
-
-       Contrast, computed rather than estimated: each 700 on its own 100 runs 5.82:1 to 6.14:1,
-       against matcha's 5.86:1 for the same pairing; each 700 on white runs 6.92:1 to 7.52:1,
-       against matcha-700's 7.00:1. `SpeakerChipContrastTests` recomputes all of it from this file
-       and fails below 4.5:1, so a later edit to any value here is caught in CI. -->
+  <!-- The additional speaker-only hues follow rule 2 and approximate the matcha 100 and 700
+       lightness and chroma targets. Both steps fit in sRGB on the arcs 49-183, 216-235 and
+       300-356 degrees. These hues maximize the minimum gap among the seven hues at 32.8 degrees.
+       SpeakerChipContrastTests reads the Color entries below and checks the actual chip styles
+       against their backgrounds. -->
   <Color x:Key="Apricot100">#FFE4D6</Color>
   <Color x:Key="Apricot700">#7C492C</Color>
   <Color x:Key="Mint100">#D6F2E2</Color>
@@ -172,10 +116,7 @@
   <SolidColorBrush x:Key="InkSecondaryBrush" Color="{StaticResource InkSecondary}" />
   <SolidColorBrush x:Key="InkMetaBrush" Color="{StaticResource InkMeta}" />
 
-  <!-- Exactly two rules, and a third of either is how a palette starts drifting:
-       #E4E6E0 where a boundary should be seen, #EFF1EC where it should only be felt. -->
   <SolidColorBrush x:Key="RuleSeenBrush" Color="#E4E6E0" />
-  <SolidColorBrush x:Key="RuleFeltBrush" Color="#EFF1EC" />
 
   <!-- ── Component greys: seven, and no more ─────────────────────────────────────────────────
        Exactly one disabled pair (#E7E9E2 edge, #A8AEA0 text). -->
@@ -291,28 +232,9 @@
        nothing. -->
   <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="{StaticResource Matcha200}" />
 
-  <!-- The scroll bars. Fluent paints them in greys of its own — a #7A7A7A thumb on an #E6E6E6
-       track — which were the only two greys in the window that the palette did not know about,
-       and the thumb is the part that shows at rest: three units wide at the edge of every pane
-       that scrolls, dark enough to read as a stray rule down the transcript. Seen in a render of
-       the window; nothing in the suite looks at a colour it did not set.
-
-       At rest the thumb takes the disabled-text grey, which is the quietest of the component greys
-       that still reads on white at that width — no eighth grey was added. The other keys are the
-       theme's names for the thumb under the pointer and pressed, the track that Fluent shows
-       when a bar opens, and the arrows on it, each set to the palette's nearest ink or ground so
-       that whatever the theme draws in those states is the palette's rather than its own.
-
-       Only the resting brush is confirmed. The thumb reads ScrollBarPanningThumbBackground — a
-       brush, and despite its name the one it wears whenever nothing is pressing it — and not the
-       two Color keys beside it in the shipped assembly: those are folded into brushes when the
-       theme loads, so overriding either compiles, loads and changes nothing, the exact failure
-       this file's opening note describes, and this block first shipped that way (gotcha 45).
-       That was found by swapping keys at runtime and watching the thumb; the same probe moved a
-       pointer onto the thumb and saw no brush change at all, so the pointer-over and pressed keys
-       below are set on the assembly's word alone, and docs/UNPROVEN.md says so. -->
-  <!-- ScrollBarThumbBackgroundColor and ScrollBarPanningThumbBackgroundColor are deliberately not
-       here: see above. -->
+  <!-- Fluent looks up these brushes by key. ScrollBarPanningThumbBackground is confirmed for
+       the resting thumb. The other state overrides are unverified. Fluent derives brushes from
+       the Color keys when the theme loads, so overriding those keys has no effect (gotcha 45). -->
   <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#A8AEA0" />
   <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="{StaticResource InkMeta}" />
   <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="{StaticResource InkSecondary}" />

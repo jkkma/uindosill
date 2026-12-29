@@ -14,13 +14,6 @@ public sealed record SidecarLabellerOptions
     /// being flattened, because the pipeline resolves its parts through its own <c>config.yaml</c>.
     /// Required; there is no default location.
     /// </summary>
-    /// <remarks>
-    /// <b>A directory, and only a directory, since 2026-08-27.</b> This field meant a <c>.onnx</c>
-    /// file or a directory depending on which of two diarisers was being loaded, and a <c>Kind</c>
-    /// beside it told the sidecar which to expect. Sortformer went to <c>attic/sortformer/</c> and
-    /// took the ambiguity with it, so neither side has to agree about the meaning of this string
-    /// any more — which is one fewer thing that can disagree.
-    /// </remarks>
     public required string ModelPath { get; init; }
 
     /// <summary>Catalogue id carried into the transcript's provenance beside the ASR model's.</summary>
@@ -30,13 +23,7 @@ public sealed record SidecarLabellerOptions
     /// Torch intra-op threads, or 0 for the diariser's own default of 12. Not "let the runtime
     /// choose": that is the translator's 0, and the two differ on purpose.
     /// </summary>
-    /// <remarks>
-    /// <b>The 12 is inherited rather than derived.</b> It was the number every CPU diarisation
-    /// figure this project published was measured with, and those figures were the shelved engine's
-    /// — so the default now rests on nothing measured about <i>this</i> pipeline. Kept because a
-    /// number that has never been shown to be wrong is a better default than one nobody chose, and
-    /// recorded as a gap in <c>docs/UNPROVEN.md</c> rather than left looking like evidence.
-    /// </remarks>
+    /// <remarks>The 12-thread default comes from retired engine measurements; it is not tuned for this pipeline.</remarks>
     public int IntraOpThreads { get; init; }
 
     /// <summary>
@@ -44,28 +31,10 @@ public sealed record SidecarLabellerOptions
     /// <c>webgpu</c> or <c>dml</c>.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Two vocabularies in one field, and the name decides which applies.</b> <c>cpu</c> and
-    /// <c>cuda</c> are torch devices and keep the pipeline on the route upstream's own figures
-    /// describe. <c>webgpu</c> and <c>dml</c> are execution providers, and move the two neural
-    /// forwards onto the graphs the application derives into the model's <c>onnx</c> subdirectory —
-    /// refused, never quietly given the CPU, when those graphs are absent.
-    /// </para>
-    /// <para>
-    /// <b><c>auto</c> elects WebGPU where the graphs exist, since 2026-08-28.</b> It was the CPU
-    /// unconditionally before then, because the bundled torch is the CPU build and no ONNX route
-    /// existed for a provider name to reach. It is a shortlist tried in order now, on the
-    /// translator's terms: a provider that registers can still fail to build a session, so
-    /// <c>auto</c> falls through to the CPU where a provider named outright raises instead. Without
-    /// the graphs it is the CPU exactly as before, which is every machine that has not run the
-    /// preparation — nothing installs them and the catalogue does not fetch them.
-    /// </para>
-    /// <para>
-    /// <b>The measured provider comparison that stood here went with Sortformer.</b> CPU 16.3324%,
-    /// WebGPU 16.3319%, CUDA 16.1021% and DirectML 53.15% on AMI test are that graph's numbers, and
-    /// no figure of any kind has been produced on this pipeline. The device still travels into the
-    /// transcript's provenance, which is worth doing before there is evidence rather than after.
-    /// </para>
+    /// <para>CPU and CUDA run both stages in torch. WebGPU and DirectML require the derived
+    /// ONNX graphs and run embedding there, with segmentation on torch CPU.</para>
+    /// <para>Auto tries CUDA, then WebGPU when available, then CPU. An explicit unavailable
+    /// provider fails with its reason. Provider measurements are tracked in docs/UNPROVEN.md.</para>
     /// </remarks>
     public string Provider { get; init; } = "auto";
 
@@ -73,12 +42,6 @@ public sealed record SidecarLabellerOptions
     /// Windows of audio the diariser batches together, or null for the pipeline's own value.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Null is not a number this could have defaulted to.</b> It means "whatever the model
-    /// ships", which is what makes running the published artefact's configuration the thing you get
-    /// by not choosing. Any default here would be this project picking a number for every machine,
-    /// which is what it did until 2026-08-27 and withdrew.
-    /// </para>
     /// <para>
     /// <b>Its established effect is on peak memory, not on the labels.</b> Batch 8, 16 and 32 each
     /// returned 225 turns and 5 speakers on <c>two-hosts-three-guests-a</c>; peak working set over
@@ -138,11 +101,7 @@ public sealed record DiariserPostProcessing
 /// Speaker labelling by <c>pyannote/speaker-diarization-community-1</c>, run in the bundled Python.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The engine moved out of process on 2026-08-21. What it buys is that the numerical core is
-/// upstream's own pipeline, imported and called rather than reimplemented. What it costs is a
-/// process boundary, which is this class.
-/// </para>
+/// <para>The child uses the upstream pipeline directly; this class owns the process boundary.</para>
 /// <para>
 /// <b>The audio crosses as a file, not as PCM down the pipe.</b> The host decodes and resamples,
 /// exactly as it did when the engine was in-process, and hands over a 16 kHz mono WAV that it
@@ -156,12 +115,7 @@ public sealed record DiariserPostProcessing
 /// facts arrive as nulls through <see cref="Capabilities"/>, which the window renders as "no limit"
 /// and "no bound established" so that a caller cannot mistake either for an unasked question.
 /// </para>
-/// <para>
-/// <b>This class labelled with NVIDIA's Streaming Sortformer 4spk v2.1 until 2026-08-27</b>, and
-/// that engine carried every diarisation figure this project has published — 16.33% DER on AMI
-/// test, four speaker slots, labels established to fifty minutes. It is in <c>attic/sortformer/</c>
-/// and none of its numbers describe what runs here.
-/// </para>
+/// <para>The retired Sortformer measurements do not describe this pipeline.</para>
 /// </remarks>
 public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
 {
@@ -197,11 +151,6 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     /// reason it did not build. Empty when the first candidate built, and empty when the provider
     /// was named — a named provider is refused rather than fallen back from.
     /// </summary>
-    /// <remarks>
-    /// Always empty before 2026-08-28, because this engine's <c>auto</c> resolved to the CPU
-    /// unconditionally and had nothing to pass over. It elects WebGPU where the derived graphs
-    /// exist now, so a run can land on the CPU for a reason worth reading.
-    /// </remarks>
     public IReadOnlyList<string> FellBackFrom { get; private set; } = [];
 
     /// <summary>
@@ -209,29 +158,8 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     /// nothing else.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// These are the questions the window has to answer while the queue is being built and the
-    /// weights are still on disk: how many voices can be told apart, and how long a recording the
-    /// labels have been established on. Both drive warnings that are worth reading before a batch
-    /// starts and worthless after it — "seven speakers was never reachable" said afterwards is not
-    /// a warning, it is an epitaph — so they cannot wait for the pipeline to load to answer them.
-    /// <b>Both are null here</b>, which is itself an answer and not an absence of one: the window
-    /// says "no limit" and "no bound established" rather than staying silent.
-    /// </para>
-    /// <para>
-    /// <b>This is a second copy of two constants that live in the sidecar, and it is checked
-    /// against them.</b> <c>MAX_SPEAKERS</c> and <c>RELIABLE_UP_TO_SECONDS</c> belong to the engine
-    /// and are reported by it; a copy here that quietly disagreed would put a different number in
-    /// front of a user than the one the run honours. <see cref="LoadAsync"/> therefore refuses a
-    /// sidecar whose answer differs from this, which is the only thing that keeps the duplicate
-    /// from going stale — the check fires on the machine where the two halves are actually
-    /// together.
-    /// </para>
-    /// <para>
-    /// <b>The backend is not here, and its absence is the point.</b> It is the one thing only the
-    /// sidecar can answer, and this type has no field for it. Read <see cref="Capabilities"/> for
-    /// what ran and this for what the model is.
-    /// </para>
+    /// These limits drive pre-load warnings. LoadAsync checks the independently reported values.
+    /// Null means no speaker cap or no established length bound; actual backend comes from Capabilities.
     /// </remarks>
     public static SpeakerLabellerLimits DeclaredLimits { get; } = new()
     {
@@ -240,23 +168,10 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
         // The pipeline clusters rather than tracking, and the clustering is never given a count.
         SupportsFixedSpeakerCount = false,
 
-        // **Null because there is no cap, not because nobody looked.** Upstream's VBxClustering
-        // never given a count by this build: `label` calls the pipeline with no `num_speakers`.
-        //
-        // **That is a statement about this build rather than about upstream, and it was written the
-        // other way round until 2026-08-27.** `VBxClustering.expects_num_clusters = false` means a
-        // count is not *required*, not that it is ignored — 4.0.7 clamps to min/max and re-clusters
-        // with KMeans when a requested count disagrees with what VBx derived. The sidecar's own
-        // docstring had this right while this comment had it wrong.
+        // No speaker cap. Upstream VBx accepts a fixed count, but this build sends none.
         MaxSpeakers = null,
 
-        // **Null because nothing has been measured**, which the window renders as "no bound
-        // established" rather than as "any length". The fifty minutes that stood here was a figure
-        // this project produced on Sortformer, and it went to attic/sortformer/ with the graph;
-        // inventing a replacement from upstream's benchmark table would be quoting somebody else's
-        // corpus as this project's evidence. Upstream publishes DER figures for community-1 on
-        // several corpora and not one of them was produced on this project's material through this
-        // project's audio path.
+        // No reliable length bound has been established for this pipeline.
         ReliableUpTo = null,
     };
 
@@ -318,15 +233,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             var capabilities = ReadCapabilities(reported);
             CheckDeclaredLimits(capabilities);
 
-            // **No parity check, and no backend is exempt from one — there is none to run.**
-            // Parity compares two paths to one answer, and this pipeline has one: torch on both
-            // stages, no ONNX route. The check that stood here belonged to the ONNX diariser and
-            // went to attic/sortformer/ with its fixture; the sidecar now refuses the `parity` op
-            // for the diariser by name, so asking anyway would surface as a request error on an
-            // otherwise good load. What that check caught was real — DirectML scoring 53.15% DER
-            // against the CPU's 16.33% while emitting speaker turns that read as perfectly ordinary
-            // — and it is worth knowing that this build has no equivalent guard, which is why
-            // docs/UNPROVEN.md carries it rather than this comment implying the risk left too.
+            // Diarisation has no per-provider parity gate. The sidecar refuses its parity request.
             _capabilities = capabilities;
             FellBackFrom = ExecutionProviders.ReadFellBackFrom(reported);
         }
@@ -345,15 +252,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
         ArgumentNullException.ThrowIfNull(audio);
         ArgumentNullException.ThrowIfNull(options);
 
-        // **The third silent phase, and the one that reads most like a hang.** The first labelling
-        // run of a session starts the bundled Python, imports torch and lets the provider compile
-        // its shaders before a single sample is read — tens of seconds on a cold machine, during
-        // which the row said "Labelling speakers" over a bar left full by the decode that just
-        // finished. That is the same defect the staging half was given a Detail for, one phase
-        // earlier, and it was mistaken for a hang the same way.
-        //
-        // No Total, so the bar renders indeterminate: this work has no measured length and a
-        // percentage would be invented. See TranscriptionProgress.Fraction.
+        // Starting the child and loading the provider has no reliable duration estimate.
         progress?.Report(new TranscriptionProgress
         {
             Stage = TranscriptionStage.LabellingSpeakers,
@@ -375,12 +274,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
                 {
                     Stage = TranscriptionStage.LabellingSpeakers,
 
-                    // **Numbered, because this bar restarting is the thing people report.** Two
-                    // halves each sweep 0–100% and there is no measured ratio to weight a single
-                    // combined bar with (docs/UNPROVEN.md), so they stay two — but the second one
-                    // arriving at 0% under an unchanged status reads as the work starting over.
-                    // Saying which half is running needs no ratio at all, which is what the
-                    // objection to combining them was actually about.
+                    // Staging and labelling each report 0–100% without a measured combined weight.
                     Detail = "Labelling speakers: working out who is speaking (2 of 2)",
                     Processed = total is { } known ? known * Math.Clamp(fraction, 0d, 1d) : TimeSpan.Zero,
                     Total = total,
@@ -409,44 +303,6 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     }
 
     /// <summary>
-    /// Drains the source, resamples to 16 kHz and writes a temporary mono WAV — as 32-bit float, so
-    /// the sidecar reads exactly the samples the host produced.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The file is written as the audio is resampled, so what this holds is a few blocks whatever the
-    /// recording's length. Until 2026-12-29 the whole of it was gathered in memory first — about
-    /// 690 MB for three hours of 16 kHz mono float32 — and the heap kept that while the sidecar loaded
-    /// its own copy. On disk it is still the same 690 MB: the diariser is not a streaming consumer and
-    /// reads the finished file.
-    /// </para>
-    /// <para>
-    /// Float rather than 16-bit PCM because the sidecar's output is held to the Python reference's,
-    /// and PCM16 moved it. Measured 2026-08-22 on the CPU (<c>docs/UNPROVEN.md</c>): on a 48 kHz
-    /// MP3 decoded and resampled here, the reference diarising the PCM16 file against the same floats
-    /// written exact scored 2.50% DER at collar 0.25 and flipped 1.10% of frame-speaker cells, while
-    /// the speaker count stood still — ten times the CUDA gap that kept CUDA out of <c>auto</c> on the
-    /// diariser retired 2026-08-27, which is the scale this was judged against. (<c>auto</c> was the
-    /// CPU when this was measured, for an unrelated reason: the bundled torch is the CPU build, and
-    /// it did not yet elect the WebGPU route.) On
-    /// 16 kHz 16-bit input, which is AMI and therefore every published figure, the round trip moves
-    /// 0.25% of samples by one LSB and the DER by nothing, which is why it went unseen. A float file
-    /// is twice the size and costs the reference nothing to read: soundfile hands back the bytes.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// <paramref name="progress"/> is reported against the recording's own length, under
-    /// <see cref="TranscriptionStage.LabellingSpeakers"/> and named as the reading half.
-    /// </summary>
-    /// <remarks>
-    /// This half used to report nothing. On a three-hour file it is minutes of decoding and
-    /// resampling before the sidecar is sent anything, and the caller's row kept whatever the
-    /// transcription pass had left on it, so a working labeller was indistinguishable from a stuck
-    /// one. The two halves report separately rather than as one number because there is no measured
-    /// ratio between them to combine them with, and inventing one would be a bar that lies about
-    /// how far along it is instead of a bar that says nothing.
-    /// </remarks>
-    /// <summary>
     /// Blocks in flight between the decoder and the resampler. Eight, which at the reader's 16,384
     /// samples a block is half a megabyte — enough that neither side waits on a jitter in the other,
     /// small enough that the bound is not worth thinking about.
@@ -455,15 +311,16 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
 
     /// <summary>One decoded block on its way to the resampler, and the pooled array holding it.</summary>
     /// <remarks>
-    /// The array is rented rather than allocated because there are 25,433 of them on a
-    /// two-and-a-half-hour file, and it is copied rather than passed because the reader hands out
-    /// <em>the same array every time</em> — <c>MediaFoundationAudioSource</c> fills one buffer and
-    /// yields a window onto it, which is correct for a consumer that finishes before it asks for
-    /// the next one and fatal for one that does not. The copy is 1.6 GB of memcpy across the whole
-    /// file, a fraction of a second, against the thirteen it buys back.
+    /// Copy into a rented buffer because the audio source can reuse its array for the next block.
     /// </remarks>
     private readonly record struct StagedBlock(float[] Buffer, int Length);
 
+    /// <summary>Streams mono 16 kHz float32 audio into a temporary WAV for the sidecar.</summary>
+    /// <remarks>
+    /// PCM16 changed diarisation results in the measurements in docs/UNPROVEN.md.
+    /// <paramref name="progress"/> reports this read/resample phase separately.
+    /// The caller deletes the staged file after use.
+    /// </remarks>
     internal static async Task<string> WriteResampledWavAsync(
         IAudioSource audio,
         CancellationToken ct,
@@ -533,19 +390,8 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             samples.Clear();
         });
 
-        // ── Decoding and resampling run at the same time, and that is the whole of this change ──
-        //
-        // Measured 2026-08-23 on the desktop over the 157-minute podcast: decoding it takes 19.76 s
-        // and resampling it 13.09 s, and run one after the other inside a single loop — a block
-        // read, then that block resampled, then the next block read — the stage took 32.85 s of one
-        // core. Neither half waits on the other's hardware and neither needs the other's result, so
-        // the second is simply the first's cost paid twice over. Overlapped, the stage is whichever
-        // half is slower rather than their sum, and on this machine that is the decode.
-        //
-        // A producer and a consumer over a bounded channel rather than a task per block: the
-        // resampler is a filter carrying history across block boundaries, so its blocks have to
-        // arrive in order and be processed by one thread. What is parallelised here is the *pair of
-        // stages*, not the work inside either.
+        // A bounded channel overlaps decoding and resampling. One consumer preserves block order
+        // and the resampler's filter history.
         var blocks = System.Threading.Channels.Channel.CreateBounded<StagedBlock>(
             new System.Threading.Channels.BoundedChannelOptions(StagingQueueDepth)
             {
@@ -562,11 +408,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
         var resampling = Task.Run(
             async () =>
             {
-                // One report per whole percent, like the sidecar's own: the reader hands over a
-                // block every few milliseconds, and a report each time is thousands of cross-thread
-                // posts saying what the last one said. Reported from this side rather than the
-                // reading side because it is this side that knows how much audio exists so far —
-                // and `samples` and the file belong to this thread alone until the task is awaited.
+                // The writer owns the output length and reports at most once per whole percent.
                 var lastPercent = -1;
 
                 try
@@ -663,10 +505,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     {
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            File.Delete(path);
         }
         catch
         {
@@ -731,26 +570,8 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     }
 
     /// <summary>
-    /// Refuses a sidecar whose limits are not the ones this build has been telling people about.
-    /// </summary>
-    /// <remarks>
-    /// The whole justification for <see cref="DeclaredLimits"/> existing is this check. A window
-    /// that has already warned about a fifty-minute bound and a four-speaker cap has made a promise
-    /// on the engine's behalf, and a bundled Python that disagrees turns that promise into a
-    /// misstatement nothing else would catch — the labels would come back looking ordinary. It is
-    /// the same failure the protocol-version check guards against and it gets the same treatment:
-    /// the two halves are out of step, so say so rather than run.
-    /// </remarks>
-    /// <summary>
     /// Holds the sidecar's reported limits against the ones this build has been warning from.
     /// </summary>
-    /// <remarks>
-    /// <b>One set of limits, since there is one diariser.</b> This took a kind and chose between
-    /// two sets while Sortformer was loadable, because comparing a pyannote load against its
-    /// four-speaker cap would have failed every load of a model whose whole point is not having
-    /// one. Both nulls below are claims, and the sidecar is held to them the same way a number
-    /// would be.
-    /// </remarks>
     private static void CheckDeclaredLimits(SpeakerLabellerCapabilities reported)
     {
         var declared = DeclaredLimits;

@@ -60,9 +60,8 @@ public sealed class DeclaredLimitsTests
         // They are read through `engine_module` rather than defined beside the dict, which is where
         // they moved when the second diariser arrived: the values belong to the engine that has
         // them, not to the package that reports them.
-        Assert.Contains("\"maxSpeakers\": engine_module.MAX_SPEAKERS", Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "\"reliableUpToSeconds\": engine_module.RELIABLE_UP_TO_SECONDS", Source, StringComparison.Ordinal);
+        AssertCapabilityField("maxSpeakers", "engine_module.MAX_SPEAKERS");
+        AssertCapabilityField("reliableUpToSeconds", "engine_module.RELIABLE_UP_TO_SECONDS");
     }
 
     [Fact]
@@ -72,10 +71,21 @@ public sealed class DeclaredLimitsTests
         // what makes --speaker-count report that it folded the labels afterwards instead of appearing
         // to steer the model.
         Assert.False(SidecarSpeakerLabeller.DeclaredLimits.SupportsFixedSpeakerCount);
-        Assert.Contains(
-            "\"supportsFixedSpeakerCount\": False",
-            Source,
-            StringComparison.Ordinal);
+        AssertCapabilityField("supportsFixedSpeakerCount", "False");
+    }
+
+    private static void AssertCapabilityField(string field, string expected)
+    {
+        // This source check covers the literal dictionary returned by capabilities(). Anchoring
+        // to its method and field indentation excludes comments and other dictionaries in the file.
+        var mapping = Regex.Match(Source,
+            @"^    def capabilities\([^\r\n]*\r?\n(?:(?!^    \S)[\s\S])*?^        return \{\s*\r?\n(?<fields>[\s\S]*?)^        \}",
+            RegexOptions.Multiline);
+        Assert.True(mapping.Success, "The capabilities() return dictionary was not found.");
+
+        var matches = Regex.Matches(mapping.Groups["fields"].Value,
+            $"""^            "{Regex.Escape(field)}":[ \t]*(?<value>[^,\r\n]+),""", RegexOptions.Multiline);
+        Assert.Equal(expected, Assert.Single(matches).Groups["value"].Value.TrimEnd());
     }
 
     /// <summary>
@@ -109,20 +119,8 @@ public sealed class DeclaredLimitsTests
         Path.Combine(RepositoryRoot, "python", "uindosill_engines", "diariser", "__init__.py"));
 
     /// <summary>The directory holding <c>Uindosill.slnx</c>, found by walking up from the test binary.</summary>
-    private static string RepositoryRoot
-    {
-        get
-        {
-            var directory = new DirectoryInfo(AppContext.BaseDirectory);
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Uindosill.slnx")))
-            {
-                directory = directory.Parent;
-            }
-
-            return directory?.FullName
-                ?? throw new DirectoryNotFoundException(
-                    $"No Uindosill.slnx above {AppContext.BaseDirectory}. This test reads the sidecar's source, so " +
-                    "it needs the repository rather than only the build output.");
-        }
-    }
+    private static string RepositoryRoot => TestPaths.FindRepositoryRoot()
+        ?? throw new DirectoryNotFoundException(
+            $"No Uindosill.slnx above {AppContext.BaseDirectory}. This test reads the sidecar's source, so " +
+            "it needs the repository rather than only the build output.");
 }

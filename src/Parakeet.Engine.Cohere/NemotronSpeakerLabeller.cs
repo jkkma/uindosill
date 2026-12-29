@@ -88,20 +88,9 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
             _options.RegistrationBackend);
         TranscribeNativeLibrary.CheckDiarizeAbi();
 
-        return CohereEngine.LoadWithCpuFallback(backend, allowFallback, LoadModel, model => FinishLoad(model, ct), ct);
-    }
-
-    private ModelHandle LoadModel(Backend backend)
-    {
-        transcribe_model_load_params_init(out var parameters);
-        parameters.Backend = backend;
-        var status = transcribe_model_load_file(_options.ModelPath, parameters, out var model);
-        if (status != 0)
-        {
-            model.Dispose();
-            CheckDiarize(status, $"load '{_options.ModelPath}' on {backend}");
-        }
-        return model;
+        return CohereEngine.LoadWithCpuFallback(backend, allowFallback,
+            candidate => OpenModel(_options.ModelPath, candidate, "", EngineName),
+            model => FinishLoad(model, ct), ct);
     }
 
     private void FinishLoad(ModelHandle model, CancellationToken ct)
@@ -224,10 +213,6 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
 
     private static unsafe void InstallCancellation(nint session, GCHandle cancellation) =>
         transcribe_diarize_set_abort_callback(session, &ShouldAbort, GCHandle.ToIntPtr(cancellation));
-
-    [UnmanagedCallersOnly]
-    private static byte ShouldAbort(nint state) =>
-        GCHandle.FromIntPtr(state).Target is CancellationToken { IsCancellationRequested: true } ? (byte)1 : (byte)0;
 
     private static unsafe void Feed(nint session, ReadOnlySpan<float> samples, CancellationToken ct)
     {

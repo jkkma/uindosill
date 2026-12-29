@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Parakeet.Core.Answers;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
@@ -48,8 +47,6 @@ public sealed class SummaryGrammarPolicyTests
         Assert.DoesNotContain("\"S1-S6\"", grammar, StringComparison.Ordinal);
         Assert.DoesNotContain("\"S3\"", grammar, StringComparison.Ordinal);
         Assert.Equal(stage == SummaryStage.Synthesis, grammar.Contains("\"[?]\"", StringComparison.Ordinal));
-        using var body = JsonDocument.Parse(LlamaServerAnswerEngine.BuildRequestBody("rules", "source", grammar));
-        Assert.Equal(grammar, body.RootElement.GetProperty("grammar").GetString());
     }
 
     [Fact]
@@ -91,8 +88,6 @@ public sealed class SummaryGrammarPolicyTests
                     requireQuote: !notesOnly, wantLead: !notesOnly, allowUncited: !notesOnly)
                 : null;
             Assert.Equal(expected, grammar);
-            using var body = JsonDocument.Parse(LlamaServerAnswerEngine.BuildRequestBody("rules", "source", grammar));
-            Assert.Equal(useGrammar, body.RootElement.TryGetProperty("grammar", out _));
         }
     }
 
@@ -110,8 +105,6 @@ public sealed class SummaryGrammarPolicyTests
             var grammar = LlamaServerAnswerEngine.BuildCitationGrammar(Request(stage), options,
                 allowAbstain: true, requireQuote: false, wantLead: true);
             Assert.Null(grammar);
-            using var body = JsonDocument.Parse(LlamaServerAnswerEngine.BuildRequestBody("rules", "source", grammar));
-            Assert.False(body.RootElement.TryGetProperty("grammar", out _));
         }
     }
 }

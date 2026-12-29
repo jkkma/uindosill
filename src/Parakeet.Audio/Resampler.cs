@@ -18,30 +18,8 @@ namespace Parakeet.Audio;
 /// grows with it — <c>64 x ratio</c>, so 193 taps for 48 kHz and 771 for 192 kHz, not a fixed 64.
 /// </para>
 /// <para>
-/// <b>The kernel is tabulated, and that is what makes this usable on a long recording.</b> Until
-/// 2026-08-23 <see cref="Kernel"/> was evaluated per tap per output sample — a sine and two cosines
-/// each time — which at 48 kHz is about 9.3 million transcendental calls per second of audio.
-/// Measured on the desktop it ran at <b>25.7x realtime</b>; tabulated it runs at <b>722x</b>, and
-/// 44.1 kHz at 784x. The old remark called a tabulated kernel the answer "if a very high input rate
-/// ever matters"; 48 kHz is not a high rate, and it mattered.
-/// </para>
-/// <para>
-/// <b>Those two figures are from a Windows desktop, and Linux had a cost of its own.</b> Measured
-/// 2026-12-29 on a Ryzen AI 9 365 under Linux, the same code ran at about 150x at 48 kHz, with the
-/// JIT storing and reloading the running sum on every tap. Summing four outputs at a time, in a
-/// method of its own and over samples already widened to double, runs at about 1,100x there. The
-/// samples are the same bits: see <see cref="EmitInterleaved"/> for why they have to be. The
-/// Windows figure has not been taken again.
-/// </para>
-/// <para>
-/// <b>This was most of what a diarisation cost, which nobody had noticed because the two were
-/// timed together.</b> On <c>csb384-8438.m4a</c> (10 min) the labelling pass reported 25.3 s and
-/// 24x realtime; after this change the same file reports <b>3.3 s and 183x</b>, with identical
-/// turns. So roughly nine tenths of what looked like the diariser was this filter, and the model's
-/// own speed — the thing every earlier sentence about "the diariser runs at Nx" was describing —
-/// was never measured apart from it. It also hid the GPU: CPU against WebGPU was 37.0 s to 25.3 s,
-/// a ratio of 1.5x that says the provider barely mattered, and is 10.6 s to 3.2 s once the shared
-/// bottleneck is gone.
+/// Tabulating the kernel avoids repeated trigonometry. <see cref="EmitInterleaved"/> sums
+/// four outputs side by side while preserving the tap order and bits of each result.
 /// </para>
 /// <para>
 /// <b>It is a phase table rather than an interpolated one, so nothing is approximated.</b> Every

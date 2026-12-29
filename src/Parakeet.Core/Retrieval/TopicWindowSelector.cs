@@ -78,6 +78,13 @@ public static class TopicWindowSelector
         var speakerPriority = windows.Select(window => speakerRelevance?.Invoke(window) ?? 0).ToArray();
         var costs = windows.Select(window =>
             (long)(measureText?.Invoke(window.Text) ?? window.Text.Length) + window.CitationId.Length + 4).ToArray();
+
+        // Contextual selection traverses all anchors before its direct pass. Cache the greedy ranking once.
+        if (ReferenceEquals(anchors, lexical) && (hasReferences || speakerRelevance is not null))
+        {
+            anchors = anchors.ToArray();
+        }
+
         var referenced = new HashSet<int>();
         var selected = new HashSet<int>();
         var priority = new List<int>();

@@ -5,9 +5,8 @@ using Parakeet.Engine.SileroVad;
 namespace Parakeet.Cli;
 
 /// <summary>
-/// Resolves the speech detector a <c>transcribe</c> run cuts with: the Silero graph on ONNX Runtime
-/// by default whenever its model is installed, the energy gate when it is not or when
-/// <c>--vad energy</c> asks for it, and nothing at all under <c>--no-vad</c>.
+/// Selects Silero speech detection or the energy gate for <c>transcribe</c>.
+/// <c>--no-vad</c> decodes fixed windows without a detector.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -16,17 +15,6 @@ namespace Parakeet.Cli;
 /// that will not load — and each wants the sentence that says which one happened and what to do
 /// about it. Resolved before the ASR engine so that "download the model first" arrives before
 /// 2.19 GiB of weights load rather than after.
-/// </para>
-/// <para>
-/// The default changed on 2026-08-23, the day the detector shipped: it was the gate, with
-/// <c>--vad neural</c> as the opt-in, and became the detector at the maintainer's word — the same
-/// default the app's checkbox had taken hours earlier. Three things follow from a default that can
-/// resolve to either. Every run says on stderr which detector cut it, because a reader of the
-/// transcript cannot tell from the flags any more. A model that is installed but will not load is a
-/// refusal rather than a fall-back to the gate: a transcript cut by the gate under a default that
-/// promises the detector would carry the wrong provenance in silence, and <c>models verify</c> is
-/// the answer to a graph that does not open. And <c>--vad energy</c>, asked for by name, says
-/// nothing — the person asking knows what they asked for.
 /// </para>
 /// </remarks>
 internal static class SpeechDetectorFactory
@@ -44,8 +32,6 @@ internal static class SpeechDetectorFactory
 
         if (asked is null)
         {
-            // Fixed windows decode everything and nothing decides where speech is, so there is no
-            // detector to load and nothing to say about one.
             return fixedWindows ? null : CreateDefault(context);
         }
 
@@ -66,9 +52,6 @@ internal static class SpeechDetectorFactory
                     "model is installed.");
         }
 
-        // Two flags about detection that contradict each other are refused rather than ranked:
-        // --no-vad turns detection off and --vad neural turns a different detector on, and a reader
-        // of the transcript's provenance would otherwise have to know which one this build let win.
         if (fixedWindows)
         {
             throw new CliUsageException(
@@ -88,8 +71,8 @@ internal static class SpeechDetectorFactory
     }
 
     /// <summary>
-    /// The default: the detector when its model is installed and loads, otherwise the gate — and in
-    /// every case one line on stderr saying which, because the flags no longer say.
+    /// Use the neural default when it is installed and unambiguous. Otherwise report the energy
+    /// fallback. An installed graph that cannot load fails the run.
     /// </summary>
     private static ISpeechDetector? CreateDefault(CliContext context)
     {
@@ -115,7 +98,7 @@ internal static class SpeechDetectorFactory
             context.WriteError(
                 $"Speech detection: energy gate. The neural detector is the default, but its model '{descriptor.Id}' " +
                 $"is not installed. 'uindosill models download {descriptor.Id}' " +
-                $"({ModelsCommand.Bytes(descriptor.TotalSizeBytes ?? 0)}) turns it on; --vad energy asks for the gate " +
+                $"({ByteSize.Describe(descriptor.TotalSizeBytes ?? 0)}) turns it on; --vad energy asks for the gate " +
                 "on purpose and silences this line.");
             return null;
         }
@@ -171,7 +154,7 @@ internal static class SpeechDetectorFactory
             throw new CliUsageException(
                 $"The speech-detection model '{descriptor.Id}' is not installed. Run " +
                 $"'uindosill models download {descriptor.Id}' first (it would be at {path}); it is " +
-                $"{ModelsCommand.Bytes(descriptor.TotalSizeBytes ?? 0)}.");
+                $"{ByteSize.Describe(descriptor.TotalSizeBytes ?? 0)}.");
         }
 
         return (path, descriptor);

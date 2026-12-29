@@ -6,6 +6,23 @@ namespace Parakeet.Audio.Tests;
 
 public class WavAudioSourceTests
 {
+    private sealed class BlockWriteStream : MemoryStream
+    {
+        private const int MaxWriteBytes = 16 * 1024;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Assert.InRange(buffer.Length, 0, MaxWriteBytes);
+            base.Write(buffer);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Assert.InRange(count, 0, MaxWriteBytes);
+            base.Write(buffer, offset, count);
+        }
+    }
+
     private static async Task<float[]> ReadAllAsync(WavAudioSource source)
     {
         var samples = new List<float>();
@@ -94,7 +111,7 @@ public class WavAudioSourceTests
         // to come back sample for sample, or an off-by-one in the offset arithmetic ships under
         // a suite whose largest PCM16 file fits one block.
         var expected = Ramp(100_001);
-        using var stream = new MemoryStream();
+        using var stream = new BlockWriteStream();
         WavWriter.WritePcm16(stream, expected, 16_000);
         stream.Position = 0;
 
@@ -115,7 +132,7 @@ public class WavAudioSourceTests
         // what the diariser's staging paid for until 2026-08-22); a length that is neither a block
         // multiple nor small has to come back sample for sample, with the header's sizes right.
         var expected = Ramp(100_001);
-        using var stream = new MemoryStream();
+        using var stream = new BlockWriteStream();
         WavWriter.WriteFloat32(stream, expected, 16_000);
         stream.Position = 0;
 
@@ -611,14 +628,7 @@ internal static class WavFixtures
         stream.Write("INFOx"u8);
         stream.WriteByte(0);
 
-        WriteAscii(stream, "fmt ");
-        WriteUInt32(stream, 16);
-        WriteUInt16(stream, 1);
-        WriteUInt16(stream, 1);
-        WriteUInt32(stream, 16_000);
-        WriteUInt32(stream, 32_000);
-        WriteUInt16(stream, 2);
-        WriteUInt16(stream, 16);
+        WriteFormatChunk(stream);
 
         WriteAscii(stream, "fact");
         WriteUInt32(stream, 4);
@@ -644,14 +654,7 @@ internal static class WavFixtures
         WriteAscii(stream, "JUNK");
         WriteUInt32(stream, 0);
 
-        WriteAscii(stream, "fmt ");
-        WriteUInt32(stream, 16);
-        WriteUInt16(stream, 1);
-        WriteUInt16(stream, 1);
-        WriteUInt32(stream, 16_000);
-        WriteUInt32(stream, 32_000);
-        WriteUInt16(stream, 2);
-        WriteUInt16(stream, 16);
+        WriteFormatChunk(stream);
 
         WriteAscii(stream, "data");
         WriteUInt32(stream, (uint)data.Length);
@@ -679,14 +682,7 @@ internal static class WavFixtures
         WriteUInt32(stream, 0);
         WriteAscii(stream, "WAVE");
 
-        WriteAscii(stream, "fmt ");
-        WriteUInt32(stream, 16);
-        WriteUInt16(stream, 1);
-        WriteUInt16(stream, 1);
-        WriteUInt32(stream, 16_000);
-        WriteUInt32(stream, 32_000);
-        WriteUInt16(stream, 2);
-        WriteUInt16(stream, 16);
+        WriteFormatChunk(stream);
 
         WriteAscii(stream, "data");
         WriteUInt32(stream, 0);
@@ -703,14 +699,7 @@ internal static class WavFixtures
         WriteUInt32(stream, 0);
         WriteAscii(stream, "WAVE");
 
-        WriteAscii(stream, "fmt ");
-        WriteUInt32(stream, 16);
-        WriteUInt16(stream, 1);
-        WriteUInt16(stream, 1);
-        WriteUInt32(stream, 16_000);
-        WriteUInt32(stream, 32_000);
-        WriteUInt16(stream, 2);
-        WriteUInt16(stream, 16);
+        WriteFormatChunk(stream);
 
         WriteAscii(stream, "data");
         WriteUInt32(stream, 0);
@@ -737,14 +726,7 @@ internal static class WavFixtures
         }
         else
         {
-            WriteAscii(stream, "fmt ");
-            WriteUInt32(stream, 16);
-            WriteUInt16(stream, 1);
-            WriteUInt16(stream, 1);
-            WriteUInt32(stream, 16_000);
-            WriteUInt32(stream, 32_000);
-            WriteUInt16(stream, 2);
-            WriteUInt16(stream, 16);
+            WriteFormatChunk(stream);
         }
 
         stream.Position = 0;
@@ -754,11 +736,18 @@ internal static class WavFixtures
     private static void WriteHeader(
         Stream stream, string riffId, int dataLength, int sampleRate, int channels, int bits, int formatTag)
     {
-        var blockAlign = channels * bits / 8;
-
         WriteAscii(stream, riffId);
         WriteUInt32(stream, (uint)(36 + dataLength));
         WriteAscii(stream, "WAVE");
+        WriteFormatChunk(stream, sampleRate, channels, bits, formatTag);
+        WriteAscii(stream, "data");
+        WriteUInt32(stream, (uint)dataLength);
+    }
+
+    private static void WriteFormatChunk(
+        Stream stream, int sampleRate = 16_000, int channels = 1, int bits = 16, int formatTag = 1)
+    {
+        var blockAlign = channels * bits / 8;
         WriteAscii(stream, "fmt ");
         WriteUInt32(stream, 16);
         WriteUInt16(stream, (ushort)formatTag);
@@ -767,8 +756,6 @@ internal static class WavFixtures
         WriteUInt32(stream, (uint)(sampleRate * blockAlign));
         WriteUInt16(stream, (ushort)blockAlign);
         WriteUInt16(stream, (ushort)bits);
-        WriteAscii(stream, "data");
-        WriteUInt32(stream, (uint)dataLength);
     }
 
     private static void WriteAscii(Stream stream, string value) =>

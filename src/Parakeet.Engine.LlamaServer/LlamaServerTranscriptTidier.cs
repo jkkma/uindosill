@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text.Json;
 using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
@@ -6,9 +5,7 @@ using Parakeet.Core.Transcription;
 namespace Parakeet.Engine.LlamaServer;
 
 /// <summary>
-/// <see cref="ITranscriptTidier"/> over a bundled <c>llama-server</c> child process — the same
-/// child, the same drop and the same flags the answer engine uses, serving a smaller model that
-/// is asked one line at a time.
+/// An <see cref="ITranscriptTidier"/> with its own bundled llama-server child and options.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,22 +22,19 @@ namespace Parakeet.Engine.LlamaServer;
 /// rather than where a later server build's default puts it.
 /// </para>
 /// <para>
-/// Ownership is the answer engine's: disposing this kills the child, and the kill-on-close job
-/// is the backstop for a host that dies without disposing anything.
+/// Disposal terminates its child. A Windows kill-on-close job can guard host failure.
 /// </para>
 /// </remarks>
 public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
 {
     private readonly LlamaServerOptions _options;
-    private readonly SemaphoreSlim _loading = new(1, 1);
-    private LlamaServerInstall? _install;
-    private LlamaServerProcess? _server;
-    private bool _disposed;
+    private readonly LlamaServerChild _child;
 
     public LlamaServerTranscriptTidier(LlamaServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _child = new LlamaServerChild(options, readContextSize: false);
     }
 
     /// <summary>
@@ -75,58 +69,24 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
     }
 
     /// <summary>The child's log tail, for diagnostics.</summary>
-    public string? ServerOutputTail => _server?.OutputTail;
+    public string? ServerOutputTail => _child.Server?.OutputTail;
 
     public TidierCapabilities Capabilities => new()
     {
         EngineName = "llama-server",
         ModelId = Path.GetFileNameWithoutExtension(_options.ModelPath),
-        Backend = (_install ?? LlamaServerLocator.TryFind(_options.Backend, _options.ServerRoot))?.Backend
-            ?? _options.Backend
-            ?? ComputeBackend.Cpu,
+        Backend = _child.Backend,
         Quantisation = LlamaServerAnswerEngine.TryReadQuantisation(Path.GetFileName(_options.ModelPath)),
     };
 
-    public async ValueTask LoadAsync(CancellationToken ct = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        await _loading.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (_server is { HasExited: false })
-            {
-                return;
-            }
-
-            if (_server is not null)
-            {
-                await _server.DisposeAsync().ConfigureAwait(false);
-                _server = null;
-            }
-
-            _install = LlamaServerLocator.TryFind(_options.Backend, _options.ServerRoot)
-                ?? throw new InvalidOperationException(
-                    _options.Backend is { } wanted
-                        ? $"No {LlamaServerLocator.BackendDirectoryName(wanted)} llama-server drop is vendored. Run scripts/vendor-llm-natives.ps1 -Backends {LlamaServerLocator.BackendDirectoryName(wanted)}."
-                        : "No llama-server drop is vendored at all. Run scripts/vendor-llm-natives.ps1.");
-
-            _server = await LlamaServerProcess.StartAsync(_install, _options, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            _loading.Release();
-        }
-    }
+    public ValueTask LoadAsync(CancellationToken ct = default) => _child.LoadAsync(this, ct);
 
     public async Task<string> TidyLineAsync(string line, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(line);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        _child.ThrowIfDisposed(this);
 
-        if (_server is not { } server)
+        if (_child.Server is not { } server)
         {
             throw new InvalidOperationException("Tidy before load. Call LoadAsync first.");
         }
@@ -140,11 +100,7 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
 
         var maxTokens = TidyPromptBuilder.MaxTokensFor(line);
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, new Uri("v1/chat/completions", UriKind.Relative))
-        {
-            Content = new ByteArrayContent(BuildRequestBody(line, maxTokens)),
-        };
-        message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        using var message = LlamaServerPromptBudget.JsonPost("v1/chat/completions", BuildRequestBody(line, maxTokens));
 
         HttpResponseMessage response;
         try
@@ -240,53 +196,8 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
     /// draw while it arrives. Greedy, for the answer engine's reasons; <c>cache_prompt</c>
     /// because every request shares the instruction.
     /// </summary>
-    internal static byte[] BuildRequestBody(string line, int maxTokens)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteStartArray("messages");
-            writer.WriteStartObject();
-            writer.WriteString("role", "system");
-            writer.WriteString("content", TidyPromptBuilder.Instruction);
-            writer.WriteEndObject();
-            writer.WriteStartObject();
-            writer.WriteString("role", "user");
-            writer.WriteString("content", line);
-            writer.WriteEndObject();
-            writer.WriteEndArray();
-            writer.WriteNumber("max_tokens", maxTokens);
-            writer.WriteNumber("temperature", 0);
-            writer.WriteBoolean("stream", false);
-            writer.WriteBoolean("cache_prompt", true);
-            writer.WriteEndObject();
-        }
+    internal static byte[] BuildRequestBody(string line, int maxTokens) =>
+        LlamaServerAnswerEngine.BuildSharedRequestBody(TidyPromptBuilder.Instruction, line, maxTokens, stream: false);
 
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        await _loading.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (_server is not null)
-            {
-                await _server.DisposeAsync().ConfigureAwait(false);
-                _server = null;
-            }
-        }
-        finally
-        {
-            _loading.Release();
-            _loading.Dispose();
-        }
-    }
+    public ValueTask DisposeAsync() => _child.DisposeAsync();
 }

@@ -210,7 +210,7 @@ public sealed class HandoffWavTests
             Assert.Empty(stagedInto.GetFiles());
 
             // A file that cannot be written is reported as that, and before any audio is decoded.
-            var unread = new BlocksThen(1, () => Assert.Fail("read a recording there is nowhere to put"));
+            var unread = new BlocksThen(0, () => Assert.Fail("read a recording there is nowhere to put"));
             var refused = await Assert.ThrowsAsync<PythonSidecarException>(() => SidecarSpeakerLabeller.WriteResampledWavAsync(
                 unread, CancellationToken.None, directory: Path.Combine(directory.FullName, "missing")));
             Assert.Contains("Could not stage the audio", refused.Message, StringComparison.Ordinal);

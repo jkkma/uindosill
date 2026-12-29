@@ -1,10 +1,3 @@
-// Compiled twice, like WordAlignment.cs and WordErrorRate.cs: by Parakeet.Core, and by
-// `Add-Type -Path` from the scripts. Own usings, own `#nullable enable`, BCL only, nothing else
-// from Parakeet.Core.
-#nullable enable
-using System;
-using System.Collections.Generic;
-
 namespace Parakeet.Core.Text;
 
 /// <summary>
@@ -50,11 +43,8 @@ public sealed record CharacterErrorRateResult
 /// nothing between. Character error rate is what the field publishes for those languages, and it
 /// is what this must be scored with.</para>
 ///
-/// <para><b>A character error rate and a word error rate are different numbers and must never be
-/// set beside one another</b> — not in a table column, not in a sentence comparing two models, not
-/// in <c>docs/UNPROVEN.md</c>. They do not measure the same thing and the character figure is
-/// smaller by construction on the same transcript. Anything reporting either must name which it
-/// is, alongside its corpus and the normalisation it was computed under.</para>
+/// <para>Character and word error rates use different denominators. Report the unit, corpus
+/// and normalisation alongside each rate.</para>
 /// </summary>
 public static class CharacterErrorRate
 {

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Parakeet.Core.Audio;
 using Parakeet.Core.Segmentation;
@@ -181,7 +180,7 @@ public abstract class SegmentingTranscriptionEngine : ITranscriptionEngine
         // Includes any resampling performed by the adapter on the segmented audio.
         var decodeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var decoded = await DecodeAsync(snapshot, options, ct).ConfigureAwait(false);
-        LastDecodeDuration = (LastDecodeDuration ?? TimeSpan.Zero) + System.Diagnostics.Stopwatch.GetElapsedTime(decodeStarted);
+        LastDecodeDuration += System.Diagnostics.Stopwatch.GetElapsedTime(decodeStarted);
 
         if (decoded.Count != snapshot.Length)
         {

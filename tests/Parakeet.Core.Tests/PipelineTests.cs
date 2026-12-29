@@ -176,6 +176,8 @@ public class FakeEngineTests
         await using var engine = new FakeTranscriptionEngine();
 
         var document = await TranscriptionRunner.RunAsync(engine, audio);
+        Assert.True(document.Segments.Count >= 2);
+        Assert.All(document.Segments, segment => Assert.NotEmpty(segment.Words));
         var words = document.Segments.SelectMany(s => s.Words).ToList();
 
         for (var i = 1; i < words.Count; i++)
@@ -235,16 +237,9 @@ public class FakeEngineTests
 
         var reports = new List<TranscriptionProgress>();
         await TranscriptionRunner.RunAsync(
-            engine, audio, progress: new InlineProgress(reports.Add));
+            engine, audio, progress: new ImmediateProgress<TranscriptionProgress>(reports.Add));
 
         Assert.Contains(reports, r => r.Stage == TranscriptionStage.Decoding);
-    }
-
-    /// <summary>Progress&lt;T&gt; posts to a scheduler, so reports can arrive after the run
-    /// completes; reporting inline means the list is complete when RunAsync returns.</summary>
-    private sealed class InlineProgress(Action<TranscriptionProgress> handler) : IProgress<TranscriptionProgress>
-    {
-        public void Report(TranscriptionProgress value) => handler(value);
     }
 
     [Theory]
@@ -271,7 +266,7 @@ public class FakeEngineTests
         {
             VoiceActivity = VoiceActivityOptions.Disabled,
             MaxSegmentLength = TimeSpan.FromMilliseconds(300),
-        }, progress: new InlineProgress(progress.Add));
+        }, progress: new ImmediateProgress<TranscriptionProgress>(progress.Add));
 
         Assert.Equal(new[] { batchSize, 1 }, engine.BatchSizes);
         Assert.Equal(Enumerable.Range(0, batchSize + 1), document.Segments.Select(s => s.SourceSegmentIndex));
@@ -356,8 +351,9 @@ public class BatchRunnerTests
 
         var results = await runner.RunAsync([Job("a"), Job("b"), Job("c")], ct: cancellation.Token);
 
-        Assert.Equal(3, results.Count);
-        Assert.Equal(2, results.Count(r => r.State == JobState.Cancelled));
+        Assert.Equal(
+            [("a", JobState.Completed), ("b", JobState.Cancelled), ("c", JobState.Cancelled)],
+            results.Select(result => (result.Job.InputPath, result.State)));
     }
 }
 
@@ -384,9 +380,10 @@ public class TranscriptWriterTests
 
         var written = await TranscriptWriter.WriteAsync(document, job);
 
-        Assert.Equal(3, written.Count);
+        Assert.Equal(
+            new[] { "input.json", "input.srt", "input.txt" }.Select(name => Path.Combine(temp.Path, name)),
+            written.Order(StringComparer.Ordinal));
         Assert.All(written, path => Assert.True(File.Exists(path)));
-        Assert.Contains(written, p => p.EndsWith("input.srt", StringComparison.Ordinal));
     }
 
     [Fact]

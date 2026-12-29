@@ -15,19 +15,9 @@ namespace Parakeet.Core.Translation;
 /// Every one of them is caught here, once, in front of every caller.
 /// </para>
 /// <para>
-/// <b>The unit of translation is the sentence, since 2026-08-23.</b> Until that day the translator
-/// was given the recogniser's segments, and on audio cut at the thirty-second cap a segment held
-/// nine sentences, so the English came back as one string per segment with no word timings and
-/// nothing to cut it by — the Ask tab read the transcript by the sentence and the English by the
-/// segment, and a documentary's three German lines at 02:43, 02:48 and 02:53 were one English line
-/// at 02:43. Now the source is split with <see cref="SentenceSplitter"/> first — the same cut the
-/// transcript's lines are made with, on the word timings the model reported — and the translator
-/// sees one request per sentence. Each English segment keeps its sentence's start and end, its
-/// source index and its speaker, and the checks below hold per sentence exactly as they held per
-/// segment. A segment the splitter leaves whole — one sentence, no words, words that do not
-/// reproduce the text — is translated as before. <see cref="Units"/> is that split, exposed so a
-/// caller that compares the source against the English compares the units that were actually
-/// paired. What it costs and what it has not been measured on is in <c>docs/UNPROVEN.md</c>.
+/// <see cref="SentenceSplitter"/> uses measured word timings to produce source units where possible.
+/// A segment with no trusted sentence split remains whole. Each English unit keeps its source
+/// timing, index and speaker. <see cref="Units"/> exposes the corresponding source units in order.
 /// </para>
 /// </remarks>
 public static class TranscriptTranslation
@@ -110,8 +100,6 @@ public static class TranscriptTranslation
             // where that answer exists.
             TranslationBackend = capabilities.Backend,
 
-            // And the search, for the reason the capability gives: the graphs are pinned and the
-            // search is not, and until 2026-08-22 no transcript carried it.
             TranslationDecode = capabilities.DecodeDescription,
         };
     }

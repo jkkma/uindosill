@@ -20,15 +20,15 @@ public class AskRoutingRegressionTests
 
         // This fake echoes the source and cannot answer who acted. Start with an explicit
         // speaker so this test isolates how the follow-up ranks that voice's new evidence.
-        await Ask(chat, "What did Maria say about the budget?");
-        await Ask(chat, "What did she say about pricing?");
+        await AskChatTests.AskAsync(chat, "What did Maria say about the budget?");
+        await AskChatTests.AskAsync(chat, "What did she say about pricing?");
         var topical = provider.LastCreated!.LastRequest!;
         Assert.Equal("What did she say about pricing?", topical.Question);
         Assert.Equal("Maria", topical.PreviousTurn?.Speaker);
         Assert.Contains(topical.Evidence, window => window.CitationId == "S13");
 
-        await Ask(chat, "What did Maria say about the budget?");
-        await Ask(chat, "What else did they say?");
+        await AskChatTests.AskAsync(chat, "What did Maria say about the budget?");
+        await AskChatTests.AskAsync(chat, "What else did they say?");
         var more = provider.LastCreated!.LastRequest!;
         Assert.Equal("What else did they say?", more.Question);
         Assert.Equal(["S1", "S13"], more.Evidence.Select(window => window.CitationId));
@@ -40,7 +40,7 @@ public class AskRoutingRegressionTests
         var (chat, provider) = Open("en", Segment(0, "Budget."),
             Segment(240, "Budget proposal due tomorrow."), Segment(600, "The meeting ended."));
 
-        await Ask(chat, "What did they say about the budget?");
+        await AskChatTests.AskAsync(chat, "What did they say about the budget?");
 
         Assert.Equal(["S1", "S2"], provider.LastCreated!.LastRequest!.Evidence.Select(window => window.CitationId));
     }
@@ -53,16 +53,16 @@ public class AskRoutingRegressionTests
 
         foreach (var question in new[] { "And what are the main topics?", "And what did they decide?" })
         {
-            await Ask(chat, "What did Maria say about the budget?");
-            await Ask(chat, question);
+            await AskChatTests.AskAsync(chat, "What did Maria say about the budget?");
+            await AskChatTests.AskAsync(chat, question);
             var request = provider.LastCreated!.LastRequest!;
             Assert.Equal(AnswerMode.WholeTranscript, request.Mode);
             Assert.Null(request.PreviousTurn);
             Assert.Equal(3, request.Evidence.Count);
         }
 
-        await Ask(chat, "What did Maria say about the budget?");
-        await Ask(chat, "And why is that?");
+        await AskChatTests.AskAsync(chat, "What did Maria say about the budget?");
+        await AskChatTests.AskAsync(chat, "And why is that?");
         Assert.Equal(AnswerMode.Retrieval, provider.LastCreated!.LastRequest!.Mode);
         Assert.NotNull(provider.LastCreated!.LastRequest!.PreviousTurn);
     }
@@ -85,7 +85,7 @@ public class AskRoutingRegressionTests
     {
         var (chat, provider) = Open(language, Segment(0, "We came up with that plan last week."), Segment(600, relevant));
 
-        await Ask(chat, question);
+        await AskChatTests.AskAsync(chat, question);
 
         var request = provider.LastCreated!.LastRequest!;
         Assert.Equal(mode, request.Mode);
@@ -106,8 +106,8 @@ public class AskRoutingRegressionTests
         var (chat, provider) = Open("en", Segment(0, "I approved the budget.", "Bob"),
             Segment(600, "I rescheduled the launch.", "Bob"),
             Segment(1200, "We changed the travel policy.", "Maria"));
-        await Ask(chat, "What did Bob say about the budget?");
-        await Ask(chat, question);
+        await AskChatTests.AskAsync(chat, "What did Bob say about the budget?");
+        await AskChatTests.AskAsync(chat, question);
 
         var request = provider.LastCreated!.LastRequest!;
         Assert.Equal(question, request.Question);
@@ -122,7 +122,7 @@ public class AskRoutingRegressionTests
     {
         var (chat, provider) = Open("en", Segment(0, "The budget was approved."),
             Segment(600, "Maria will send the approval Friday."));
-        await Ask(chat, "What was the deadline?");
+        await AskChatTests.AskAsync(chat, "What was the deadline?");
         var entry = Assert.Single(chat.Entries);
         Assert.True(entry.Abstained);
         Assert.Equal(0, provider.Created);
@@ -157,23 +157,17 @@ public class AskRoutingRegressionTests
         }, source: original);
         chat.SetRecording(job);
 
-        await Ask(chat, "¿Cuál fue el presupuesto?");
+        await AskChatTests.AskAsync(chat, "¿Cuál fue el presupuesto?");
         Assert.Contains("English translation", Assert.Single(chat.Entries).AbstainedText, StringComparison.Ordinal);
         chat.UseOriginalTranscript = true;
         Assert.Empty(chat.Entries);
         Assert.Contains("evidence transcript changed", chat.ConversationNotice, StringComparison.Ordinal);
 
-        await Ask(chat, "¿Cuál fue el presupuesto?");
+        await AskChatTests.AskAsync(chat, "¿Cuál fue el presupuesto?");
         var request = provider.LastCreated!.LastRequest!;
         Assert.Equal("es", request.Language);
         Assert.False(request.Transcript.IsTranslated);
         Assert.Contains("presupuesto", Assert.Single(request.Evidence).Text, StringComparison.Ordinal);
-    }
-
-    private static Task Ask(AskChatViewModel chat, string question)
-    {
-        chat.QuestionText = question;
-        return chat.AskCommand.ExecuteAsync(null);
     }
 
     private static (AskChatViewModel Chat, FakeAnswerEngineProvider Provider) Open(string language, params TranscriptSegment[] segments)

@@ -76,25 +76,7 @@ Set-StrictMode -Version Latest
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 [Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::InvariantCulture
 
-# ── the alignment, shared with the product ──────────────────────────────────────────────────────
-#
-# One implementation, tested in tests/Parakeet.Core.Tests, used by the CLI's `wer` command and by
-# this script and word-distance.ps1. Those two source files are written to compile standalone —
-# BCL only, nothing else from Parakeet.Core — precisely so this works. Add-Type refuses to load a
-# type name twice into one session, which is what the catch is for; the cost is that a session
-# that has already loaded the types keeps the version it loaded first.
-
-$textSources = @('WordAlignment.cs', 'TranscriptNormalizer.cs') |
-    ForEach-Object { Join-Path $PSScriptRoot '..' 'src' 'Parakeet.Core' 'Text' $_ }
-foreach ($source in $textSources) {
-    if (-not (Test-Path -LiteralPath $source)) { throw "Alignment source not found: $source" }
-}
-try {
-    Add-Type -Path $textSources -ErrorAction Stop | Out-Null
-}
-catch {
-    if (-not ('Parakeet.Core.Text.WordAlignment' -as [type])) { throw }
-}
+. (Join-Path $PSScriptRoot 'text-alignment.ps1')
 
 function Read-Transcript {
     param([string] $Path)
@@ -106,14 +88,12 @@ function Read-Transcript {
     $document = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
 
     $words = [Collections.Generic.List[object]]::new()
-    $segmentIndex = 0
     foreach ($segment in @($document.segments)) {
         if ($segment.PSObject.Properties.Name -contains 'words') {
             foreach ($word in @($segment.words)) {
                 $confidence = $null
                 if ($word.PSObject.Properties.Name -contains 'conf') { $confidence = [double] $word.conf }
                 $words.Add([PSCustomObject]@{
-                    Segment    = $segmentIndex
                     Text       = [string] $word.w
                     Start      = [double] $word.start
                     End        = [double] $word.end
@@ -121,7 +101,6 @@ function Read-Transcript {
                 })
             }
         }
-        $segmentIndex++
     }
 
     $backend = '(not recorded)'
@@ -213,7 +192,7 @@ $normalisedEdits = [Parakeet.Core.Text.WordAlignment]::Distance($leftNormalised,
 
 $tokenDiffs = [Collections.Generic.List[object]]::new()
 $timeDiffs = [Collections.Generic.List[object]]::new()
-$confDiffs = [Collections.Generic.List[object]]::new()
+$confidenceDifferences = 0
 $largestTimeMove = 0.0
 $largestConfMove = 0.0
 $confDeltaSum = 0.0
@@ -270,13 +249,7 @@ foreach ($op in $ops) {
 
     $confDelta = [Math]::Abs($a.Confidence - $b.Confidence)
     if ($confDelta -gt $ConfidenceEpsilon) {
-        $confDiffs.Add([PSCustomObject]@{
-            Index     = $op.ReferenceIndex
-            Word      = $a.Text
-            Reference = $a.Confidence
-            Candidate = $b.Confidence
-            Delta     = $confDelta
-        })
+        $confidenceDifferences++
         $confDeltaSum += $confDelta
         if ($confDelta -gt $largestConfMove) { $largestConfMove = $confDelta }
     }
@@ -295,11 +268,11 @@ Write-Host ("word edits, normalised : {0} of {1:N0} ({2:F3}%) — case and punct
     $normalisedEdits, $leftNormalised.Count, (100.0 * $normalisedEdits / $normalisedCount))
 Write-Host ("timestamps differing   : {0} of {1:N0} aligned pairs, largest {2:N3} s" -f $timeDiffs.Count, $alignedPairs, $largestTimeMove)
 
-if ($confDiffs.Count -gt 0) {
+if ($confidenceDifferences -gt 0) {
     # The mean is over the words that actually differ, which is what makes it a description of the
     # disagreement rather than a number diluted by every word the two runs agreed on exactly.
     Write-Host ("confidences differing  : {0} of {1:N0} aligned pairs, mean delta {2:N4}, maximum {3:N4}" -f `
-        $confDiffs.Count, $alignedPairs, ($confDeltaSum / $confDiffs.Count), $largestConfMove)
+        $confidenceDifferences, $alignedPairs, ($confDeltaSum / $confidenceDifferences), $largestConfMove)
 }
 else {
     Write-Host ("confidences differing  : 0 of {0:N0} aligned pairs" -f $alignedPairs)
@@ -366,7 +339,7 @@ else {
 
 Write-Heading 'verdict'
 
-if ($segmentCountMatches -and $boundaryDiffs -eq 0 -and $summary.Edits -eq 0 -and $timeDiffs.Count -eq 0 -and $confDiffs.Count -eq 0 -and $missingConfidence -eq 0 -and $textIdentical) {
+if ($segmentCountMatches -and $boundaryDiffs -eq 0 -and $summary.Edits -eq 0 -and $timeDiffs.Count -eq 0 -and $confidenceDifferences -eq 0 -and $missingConfidence -eq 0 -and $textIdentical) {
     Write-Host 'The two transcripts are identical.' -ForegroundColor Green
 }
 elseif ($summary.Edits -eq 0 -and $textIdentical) {

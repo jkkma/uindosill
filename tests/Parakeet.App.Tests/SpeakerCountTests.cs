@@ -3,7 +3,6 @@ using Parakeet.App.ViewModels;
 using Parakeet.Audio;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.App.Tests;
@@ -38,15 +37,8 @@ public class SpeakerCountTests
     private static (TranscribeViewModel ViewModel, string Directory) Create(
         FakeSpeakerLabellerOptions speakers)
     {
-        var directory = TestTemp.NewDirectory("uindosill-spk");
-        var main = new MainWindowViewModel(
-            new FakeEngineProvider(speakers: speakers), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        main.Transcribe.OutputDirectory = directory;
-
-        main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor })
-            .GetAwaiter().GetResult();
-
-        return (main.Transcribe, directory);
+        var (_, viewModel, directory) = TranscribeTestFixture.Create("uindosill-spk", () => new FakeEngineProvider(speakers: speakers));
+        return (viewModel, directory);
     }
 
     /// <summary>
@@ -120,25 +112,22 @@ public class SpeakerCountTests
         Assert.Contains("folded down to 2 afterwards", viewModel.SpeakerCountHint, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task WithoutACountTheBatchRunsAndTheModelDecides()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(30)]
+    public async Task ABlankCountUsesTheModelEstimateWithoutAWarning(int? reliableMinutes)
     {
-        // **This refused to start until 2026-08-28, and the refusal was the retired model's.** It
-        // was argued from a fifty-minute bound past which that model's estimate drifted; the figure
-        // went to attic/ with the model, and the labeller that ships declares no bound and no cap.
-        // The count never reaches the clustering in either case, so requiring it did not steer the
-        // model — it forced a fold, and below the true count a fold merges two real people.
-        var (viewModel, directory) = Create(OverSegmenting);
+        var bound = reliableMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : (TimeSpan?)null;
+        var (viewModel, directory) = Create(OverSegmenting with { ReliableUpTo = bound });
         viewModel.AddFiles([WriteWav(directory, "a.wav")]);
         SelectTextAndTurns(viewModel);
         viewModel.LabelSpeakers = true;
 
         await viewModel.StartCommand.ExecuteAsync(null);
 
-        // It runs, and what comes back is the model's own estimate — four, unfolded, because
-        // nothing asked for fewer.
         Assert.Equal(JobState.Completed, viewModel.Jobs[0].State);
         Assert.DoesNotContain("needs to know how many", viewModel.StatusMessage, StringComparison.Ordinal);
+        Assert.Null(viewModel.SpeakerDurationWarning);
 
         viewModel.SelectedJob = viewModel.Jobs[0];
         await viewModel.ExportFilesCommand.ExecuteAsync(null);
@@ -364,35 +353,6 @@ public class SpeakerCountTests
     }
 
     [Fact]
-    public async Task InsideTheBoundABlankCountRuns()
-    {
-        // A bound is still a fact worth saying — a labeller that declares one gets the warning
-        // Inside the bound there is nothing to warn about and, since 2026-08-28, nothing to refuse
-        // either. The guard that stood here was about the opt-in rather than the bound, so a short
-        // queue was stopped by a rule whose evidence was a length none of its files reached.
-        // Past the bound is PastTheBoundTheBatchWarnsBesideTheQueueAndStillRuns' claim.
-        var (viewModel, directory) = Create(OverSegmenting with { ReliableUpTo = TimeSpan.FromMinutes(30) });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
-        SelectTextAndTurns(viewModel);
-        viewModel.LabelSpeakers = true;
-
-        await viewModel.StartCommand.ExecuteAsync(null);
-
-        Assert.Equal(JobState.Completed, viewModel.Jobs[0].State);
-        Assert.DoesNotContain("needs to know how many", viewModel.StatusMessage, StringComparison.Ordinal);
-
-        // The model's own estimate, unfolded, because nothing asked for fewer. That a number still
-        // folds is ACountTheLabellerCannotBeToldIsFoldedDownAfterwards' claim, not this one's —
-        // asserting it here would need a second run, and a finished job does not run again.
-        viewModel.SelectedJob = viewModel.Jobs[0];
-        await viewModel.ExportFilesCommand.ExecuteAsync(null);
-        Assert.Equal(4, SpeakersIn(Path.Combine(directory, "a.rttm")));
-
-        // Nothing queued is anywhere near thirty minutes, so there was never a warning here either.
-        Assert.Null(viewModel.SpeakerDurationWarning);
-    }
-
-    [Fact]
     public async Task ZeroSpeakersIsRefusedWithAReasonRatherThanThrownMidBatch()
     {
         var (viewModel, directory) = Create(OverSegmenting);
@@ -416,7 +376,7 @@ public class SpeakerCountTests
         viewModel.AddFiles([WriteWav(directory, "a.wav")]);
         SelectTextAndTurns(viewModel);
         viewModel.LabelSpeakers = true;
-        viewModel.SpeakerCount = 2;   // past the bound the batch will not start without one
+        viewModel.SpeakerCount = 2;
 
         await viewModel.StartCommand.ExecuteAsync(null);
 

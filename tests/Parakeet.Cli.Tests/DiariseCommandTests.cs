@@ -1,6 +1,5 @@
-using Parakeet.Audio;
+using System.Globalization;
 using Parakeet.Core.Diarisation;
-using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
 
@@ -20,59 +19,10 @@ namespace Parakeet.Cli.Tests;
 /// </remarks>
 public class DiariseCommandTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-diarise")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-diarise");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string WriteWav(string name, double seconds)
-        {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            const int Rate = 16_000;
-            var samples = new float[(int)(seconds * Rate)];
-            for (var i = 0; i < samples.Length; i++)
-            {
-                samples[i] = (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / Rate));
-            }
-
-            WavWriter.WriteFile(path, samples, Rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        public string WriteWav(string name, double seconds) =>
+            CliWavFixture.WriteTone(PrepareFilePath(name), seconds);
     }
 
     [Fact]
@@ -97,16 +47,19 @@ public class DiariseCommandTests
     [Fact]
     public async Task TheSummaryLineIsInvariantOnACommaDecimalMachine()
     {
-        // The outer string was invariant and the nested `$" over {d.TotalMinutes:F1} min"` inside
-        // one of its holes was not — a separate interpolated string, formatted in the current
-        // culture — so the line read "0.0 s of speech over 0,0 min" under es-PY until 2026-08-22.
-        // Green in CI either way; red on the maintainer's machine before the fix.
         using var harness = new Harness();
         var input = harness.WriteWav("meeting.wav", 12);
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("es-PY");
+            Assert.Equal(ExitCodes.Success, await harness.RunAsync("diarise", "--fake", input));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
 
-        var exit = await harness.RunAsync("diarise", "--fake", input);
-
-        Assert.Equal(ExitCodes.Success, exit);
         var summary = harness.Out.ToString();
         Assert.Matches(@"s of speech over \d+\.\d min, \d+\.\d s", summary);
         Assert.DoesNotMatch(@"\d,\d", summary);
@@ -163,8 +116,7 @@ public class DiariseCommandTests
         Assert.Equal(ExitCodes.Success, await harness.RunAsync("diarise", "--fake", input));
 
         var speakers = SpeakerTurns.Speakers(RttmFile.Parse(File.ReadAllText(Path.ChangeExtension(input, ".rttm"))).Turns);
-        Assert.All(speakers, s => Assert.StartsWith("SPEAKER_", s, StringComparison.Ordinal));
-        Assert.DoesNotContain(speakers, s => s.StartsWith("Speaker ", StringComparison.Ordinal));
+        Assert.Equal(["SPEAKER_00", "SPEAKER_01"], speakers);
     }
 
     [Fact]
@@ -257,9 +209,14 @@ public class DiariseCommandTests
         var input = harness.WriteWav("call.wav", 4);
 
         Assert.Equal(ExitCodes.Success, await harness.RunAsync("diarise", "--fake", input));
+        var output = Path.ChangeExtension(input, ".rttm");
+        var first = await File.ReadAllTextAsync(output);
+        Assert.NotEmpty(first);
+        await File.WriteAllTextAsync(output, "stale output");
+
         Assert.Equal(ExitCodes.Success, await harness.RunAsync("diarise", "--fake", input));
 
-        Assert.True(File.Exists(Path.ChangeExtension(input, ".rttm")));
+        Assert.Equal(first, await File.ReadAllTextAsync(output));
     }
 
     [Fact]
@@ -298,18 +255,32 @@ public class DiariseCommandTests
     }
 
     [Fact]
-    public async Task ASpeakerCountTheLabellerCannotHonourIsReportedAsIgnored()
+    public async Task AFixedSpeakerCountTheLabellerSupportsNeedsNoWarning()
     {
-        // The seam's capabilities are the caller's to honour. The real diariser estimates the count
-        // and cannot be told it, so a value silently dropped would look like it had been applied.
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav", 6);
+        var input = harness.WriteWav("call.wav", 12);
 
         Assert.Equal(ExitCodes.Success, await harness.RunAsync("diarise", "--fake", "--speaker-count", "3", input));
 
-        // The canned labeller does honour a count, so nothing is reported for it — which is the
-        // other half of the contract, and the half that would break if the warning were unconditional.
-        Assert.DoesNotContain("is ignored", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("estimates the count", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("WARNING:", harness.Error.ToString(), StringComparison.Ordinal);
+        var turns = RttmFile.Parse(await File.ReadAllTextAsync(Path.ChangeExtension(input, ".rttm"))).Turns;
+        Assert.Equal(["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"], SpeakerTurns.Speakers(turns));
+    }
+
+    [Fact]
+    public async Task AnEstimatedSpeakerCountReportsTheFoldAndTheLabellersCap()
+    {
+        using var harness = new Harness();
+        await using var labeller = await LabellerFactory.CreateAsync(
+            harness.Context, new LabellerRequest { Fake = true }, new SpeakerLabellingOptions { SpeakerCount = 3 },
+            fakeOptions: new FakeSpeakerLabellerOptions { SupportsFixedSpeakerCount = false, MaxSpeakers = 2 });
+
+        var warning = harness.Error.ToString();
+        Assert.Contains("--speaker-count 3: this labeller estimates the count itself", warning, StringComparison.Ordinal);
+        Assert.Contains("labels are folded down to 3 afterwards", warning, StringComparison.Ordinal);
+        Assert.Contains("WARNING:", warning, StringComparison.Ordinal);
+        Assert.Contains("can tell apart at most 2", warning, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -83,9 +83,7 @@ function Get-CapsuleDistance(
     $wx = $px - $ax; $wy = $py - $ay
     $lengthSquared = ($vx * $vx) + ($vy * $vy)
 
-    $t = if ($lengthSquared -le 0.0) { 0.0 } else {
-        [math]::Min(1.0, [math]::Max(0.0, (($wx * $vx) + ($wy * $vy)) / $lengthSquared))
-    }
+    $t = [math]::Min(1.0, [math]::Max(0.0, (($wx * $vx) + ($wy * $vy)) / $lengthSquared))
 
     $dx = $wx - ($vx * $t)
     $dy = $wy - ($vy * $t)
@@ -97,11 +95,10 @@ function Get-Coverage([double] $distance) {
     return [math]::Min(1.0, [math]::Max(0.0, 0.5 - $distance))
 }
 
-function New-BadgeBitmap([int] $size, [bool] $opaqueGround) {
+function New-BadgeBitmap([int] $size) {
     <#
         RGBA bytes, row-major, for one square rendering of the badge at $size pixels.
-        $opaqueGround paints the page colour behind it — wanted for the splash, not for an icon,
-        whose corners have to be transparent or the taskbar draws a white tile.
+        Transparent corners let the taskbar draw the badge without a white tile.
     #>
     $pixels = New-Object 'byte[]' ($size * $size * 4)
     $scale = $size / $badgeUnits
@@ -150,24 +147,14 @@ function New-BadgeBitmap([int] $size, [bool] $opaqueGround) {
             $fill = if ($onLeft) { $matcha100 } else { $taro100 }
             $ink  = if ($onLeft) { $matcha700 } else { $taro700 }
 
-            # Composite: ink over fill over (page or nothing).
-            $baseAlpha = if ($opaqueGround) { 1.0 } else { $squareCoverage }
-            $baseColour = if ($opaqueGround) {
-                @(
-                    ($ground[0] * (1.0 - $squareCoverage)) + ($fill[0] * $squareCoverage)
-                    ($ground[1] * (1.0 - $squareCoverage)) + ($fill[1] * $squareCoverage)
-                    ($ground[2] * (1.0 - $squareCoverage)) + ($fill[2] * $squareCoverage)
-                )
-            } else { @([double]$fill[0], [double]$fill[1], [double]$fill[2]) }
-
             # The glyph never paints outside the square: a round cap that overhangs the corner
             # radius would otherwise leave ink floating beside the badge.
             $inkCoverage = $glyphCoverage * $squareCoverage
-            $alpha = [math]::Min(1.0, $baseAlpha + ($inkCoverage * (1.0 - $baseAlpha)))
+            $alpha = [math]::Min(1.0, $squareCoverage + ($inkCoverage * (1.0 - $squareCoverage)))
 
-            $r = ($baseColour[0] * (1.0 - $inkCoverage)) + ($ink[0] * $inkCoverage)
-            $g = ($baseColour[1] * (1.0 - $inkCoverage)) + ($ink[1] * $inkCoverage)
-            $b = ($baseColour[2] * (1.0 - $inkCoverage)) + ($ink[2] * $inkCoverage)
+            $r = ([double] $fill[0] * (1.0 - $inkCoverage)) + ($ink[0] * $inkCoverage)
+            $g = ([double] $fill[1] * (1.0 - $inkCoverage)) + ($ink[1] * $inkCoverage)
+            $b = ([double] $fill[2] * (1.0 - $inkCoverage)) + ($ink[2] * $inkCoverage)
 
             $offset = (($y * $size) + $x) * 4
             $pixels[$offset]     = [byte][math]::Round([math]::Min(255.0, [math]::Max(0.0, $r)))
@@ -256,7 +243,7 @@ Write-Host 'Rendering the badge:' -ForegroundColor Cyan
 $frames = @()
 foreach ($size in $sizes) {
     Write-Host "   ${size}x${size}"
-    $frames += ,(ConvertTo-Png (New-BadgeBitmap $size $false) $size $size)
+    $frames += ,(ConvertTo-Png (New-BadgeBitmap $size) $size $size)
 }
 
 $directory = New-Object System.Collections.Generic.List[byte]
@@ -299,7 +286,7 @@ $splashHeight = 220
 $markSize = 96
 
 Write-Host 'Rendering the installer splash:' -ForegroundColor Cyan
-$mark = New-BadgeBitmap $markSize $false
+$mark = New-BadgeBitmap $markSize
 
 $splash = New-Object 'byte[]' ($splashWidth * $splashHeight * 4)
 for ($i = 0; $i -lt ($splashWidth * $splashHeight); $i++) {

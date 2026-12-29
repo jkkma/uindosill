@@ -4,12 +4,8 @@ namespace Parakeet.Core.Formatting;
 
 /// <summary>How every text file this product writes is encoded: UTF-8, no byte order mark.</summary>
 /// <remarks>
-/// Named once and shared, because the encoding is a property of the output rather than of whichever
-/// call happens to write it. <c>File.WriteAllText</c> with no encoding argument already writes UTF-8
-/// without a mark, so a caller that says nothing is correct by default and a caller that spells the
-/// encoding out as <c>Encoding.UTF8</c> — which emits one — is not. That difference is invisible: a
-/// mark does not show in a diff, in a terminal, or in the string a formatter returns, and most
-/// readers strip it silently, so the one format it breaks breaks alone and late.
+/// File.WriteAllText defaults to UTF-8 without a byte order mark. Passing Encoding.UTF8 explicitly
+/// writes a mark, so writers that supply an encoding share this no-BOM instance.
 /// <para>
 /// RTTM is that format. Its first field is a record type, and NIST md-eval and pyannote both compare
 /// it to the literal <c>SPEAKER</c>; behind a mark it matches nothing, and a reader whose tolerance
@@ -26,11 +22,6 @@ public static class TextOutput
     /// Writes beside the final name and moves into place, so a write that stops — cancelled, or
     /// the disk filling — leaves nothing under the final name.
     /// </summary>
-    /// <remarks>
-    /// Until 2026-08-22 the content went straight to the final name with a cancellable write, and a
-    /// Ctrl-C mid-write left a truncated transcript that the Rename policy then treated as a finished
-    /// one and wrote the next run beside.
-    /// </remarks>
     public static async Task WriteAtomicallyAsync(string path, string content, bool overwrite, CancellationToken ct)
     {
         // The directory keeps the final move on one volume. A unique, exclusively created file

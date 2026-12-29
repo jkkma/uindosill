@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
 
@@ -17,53 +16,13 @@ namespace Parakeet.Cli.Tests;
 /// </remarks>
 public sealed class TranslateVerbTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-translate-verb")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-translate-verb");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
         public string Write(string name, params string[] lines)
         {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var path = PrepareFilePath(name);
             File.WriteAllLines(path, lines);
             return path;
-        }
-
-        public string Path_(string name) => Path.Combine(Directory, name);
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
         }
     }
 
@@ -392,21 +351,18 @@ public sealed class TranslateVerbTests
         // ship reads it. Saying so is the same shape as the diariser being told a speaker count it
         // cannot use: a lever that silently does nothing is worse than no lever.
         using var harness = new Harness();
-        var input = harness.Write("call.txt", "Hola.");
 
-        // Through transcribe, which is where the option lives; the fake engine keeps it audio-free.
+        // Disable VAD so the fake engine sends a segment to the translator even for silence.
         var wav = Path.Combine(harness.Directory, "call.wav");
         Parakeet.Audio.WavWriter.WriteFile(wav, new float[16_000 * 2], 16_000);
 
-        var exit = await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", contextSegments, wav);
+        var exit = await harness.RunAsync("transcribe", "--fake", "--no-vad", "--translate", "--context-segments", contextSegments, wav);
 
         Assert.Equal(ExitCodes.Success, exit);
 
         var error = harness.Error.ToString();
         Assert.Contains($"--context-segments {contextSegments}", error, StringComparison.Ordinal);
         Assert.Contains("is ignored", error, StringComparison.Ordinal);
-
-        Assert.NotNull(input);
     }
 
     private sealed class ReversedTranslator : ITranscriptTranslator

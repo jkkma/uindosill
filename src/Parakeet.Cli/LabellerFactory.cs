@@ -23,12 +23,7 @@ internal sealed record LabellerRequest
     public ComputeBackend? RegistrationBackend { get; init; }
     public bool DisableVulkanBFloat16 { get; init; } = true;
 
-    /// <summary>
-    /// The device or ONNX provider, or null for <c>auto</c>. Since 2026-08-28 <c>auto</c> elects
-    /// <c>cuda</c> where this environment's torch can reach it and the cpu otherwise, so it is no
-    /// longer a synonym for the cpu — the shipped bundle pins the CPU torch build, which is why it
-    /// still resolves that way on an installed copy.
-    /// </summary>
+    /// <summary>Backend or provider for the selected diariser, with null selecting it automatically.</summary>
     public string? Backend { get; init; }
 
     /// <summary>
@@ -56,17 +51,6 @@ internal sealed record LabellerRequest
 internal static class LabellerFactory
 {
     /// <summary>
-    /// Where <c>scripts/export-diariser-onnx.py</c> puts the derived graphs, relative to the model
-    /// directory. Must agree with <c>ONNX_SUBDIR</c> in the sidecar's <c>pyannote_engine.py</c>,
-    /// which is the side that actually loads them; this constant exists so the usage error can be
-    /// raised before a subprocess starts.
-    /// </summary>
-    private const string DiariserOnnxSubdirectory = "onnx";
-
-    /// <summary>The two graphs an ONNX provider needs, matching the sidecar's <c>ONNX_FILES</c>.</summary>
-    private static readonly string[] DiariserOnnxFiles = ["segmentation.onnx", "embedding.onnx"];
-
-    /// <summary>
     /// Builds the labeller and loads it, so that its capabilities are real before anything is said
     /// about them.
     /// </summary>
@@ -89,7 +73,8 @@ internal static class LabellerFactory
         CliContext context,
         LabellerRequest request,
         SpeakerLabellingOptions options,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        FakeSpeakerLabellerOptions? fakeOptions = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
@@ -100,7 +85,7 @@ internal static class LabellerFactory
         {
             context.WriteError(
                 "Using the canned speaker labeller: the second pass over the audio is real, the speakers are not.");
-            labeller = new FakeSpeakerLabeller();
+            labeller = new FakeSpeakerLabeller(fakeOptions);
         }
         else
         {
@@ -140,28 +125,7 @@ internal static class LabellerFactory
             context.WriteError($"Diarisation: {loaded.ModelId} on {actual}{device} (requested {asked}).");
         }
 
-        // **Four warnings stood here and went with the diariser on 2026-08-27.** Three quoted AMI
-        // figures at a backend — cuda's 16.10% and DirectML's 53.15% against the CPU's 16.33% — and
-        // one reported a failed or unrun parity check. Every one of those numbers was measured on
-        // the ONNX diariser now in `attic/sortformer/`, and they describe neither this pipeline nor
-        // its graphs. There is nothing measured left to warn about, so nothing is said.
-        //
-        // **A second path exists again as of 2026-08-28**, and it still earns no warning here. The
-        // ONNX export agreed with the torch pipeline exactly on the one recording it has been run
-        // against — 59 of 59 turns, identical speakers, max |Δ| 0.000 s on both boundaries — but
-        // one five-minute clip is not a corpus and no DER has been scored on either route.
-        // `docs/UNPROVEN.md` is where that stays visible.
-        //
-        // **That silence is weaker than the silence it replaces, and the difference matters.** The
-        // old code said nothing for cpu and webgpu because both had been *measured* to reproduce the
-        // published figure. Nothing here has been measured at all. `docs/UNPROVEN.md` is where that
-        // stays visible; a warning on every run would be this project asserting a doubt it has not
-        // earned either, and the honest place for an unmeasured engine is the record, not stderr.
-
-        // **`auto` tried something better first and it did not build.** Not an accuracy warning —
-        // the paragraph above is why there is none of those — but a fact about which arithmetic unit
-        // ran, said once, with the reason. Diarisation at CPU speed on a machine with a GPU is a
-        // question until somebody reads why, and this is the only place the answer exists.
+        // Report automatic provider fallback. Accuracy measurements are tracked in docs/UNPROVEN.md.
         if (labeller is SidecarSpeakerLabeller { FellBackFrom.Count: > 0 } sidecarLabeller)
         {
             context.WriteError(DescribeProviderFallback(
@@ -179,12 +143,7 @@ internal static class LabellerFactory
                 "If it finds that many or fewer, nothing is merged.");
         }
 
-        // The second, and the one that changes what a user does next. The line above promises a fold
-        // down to the count, and for a count above a labeller's cap that promise cannot be kept —
-        // there would be nothing to fold, and nothing said would tell the user the number was never
-        // on offer. **Dormant since 2026-08-27**, because the diariser that had a cap is in the
-        // attic and this one reports none; kept because the promise above is still made and a
-        // capped labeller is what would make it false again.
+        // A model's speaker cap can make the requested count impossible even with folding.
         if (SpeakerLabelling.DescribeUnreachableCount(labeller.Capabilities, options.SpeakerCount) is { } unreachable)
         {
             context.WriteError($"WARNING: {unreachable}");
@@ -205,26 +164,7 @@ internal static class LabellerFactory
         return $"{backendOption} auto passed over {string.Join("; ", rejected)}: {stages}.";
     }
 
-    /// <summary>
-    /// Which torch device the diariser is allowed to use, from what the user asked for.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>A device rather than an execution provider, since 2026-08-27.</b> This was a whitelist
-    /// over ONNX Runtime providers, and it was a whitelist rather than a passthrough because of a
-    /// measurement: DirectML at ONNX Runtime's default settings scored <b>53.15%</b> DER on AMI test
-    /// against the CPU's 16.33%, at 13x the speed, while emitting entirely plausible speaker turns.
-    /// That finding belongs to the graph it was taken on, which is in <c>attic/sortformer/</c>.
-    /// </para>
-    /// <para>
-    /// The diariser's pipeline is torch. <c>auto</c> is the CPU — the bundled torch is the CPU
-    /// build — and <c>cuda</c> is reachable by name on a machine whose torch has it. ONNX
-    /// Runtime's provider names are resolved here and checked above, where the model directory is
-    /// known: since 2026-08-28 the two neural stages have an ONNX export, so <c>webgpu</c> and
-    /// <c>dml</c> select something when the graphs are present and are refused by name when they
-    /// are not.
-    /// </para>
-    /// </remarks>
+    /// <summary>Normalize the torch device and ONNX embedding provider names.</summary>
     private static string ResolveBackend(LabellerRequest request)
     {
         if (request.Backend is not { Length: > 0 } asked)
@@ -237,11 +177,7 @@ internal static class LabellerFactory
         {
             "auto" or "cpu" or "cuda" => backend,
 
-            // Passed through to the guard in CreateAsync, which is where the sentence explaining
-            // that there is no graph for them to select lives. Recognised here rather than falling
-            // into the unknown-backend arm below, because "unknown backend 'webgpu'" is a worse
-            // answer than naming the graphs the export would have produced. Whether they exist is
-            // a property of the install, not of the spelling, so it is decided in CreateAsync.
+            // Recognize these names so the model-specific missing-graph error can explain the remedy.
             "webgpu" => "webgpu",
             "dml" or "directml" => "dml",
 
@@ -256,21 +192,14 @@ internal static class LabellerFactory
     {
         var provider = ResolveBackend(request);
 
-        // **ONNX Runtime's execution providers name something here as of 2026-08-28, and only
-        // when the derived graphs exist.** The pipeline is still torch — the featuriser, the
-        // powerset decoding, the PLDA and the VBx clustering all are — but its two neural
-        // stages have an ONNX export (`scripts/export-diariser-onnx.py`), and with it a
-        // provider has a graph to run. Without it there is still nothing to select, so the
-        // refusal stays for that case and says which files are missing rather than what the
-        // engine is.
-        //
+        // WebGPU and DirectML need the ONNX export for speaker embedding.
         // Checked here rather than only in the sidecar — which must check too, since nothing
         // stops another host asking — because this costs no subprocess and produces a usage
         // error with a usage exit code, which is what an unbuilt route deserves.
         if (provider is "webgpu" or "dml")
         {
-            var graphs = Path.Combine(path, DiariserOnnxSubdirectory);
-            var missing = DiariserOnnxFiles
+            var graphs = DiariserGraphs.DirectoryFor(path);
+            var missing = DiariserGraphs.FileNames
                 .Where(name => !File.Exists(Path.Combine(graphs, name)))
                 .ToArray();
             if (missing.Length > 0)
@@ -338,14 +267,7 @@ internal static class LabellerFactory
         }
         else
         {
-            // **Resolved over what is installed, not over the catalogue**, and that is worth keeping
-            // now that one entry labels speakers rather than two. Counting catalogue entries would
-            // make `--speakers` start failing on every machine the moment a second entry is added,
-            // including machines with only one installed — which is exactly the trap this avoided
-            // when the second entry arrived, and would spring again on a third.
-            //
-            // The `> 1` arm below is therefore unreachable against today's catalogue and is kept
-            // deliberately: it is a guard over what a machine has, not over what this build ships.
+            // Only installations count when deciding whether the user must pick a model.
             var installed = context.Catalog.DiarisationModels
                 .Where(m => Exists(context.Store.PathFor(m)))
                 .ToList();
@@ -378,11 +300,5 @@ internal static class LabellerFactory
     /// <summary>
     /// Whether a resolved model path is there — as a file or as a directory.
     /// </summary>
-    /// <remarks>
-    /// A bare <see cref="File.Exists(string)"/> was right while every diariser was one <c>.onnx</c>
-    /// file. The diariser installs a directory now — five files, in subdirectories — and against one
-    /// of those the file check answers "not installed" about weights that are sitting on the disk.
-    /// Both are still accepted because the ASR and translation entries are single files.
-    /// </remarks>
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 }

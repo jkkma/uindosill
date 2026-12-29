@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Parakeet.Core.Formatting;
-using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.Cli.Tests;
@@ -26,53 +25,7 @@ public partial class FindCommandTests
         string? Speaker,
         string Text);
 
-    private sealed class Harness : IDisposable
-    {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-find");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string Write(string name, string content)
-        {
-            var path = Path.Combine(Directory, name);
-            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, content);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
-    }
+    private sealed class Harness() : CliHarness("uindosill-find") { }
 
     [GeneratedRegex(@"\[[0-9]{2,}:[0-5][0-9]:[0-5][0-9]\]")]
     private static partial Regex ClockPattern();
@@ -131,7 +84,7 @@ public partial class FindCommandTests
     private static async Task<int[]> JsonMatchIndicesAsync(string transcriptJson, string query)
     {
         using var harness = new Harness();
-        var path = harness.Write("transcript.json", transcriptJson);
+        var path = harness.WriteText("transcript.json", transcriptJson);
         var exit = await harness.RunAsync("find", path, "--query", query, "--json");
 
         Assert.True(
@@ -175,7 +128,7 @@ public partial class FindCommandTests
     public async Task TextOutputPrintsOneTimestampedResultPerMatchingSegmentInSourceOrder()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("call.json", Transcript(
+        var transcript = harness.WriteText("call.json", Transcript(
             new(0, 2, "Open the pod bay doors."),
             new(1.25, 2.5, "I'm afraid I can't do that.", "Alice"),
             new(60, 65, "The pod is sealed.", "Bob"),
@@ -211,7 +164,7 @@ public partial class FindCommandTests
     public async Task TextOutputUsesTheProjectClockAndSpeakerOnlyWhenPresent()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("timed.json", Transcript(
+        var transcript = harness.WriteText("timed.json", Transcript(
             new(1.25, 2.5, "The signal fires at dawn."),
             new(3723.5, 3724.75, "The signal fades at dusk.", "Speaker 2")));
 
@@ -234,7 +187,7 @@ public partial class FindCommandTests
     public async Task JsonOutputCarriesZeroBasedIndexesSecondsSpeakerAndOriginalText()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("timed.json", Transcript(
+        var transcript = harness.WriteText("timed.json", Transcript(
             new(1.25, 2.5, "The \"signal\" fires at dawn."),
             new(3723.5, 3724.75, "The SIGNAL fades at dusk.", "Speaker 2"),
             new(4000, 4005, "Nothing to see here.", "Speaker 3")));
@@ -250,7 +203,6 @@ public partial class FindCommandTests
         Assert.Equal(1.25, first.Start, 6);
         Assert.Equal(2.5, first.End, 6);
         Assert.Equal(JsonValueKind.Null, first.SpeakerKind);
-        Assert.Null(first.Speaker);
         Assert.Equal("The \"signal\" fires at dawn.", first.Text);
 
         var second = matches[1];
@@ -266,7 +218,7 @@ public partial class FindCommandTests
     public async Task MatchesAreZeroBasedIndexesIntoTheSourceSegmentsArray()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("source.json", Transcript(
+        var transcript = harness.WriteText("source.json", Transcript(
             new(0, 1, "Unrelated opening.", "Speaker 1"),
             new(10, 11, "First needle appears."),
             new(20, 21, "Unrelated middle.", "Speaker 2"),
@@ -286,14 +238,33 @@ public partial class FindCommandTests
         Assert.Equal("Speaker 1", matches[1].Speaker);
     }
 
+    private static string OutOfOrderTranscript() => Transcript(
+        new(100, 105, "Needle at one hundred."),
+        new(10, 15, "Unrelated at ten."),
+        new(50, 55, "Needle at fifty."));
+
+    private static string WhitespaceTranscript() => Transcript(
+        new(0, 1, "alpha    beta"),
+        new(1, 2, "alpha\tbeta"),
+        new(2, 3, "alpha\nbeta"),
+        new(3, 4, "alpha beta"),
+        new(4, 5, "alphabeta"),
+        new(5, 6, "alpha, beta"));
+
+    private static string RepeatedMatchesTranscript() => Transcript(
+        new(5, 10, "The wolf howled. Another wolf answered. A third wolf listened."),
+        new(10, 11, "No animal here.", "Narrator"),
+        new(12, 14, "Wolf, wolf, and one more wolf."));
+
+    private static string UnmatchedTranscript() => Transcript(
+        new(0, 2, "First segment."),
+        new(2, 4, "Second segment."));
+
     [Fact]
     public async Task JsonResultsFollowSourceSegmentOrderRatherThanTimestampOrder()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("order.json", Transcript(
-            new(100, 105, "Needle at one hundred."),
-            new(10, 15, "Unrelated at ten."),
-            new(50, 55, "Needle at fifty.")));
+        var transcript = harness.WriteText("order.json", OutOfOrderTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "needle", "--json");
 
@@ -309,10 +280,7 @@ public partial class FindCommandTests
     public async Task TextResultsFollowSourceSegmentOrderRatherThanTimestampOrder()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("order.json", Transcript(
-            new(100, 105, "Needle at one hundred."),
-            new(10, 15, "Unrelated at ten."),
-            new(50, 55, "Needle at fifty.")));
+        var transcript = harness.WriteText("order.json", OutOfOrderTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "needle");
 
@@ -370,7 +338,7 @@ public partial class FindCommandTests
 
         using (var harness = new Harness())
         {
-            var path = harness.Write("accents.json", transcript);
+            var path = harness.WriteText("accents.json", transcript);
             var exit = await harness.RunAsync("find", path, "--query", "café", "--json");
 
             Assert.Equal(ExitCodes.Success, exit);
@@ -391,16 +359,10 @@ public partial class FindCommandTests
     [Fact]
     public async Task FlexibleWhitespaceAndTrimmedQueriesMatch()
     {
-        var transcript = Transcript(
-            new(0, 1, "alpha    beta"),
-            new(1, 2, "alpha\tbeta"),
-            new(2, 3, "alpha\nbeta"),
-            new(3, 4, "alpha beta"),
-            new(4, 5, "alphabeta"),
-            new(5, 6, "alpha, beta"));
+        var transcript = WhitespaceTranscript();
 
         using var harness = new Harness();
-        var path = harness.Write("whitespace.json", transcript);
+        var path = harness.WriteText("whitespace.json", transcript);
         var exit = await harness.RunAsync("find", path, "--query", "  alpha   beta  ", "--json");
 
         Assert.Equal(ExitCodes.Success, exit);
@@ -415,16 +377,10 @@ public partial class FindCommandTests
     [Fact]
     public async Task TextOutputFindsAcrossWhitespaceVariantsAndTrimmedQueries()
     {
-        var transcript = Transcript(
-            new(0, 1, "alpha    beta"),
-            new(1, 2, "alpha\tbeta"),
-            new(2, 3, "alpha\nbeta"),
-            new(3, 4, "alpha beta"),
-            new(4, 5, "alphabeta"),
-            new(5, 6, "alpha, beta"));
+        var transcript = WhitespaceTranscript();
 
         using var harness = new Harness();
-        var path = harness.Write("whitespace.json", transcript);
+        var path = harness.WriteText("whitespace.json", transcript);
         var exit = await harness.RunAsync("find", path, "--query", "  alpha\tbeta  ");
 
         Assert.Equal(ExitCodes.Success, exit);
@@ -454,7 +410,7 @@ public partial class FindCommandTests
         Assert.Equal(new[] { 2 }, await JsonMatchIndicesAsync(transcript, "dont"));
 
         using var harness = new Harness();
-        var path = harness.Write("apostrophes.json", transcript);
+        var path = harness.WriteText("apostrophes.json", transcript);
         var exit = await harness.RunAsync("find", path, "--query", "don't");
 
         Assert.Equal(ExitCodes.Success, exit);
@@ -468,10 +424,7 @@ public partial class FindCommandTests
     public async Task MultipleOccurrencesInOneSegmentProduceOneJsonMatch()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("wolves.json", Transcript(
-            new(5, 10, "The wolf howled. Another wolf answered. A third wolf listened."),
-            new(10, 11, "No animal here.", "Narrator"),
-            new(12, 14, "Wolf, wolf, and one more wolf.")));
+        var transcript = harness.WriteText("wolves.json", RepeatedMatchesTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "wolf", "--json");
 
@@ -491,10 +444,7 @@ public partial class FindCommandTests
     public async Task MultipleOccurrencesInOneSegmentProduceOneTextResult()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("wolves.json", Transcript(
-            new(5, 10, "The wolf howled. Another wolf answered. A third wolf listened."),
-            new(10, 11, "No animal here.", "Narrator"),
-            new(12, 14, "Wolf, wolf, and one more wolf.")));
+        var transcript = harness.WriteText("wolves.json", RepeatedMatchesTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "wolf");
 
@@ -511,9 +461,7 @@ public partial class FindCommandTests
     public async Task NoMatchSucceedsWithAnEmptyJsonMatchesArray()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("call.json", Transcript(
-            new(0, 2, "First segment."),
-            new(2, 4, "Second segment.")));
+        var transcript = harness.WriteText("call.json", UnmatchedTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "zeppelin", "--json");
 
@@ -525,9 +473,7 @@ public partial class FindCommandTests
     public async Task NoMatchSucceedsWithNoTextResults()
     {
         using var harness = new Harness();
-        var transcript = harness.Write("call.json", Transcript(
-            new(0, 2, "First segment."),
-            new(2, 4, "Second segment.")));
+        var transcript = harness.WriteText("call.json", UnmatchedTranscript());
 
         var exit = await harness.RunAsync("find", transcript, "--query", "zeppelin");
 
@@ -545,7 +491,7 @@ public partial class FindCommandTests
 
         using (var jsonHarness = new Harness())
         {
-            var path = jsonHarness.Write("empty.json", transcript);
+            var path = jsonHarness.WriteText("empty.json", transcript);
             var exit = await jsonHarness.RunAsync("find", path, "--query", "anything", "--json");
 
             Assert.Equal(ExitCodes.Success, exit);
@@ -554,7 +500,7 @@ public partial class FindCommandTests
 
         using (var textHarness = new Harness())
         {
-            var path = textHarness.Write("empty.json", transcript);
+            var path = textHarness.WriteText("empty.json", transcript);
             var exit = await textHarness.RunAsync("find", path, "--query", "anything");
 
             Assert.Equal(ExitCodes.Success, exit);
@@ -579,7 +525,7 @@ public partial class FindCommandTests
         foreach (var (query, expected) in cases)
         {
             using var harness = new Harness();
-            var path = harness.Write("mixed.json", Transcript(segments));
+            var path = harness.WriteText("mixed.json", Transcript(segments));
             var exit = await harness.RunAsync("find", path, "--query", query, "--json");
 
             Assert.True(exit == ExitCodes.Success, $"find --query '{query}' exited {exit}: {harness.Error}");
@@ -618,7 +564,7 @@ public partial class FindCommandTests
         foreach (var (query, expected) in cases)
         {
             using var harness = new Harness();
-            var path = harness.Write("mixed.json", Transcript(segments));
+            var path = harness.WriteText("mixed.json", Transcript(segments));
             var exit = await harness.RunAsync("find", path, "--query", query);
 
             Assert.True(exit == ExitCodes.Success, $"find --query '{query}' exited {exit}: {harness.Error}");
@@ -676,7 +622,7 @@ public partial class FindCommandTests
         foreach (var extra in cases)
         {
             using var harness = new Harness();
-            var transcript = harness.Write("call.json", Transcript(new SegmentSpec(0, 1, "Something said.")));
+            var transcript = harness.WriteText("call.json", Transcript(new SegmentSpec(0, 1, "Something said.")));
             var args = new List<string> { "find", transcript };
             args.AddRange(extra);
 
@@ -740,7 +686,7 @@ public partial class FindCommandTests
             foreach (var json in new[] { false, true })
             {
                 using var harness = new Harness();
-                var path = harness.Write("broken.json", content);
+                var path = harness.WriteText("broken.json", content);
                 var args = new List<string> { "find", path, "--query", "hello" };
                 if (json)
                 {

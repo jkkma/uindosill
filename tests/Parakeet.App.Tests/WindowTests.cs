@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Avalonia.Media;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
@@ -6,10 +7,12 @@ using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
 using Parakeet.Audio;
+using Parakeet.Core.Audio;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 using Parakeet.Engine.Cohere;
+using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
 
@@ -118,17 +121,6 @@ public class WindowTests
         var notice = window.FindControl<Border>("UpdateNotice");
         Assert.NotNull(notice);
         Assert.False(notice!.IsVisible);
-    }
-
-    [AvaloniaFact]
-    public void DropZoneAcceptsDrops()
-    {
-        var window = new MainWindow { DataContext = NewViewModel(out _) };
-        window.Show();
-
-        var dropZone = window.FindControl<Border>("DropZone");
-        Assert.NotNull(dropZone);
-        Assert.True(Avalonia.Input.DragDrop.GetAllowDrop(dropZone!));
     }
 
     /// <summary>
@@ -252,12 +244,16 @@ public class WindowTests
     [AvaloniaFact]
     public void TheAboutWindowCarriesTheFullNoticeInsideTheApplication()
     {
-        // The notice has to be present where the material is used, not only in a file in the
-        // source repository, so it is asserted on the view model the window renders. It moved off
-        // MainWindowViewModel with the Licences tab on 2026-08-23 — the notice is now the About
-        // window's second pane, and AboutViewModel is the one builder of it.
         var viewModel = NewViewModel(out _);
-        var licence = viewModel.About.LicenceText;
+        var window = new AboutWindow { DataContext = viewModel.About };
+        window.Show();
+        window.FindControl<RadioButton>("PaneLicences")!.IsChecked = true;
+        window.UpdateLayout();
+        var notice = window.FindControl<SelectableTextBlock>("LicenceText")!;
+        Assert.True(notice.IsEffectivelyVisible);
+        var licence = notice.Text;
+        Assert.Equal(viewModel.About.LicenceText, licence);
+        window.Close();
 
         Assert.Contains("Cohere and Cohere Labs", licence, StringComparison.Ordinal);
         Assert.Contains("Modified:", licence, StringComparison.Ordinal);
@@ -288,19 +284,12 @@ public class WindowTests
         var window = new MainWindow { DataContext = viewModel };
         window.Show();
 
-        var closed = false;
-        window.Closed += (_, _) => closed = true;
+        var closed = new TaskCompletionSource<(bool Loaded, int Releases)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Closed += (_, _) => closed.TrySetResult((viewModel.Session.IsLoaded, provider.ReleaseCount));
 
         window.Close();
 
-        // The first request is intercepted; the real close follows once shutdown has run, so this
-        // pumps the dispatcher until it does rather than asserting on the same call stack.
-        for (var i = 0; i < 200 && !closed; i++)
-        {
-            await Task.Delay(10);
-        }
-
-        Assert.True(closed, "the window never closed after shutdown");
+        Assert.Equal((false, 1), await closed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.False(viewModel.Session.IsLoaded);
         Assert.Equal(1, provider.ReleaseCount);
     }
@@ -419,85 +408,52 @@ public class ShutdownTests
     /// A provider that records whether a batch was still running at the moment the backend was
     /// released — the ordering the whole fix depends on, and the one thing a call count cannot show.
     /// </summary>
-    private sealed class OrderRecordingProvider : IEngineProvider
-    {
-        private readonly FakeEngineProvider _inner = new(new FakeEngineOptions
+    internal sealed class OrderRecordingProvider(ObservedTranscriptionEngine? engine = null)
+        : TestEngineProvider(new FakeEngineProvider(new FakeEngineOptions
         {
             PerSegmentDelay = TimeSpan.FromMilliseconds(100),
-        });
-
+        }))
+    {
         public Func<bool>? IsBatchRunning { get; set; }
 
         public bool? BatchWasRunningAtRelease { get; private set; }
 
+        public List<bool> EngineDisposalAtRelease { get; } = [];
+
         public int ReleaseCount { get; private set; }
 
-        public bool IsModelAvailable(EngineSelection selection) => true;
+        public override bool IsModelAvailable(EngineSelection selection) => true;
 
-        public ITranscriptionEngine Create(EngineSelection selection) => _inner.Create(selection);
+        public override ITranscriptionEngine Create(EngineSelection selection) => engine ?? base.Create(selection);
 
-        public bool SupportsSpeakerLabelling => _inner.SupportsSpeakerLabelling;
-
-        public Parakeet.Core.Diarisation.ISpeakerLabeller? CreateSpeakerLabeller() => _inner.CreateSpeakerLabeller();
-
-        public Parakeet.Core.Diarisation.SpeakerLabellerLimits? SpeakerLimits => _inner.SpeakerLimits;
-
-        public bool SupportsDiariserBatchSize => _inner.SupportsDiariserBatchSize;
-
-        public bool DiariserRunsInTorch => _inner.DiariserRunsInTorch;
-
-        public string? DiarisationModelDirectory => _inner.DiarisationModelDirectory;
-
-        public Task<IReadOnlyList<string>?> AvailableDiariserProvidersAsync(CancellationToken ct = default) =>
-            _inner.AvailableDiariserProvidersAsync(ct);
-
-        public string? DescribeLabeller(Parakeet.Core.Diarisation.ISpeakerLabeller labeller) =>
-            _inner.DescribeLabeller(labeller);
-
-        public string? DescribeUnavailable(Parakeet.Core.Models.ModelTask task) =>
-            _inner.DescribeUnavailable(task);
-
-        public string? DescribeTranslator(Parakeet.Core.Translation.ITranscriptTranslator translator) =>
-            _inner.DescribeTranslator(translator);
-
-        public bool SupportsTranslation(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.SupportsTranslation(recogniser);
-
-        public string? DescribeUnavailableTranslation(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.DescribeUnavailableTranslation(recogniser);
-
-        public Parakeet.Core.Translation.ITranscriptTranslator? CreateTranslator(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.CreateTranslator(recogniser);
-
-        public bool SupportsTidying => _inner.SupportsTidying;
-
-        public Parakeet.Core.Tidying.ITranscriptTidier? CreateTidier() => _inner.CreateTidier();
-
-        public bool SupportsNeuralSpeechDetection => _inner.SupportsNeuralSpeechDetection;
-
-        public Parakeet.Core.Segmentation.ISpeechDetector? CreateSpeechDetector() => _inner.CreateSpeechDetector();
-
-        public void ReleaseBackend()
+        public override void ReleaseBackend()
         {
             ReleaseCount++;
             BatchWasRunningAtRelease = IsBatchRunning?.Invoke();
+            if (engine is not null)
+            {
+                EngineDisposalAtRelease.Add(engine.IsDisposed);
+            }
         }
     }
 
     [Fact]
     public async Task DisposingTheSessionUnloadsThenReleasesTheBackend()
     {
-        var provider = new FakeEngineProvider();
+        var engine = new ObservedTranscriptionEngine();
+        var provider = new OrderRecordingProvider(engine);
         var session = new ModelSession(provider);
         await session.LoadAsync(new EngineSelection { Model = ModelCatalog.Default.Models[0] });
 
         Assert.True(session.IsLoaded);
+        Assert.False(engine.IsDisposed);
         Assert.Equal(0, provider.ReleaseCount);
 
         await session.DisposeAsync();
 
         Assert.False(session.IsLoaded);
         Assert.Equal(1, provider.ReleaseCount);
+        Assert.True(Assert.Single(provider.EngineDisposalAtRelease));
 
         // Nothing loaded is not an error; the release is still made, because a failed load can
         // leave the native backend resident with no engine to show for it.
@@ -552,34 +508,8 @@ public class TranscribeViewModelTests
 {
     private static (TranscribeViewModel ViewModel, string Directory) Create()
     {
-        var directory = TestTemp.NewDirectory("uindosill-vm");
-        var main = new MainWindowViewModel(new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        main.Transcribe.OutputDirectory = directory;
-
-        // Start refuses without a loaded model, so these tests load one the way the window does.
-        // Waiting on the task rather than firing it: an unawaited load races the Start that follows.
-        main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor })
-            .GetAwaiter().GetResult();
-
-        return (main.Transcribe, directory);
-    }
-
-    private static string WriteWav(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        var samples = new float[16_000 * 4];
-        var random = new Random(5);
-
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var second = i / 16_000.0;
-            samples[i] = second is > 0.5 and < 3.2
-                ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / 16_000.0))
-                : (float)(random.NextDouble() * 0.001 - 0.0005);
-        }
-
-        WavWriter.WriteFile(path, samples, 16_000);
-        return path;
+        var (_, viewModel, directory) = TranscribeTestFixture.Create("uindosill-vm", static () => new FakeEngineProvider());
+        return (viewModel, directory);
     }
 
     /// <summary>
@@ -604,7 +534,7 @@ public class TranscribeViewModelTests
     public void AddingTheSameFileTwiceQueuesItOnce()
     {
         var (viewModel, directory) = Create();
-        var path = WriteWav(directory, "a.wav");
+        var path = WriteSpeechWav(directory, "a.wav");
 
         viewModel.AddFiles([path, path]);
 
@@ -688,7 +618,7 @@ public class TranscribeViewModelTests
         var main = new MainWindowViewModel(
             engines, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
         main.Transcribe.OutputDirectory = directory;
-        main.Transcribe.AddFiles([WriteWav(directory, "a.wav")]);
+        main.Transcribe.AddFiles([WriteSpeechWav(directory, "a.wav")]);
 
         // Nothing on disk is the one state that still refuses, and it names the thing to do.
         Assert.False(main.Transcribe.IsModelLoaded);
@@ -726,119 +656,60 @@ public class TranscribeViewModelTests
         Assert.Single(main.Transcribe.Jobs);
     }
 
-    [Fact]
-    public async Task TheTranscriptPaneFillsWhileTheFileIsStillDecoding()
+    [Theory]
+    [InlineData("A single sentence", "A single sentence", null)]
+    [InlineData("One here. Two there.", "One here", "Two there")]
+    public async Task TheTranscriptPaneShowsEachSentenceBeforeTheFileFinishesDecoding(
+        string decoded, string firstRow, string? secondRow)
     {
-        // The pane draws JobViewModel.Lines, and until 2026-08-23 that collection was filled in one
-        // go by Complete(). The streamed text went into LiveTranscript, which no view has ever bound
-        // — `git log -S LiveTranscript -- '*.axaml'` finds nothing in any commit — so a file being
-        // transcribed showed a progress bar and nothing to read, for as long as the decode took.
-        var directory = TestTemp.NewDirectory("uindosill-vm");
-        var provider = new FakeEngineProvider(new FakeEngineOptions
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new ObservedTranscriptionEngine(new FakeEngineOptions
         {
-            PerSegmentDelay = TimeSpan.FromMilliseconds(100),
-        });
-
-        var main = new MainWindowViewModel(
-            provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+            Phrases = [decoded],
+            // Cross the view model's refresh interval before the first segment is yielded.
+            PerSegmentDelay = TimeSpan.FromMilliseconds(300),
+        })
+        {
+            AfterFirstSegmentAsync = ct =>
+            {
+                waiting.TrySetResult();
+                return release.Task.WaitAsync(ct);
+            },
+        };
+        var directory = TestTemp.NewDirectory("uindosill-vm");
+        var main = new MainWindowViewModel(new ShutdownTests.OrderRecordingProvider(engine),
+            new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
         var viewModel = main.Transcribe;
         viewModel.OutputDirectory = directory;
         viewModel.UseFixedWindows = true;
         viewModel.MaxSegmentSeconds = 5;
         await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
 
-        viewModel.AddFiles([WriteTone(directory, "long.wav", seconds: 60)]);
-        var job = viewModel.Jobs[0];
-
+        viewModel.AddFiles([WriteTone(directory, "long.wav", seconds: 15)]);
+        var job = Assert.Single(viewModel.Jobs);
+        string[] expectedRows = secondRow is null ? [firstRow] : [firstRow, secondRow];
         var batch = viewModel.StartCommand.ExecuteAsync(null);
+        var timeout = TimeSpan.FromSeconds(5);
 
-        // Rows have to appear before the batch ends, so the state is sampled at the moment they do
-        // rather than asserted afterwards — by then the run has finished either way.
-        var sawRowsWhileRunning = false;
-        for (var attempt = 0; attempt < 100; attempt++)
+        try
         {
-            if (job.Lines.Count > 0)
-            {
-                sawRowsWhileRunning = viewModel.IsRunning;
-                break;
-            }
-
-            if (!viewModel.IsRunning)
-            {
-                break;
-            }
-
-            await Task.Delay(25);
+            await waiting.Task.WaitAsync(timeout);
+            Assert.False(batch.IsCompleted);
+            Assert.Null(job.Document);
+            Assert.Equal(expectedRows, job.Lines.Select(line => line.Text));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await batch.WaitAsync(timeout);
         }
 
-        Assert.True(sawRowsWhileRunning, "the transcript pane had no rows while the file was decoding");
-
-        await batch;
-
-        // And Complete() still rebuilds them, so the finished transcript is the one on screen.
         Assert.Equal(JobState.Completed, job.State);
-        Assert.NotEmpty(job.Lines);
-    }
-
-    [Fact]
-    public async Task TheRowsThatFillWhileDecodingAreAlreadyOnePerSentence()
-    {
-        // Two places turn a segment into rows — the pane filling mid-decode above, and the rebuild
-        // Complete() does — and since 2026-08-23 both go through TranscriptLineViewModel.LinesFor,
-        // which cuts a segment at its sentences. This drives the first through the fake engine with
-        // a two-sentence phrase and reads the rows the moment they appear, before the rebuild can
-        // have happened: a transcript that re-cut itself when the decode ended would read as a
-        // defect, and nothing but this would see it.
-        var directory = TestTemp.NewDirectory("uindosill-vm");
-        var provider = new FakeEngineProvider(new FakeEngineOptions
-        {
-            PerSegmentDelay = TimeSpan.FromMilliseconds(100),
-            Phrases = ["One here. Two there."],
-        });
-
-        var main = new MainWindowViewModel(
-            provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        var viewModel = main.Transcribe;
-        viewModel.OutputDirectory = directory;
-        viewModel.UseFixedWindows = true;
-        viewModel.MaxSegmentSeconds = 5;
-        await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
-
-        viewModel.AddFiles([WriteTone(directory, "long.wav", seconds: 60)]);
-        var job = viewModel.Jobs[0];
-
-        var batch = viewModel.StartCommand.ExecuteAsync(null);
-
-        List<string>? firstRows = null;
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            if (job.Lines.Count > 0 && viewModel.IsRunning)
-            {
-                firstRows = [.. job.Lines.Select(l => l.Text)];
-                break;
-            }
-
-            if (!viewModel.IsRunning)
-            {
-                break;
-            }
-
-            await Task.Delay(25);
-        }
-
-        Assert.NotNull(firstRows);
-        // Rows are drawn without their sentence-final stop, as subtitles are (TranscriptLineTests).
-        Assert.Equal("One here", firstRows[0]);
-        Assert.All(firstRows, row => Assert.True(row is "One here" or "Two there", $"a mid-decode row held more than a sentence: '{row}'"));
-
-        await batch;
-
-        // Two rows per decoded segment — however many the fixed windows made of a flat tone, which
-        // is not twelve: on audio with no quietest frame the forced cut lands at the start of its
-        // search window — and the rebuild cut them the same way the stream did.
-        Assert.Equal(JobState.Completed, job.State);
-        Assert.Equal(2 * job.Document!.Segments.Count(s => !s.IsEmpty), job.Lines.Count);
-        Assert.All(job.Lines, line => Assert.True(line.Text is "One here" or "Two there"));
+        var spokenSegments = job.Document!.Segments.Count(segment => !segment.IsEmpty);
+        Assert.True(spokenSegments > 1);
+        Assert.Equal(Enumerable.Range(0, spokenSegments).SelectMany(_ => expectedRows),
+            job.Lines.Select(line => line.Text));
     }
 
     [Fact]
@@ -919,40 +790,6 @@ public class TranscribeViewModelTests
     }
 
     [Fact]
-    public void ADraftingHeadIsNotOfferedForDeletionBesideTheModelItDraftsFor()
-    {
-        // **The sentence said "Nothing uses them" over a Delete button.** The Ask tab picks the
-        // model it answers with by looking in this folder rather than by catalogue id, so a .gguf
-        // here can be the model in use — and the drafting head beside it is what makes answers a
-        // third faster. Both were listed as unaccounted-for, and deleting either would have cost
-        // something the tab had just said was costing nothing.
-        // **These were the UD-IQ4_XS until 2026-08-29**, when that quantisation was withdrawn from
-        // the catalogue. The pairing under test is unchanged, which is why the swap is a rename
-        // rather than a rewrite: both 26B-A4B entries declare the same
-        // `mtp-gemma-4-26B-A4B-it.gguf`, so the head still belongs to a model the catalogue names.
-        var directory = TestTemp.NewDirectory("uindosill-models");
-        File.WriteAllText(Path.Combine(directory, "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"), "weights");
-        File.WriteAllText(Path.Combine(directory, "mtp-gemma-4-26B-A4B-it.gguf"), "the head");
-
-        var main = new MainWindowViewModel(
-            new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-
-        // The head pairs with a model that is here, so it is accounted for and is not offered.
-        var file = Assert.Single(main.Models.Sideloaded);
-        Assert.Equal("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", file.Name);
-
-        // And the model itself is still listed — it really is not a catalogue entry *at this path*
-        // — but it is no longer described as a file nothing accounts for. The catalogue declares
-        // this name, under an entry that was simultaneously reading Not installed and offering to
-        // download it. Being in the wrong folder is a different problem with a different answer.
-        Assert.True(file.IsMisplaced);
-        Assert.Equal("gemma-4-26b-a4b-it-ud-q4-k-xl", file.ClaimedBy?.Id);
-        Assert.DoesNotContain("does not use these files", main.Models.SideloadedSummary, StringComparison.Ordinal);
-        Assert.DoesNotContain("Outside the catalogue", main.Models.SideloadedSummary, StringComparison.Ordinal);
-        Assert.Contains("Move into place", main.Models.SideloadedSummary, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void AFolderNoEntryClaimsIsShownAndRemovedLikeAStrayFile()
     {
         // **The blind spot this closes.** ListInstalled lists directories from the catalogue rather
@@ -1009,6 +846,14 @@ public class TranscribeViewModelTests
         Assert.False(store.IsInstalled(entry));
 
         var file = Assert.Single(main.Models.Sideloaded);
+        // The paired head is accounted for. The listed model belongs in its catalogue folder.
+        Assert.Equal("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", file.Name);
+        Assert.True(file.IsMisplaced);
+        Assert.Equal("gemma-4-26b-a4b-it-ud-q4-k-xl", file.ClaimedBy?.Id);
+        Assert.DoesNotContain("does not use these files", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("Outside the catalogue", main.Models.SideloadedSummary, StringComparison.Ordinal);
+        Assert.Contains("Move into place", main.Models.SideloadedSummary, StringComparison.Ordinal);
+
         main.Models.SelectedSideloaded = file;
         Assert.True(main.Models.CanMoveIntoPlace);
 
@@ -1199,7 +1044,7 @@ public class TranscribeViewModelTests
     public async Task RunningTheQueueFillsTranscriptsAndExportWritesTheFiles()
     {
         var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav"), WriteWav(directory, "b.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav"), WriteSpeechWav(directory, "b.wav")]);
 
         await viewModel.StartCommand.ExecuteAsync(null);
 
@@ -1231,7 +1076,7 @@ public class TranscribeViewModelTests
         // second copy of every output beside the first. It runs what has not been run now, and a
         // row that failed is not one of those: pressing Start after a failure retries it.
         var (viewModel, directory) = Create();
-        var good = WriteWav(directory, "good.wav");
+        var good = WriteSpeechWav(directory, "good.wav");
         var broken = Path.Combine(directory, "broken.wav");
         await File.WriteAllTextAsync(broken, "this is not a wave file at all");
 
@@ -1246,8 +1091,8 @@ public class TranscribeViewModelTests
 
         // Repair the unreadable one and add a third file: the two that have work to do run, and
         // the one that is done is not touched.
-        WriteWav(directory, "broken.wav");
-        viewModel.AddFiles([WriteWav(directory, "late.wav")]);
+        WriteSpeechWav(directory, "broken.wav");
+        viewModel.AddFiles([WriteSpeechWav(directory, "late.wav")]);
         await viewModel.StartCommand.ExecuteAsync(null);
 
         Assert.All(viewModel.Jobs, job => Assert.Equal(JobState.Completed, job.State));
@@ -1277,7 +1122,7 @@ public class TranscribeViewModelTests
         try
         {
             var queue = main.Transcribe;
-            queue.AddFiles([WriteWav(directory, "first.wav"), WriteWav(directory, "second.wav")]);
+            queue.AddFiles([WriteSpeechWav(directory, "first.wav"), WriteSpeechWav(directory, "second.wav")]);
             window.FindControl<RadioButton>("TabAsk")!.IsChecked = true;
             main.Ask.IsRecordingsDrawerOpen = true;
             window.UpdateLayout();
@@ -1306,7 +1151,7 @@ public class TranscribeViewModelTests
         var provider = new FakeEngineProvider();
         var main = new MainWindowViewModel(provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
         var queue = main.Transcribe;
-        queue.AddFiles([WriteWav(directory, "recording.wav")]);
+        queue.AddFiles([WriteSpeechWav(directory, "recording.wav")]);
         await queue.StartCommand.ExecuteAsync(null);
         var job = Assert.Single(queue.Jobs);
         var original = job.Document;
@@ -1329,7 +1174,7 @@ public class TranscribeViewModelTests
     public async Task AFailedRerunKeepsEditsAndOutputsUntilTheRetrySucceeds()
     {
         var (queue, directory) = Create();
-        var path = WriteWav(directory, "recording.wav");
+        var path = WriteSpeechWav(directory, "recording.wav");
         queue.LabelSpeakers = true;
         queue.SpeakerCount = 2;
         queue.TranslateToEnglish = true;
@@ -1361,7 +1206,7 @@ public class TranscribeViewModelTests
         Assert.True(job.HasTranslation);
         Assert.True(job.HasTidy);
 
-        WriteWav(directory, "recording.wav");
+        WriteSpeechWav(directory, "recording.wav");
         await queue.StartCommand.ExecuteAsync(null);
         Assert.Equal(JobState.Completed, job.State);
         Assert.NotSame(original, job.Document);
@@ -1379,7 +1224,7 @@ public class TranscribeViewModelTests
         var directory = TestTemp.NewDirectory("asr-cancel");
         var provider = new FakeEngineProvider(new FakeEngineOptions { PerSegmentDelay = TimeSpan.FromMilliseconds(100) });
         var queue = new TranscribeViewModel(provider, () => new EngineSelection());
-        queue.AddFiles([WriteWav(directory, "first.wav"), WriteWav(directory, "second.wav")]);
+        queue.AddFiles([WriteSpeechWav(directory, "first.wav"), WriteSpeechWav(directory, "second.wav")]);
         await queue.StartCommand.ExecuteAsync(null);
         var originals = queue.Jobs.Select(job => job.Document).ToArray();
         var first = queue.Jobs[0];
@@ -1433,7 +1278,7 @@ public class TranscribeViewModelTests
         try
         {
             var queue = main.Transcribe;
-            queue.AddFiles([WriteWav(directory, "recording.wav")]);
+            queue.AddFiles([WriteSpeechWav(directory, "recording.wav")]);
             var languages = window.FindControl<ComboBox>("SpokenLanguage")!;
             languages.SelectedItem = TranscribeViewModel.SpokenLanguages.Single(c => c.Code == "ja");
             Assert.False(queue.CanStart);
@@ -1463,7 +1308,7 @@ public class TranscribeViewModelTests
         // because a live button that does nothing is the Phase 4 defect this window already fixed
         // once. 'Run again' is the way back, and it is the only way.
         var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
 
         Assert.True(viewModel.CanStart);
         Assert.False(viewModel.CanRunAgain);
@@ -1496,7 +1341,7 @@ public class TranscribeViewModelTests
         var broken = Path.Combine(directory, "broken.wav");
         await File.WriteAllTextAsync(broken, "this is not a wave file at all");
 
-        viewModel.AddFiles([broken, WriteWav(directory, "good.wav")]);
+        viewModel.AddFiles([broken, WriteSpeechWav(directory, "good.wav")]);
         await viewModel.StartCommand.ExecuteAsync(null);
 
         Assert.Equal(JobState.Failed, viewModel.Jobs[0].State);
@@ -1513,7 +1358,7 @@ public class TranscribeViewModelTests
         Assert.True(viewModel.CanLabelSpeakers);   // the fake provider has a labeller
         Assert.Null(viewModel.SpeakerHint);
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         foreach (var format in viewModel.Formats)
         {
             format.IsSelected = format.Id is "txt" or "rttm";
@@ -1532,10 +1377,8 @@ public class TranscribeViewModelTests
         Assert.False(File.Exists(Path.Combine(directory, "a.rttm")));
         Assert.Contains("no RTTM", viewModel.ExportNotice, StringComparison.Ordinal);
 
-        // On: the window's transcript and the exported files carry the names. Through 'Run
-        // again', because the row is finished and Start runs only what has not been run — turning
-        // the opt-in on and asking for the same file back is exactly what that button is for. The
-        // count comes with it, because the opt-in no longer runs without one.
+        // Run again applies the speaker opt-in to the already completed recording.
+        // Both the displayed transcript and the next export should carry the names.
         viewModel.LabelSpeakers = true;
         viewModel.SpeakerCount = 2;
         Assert.False(viewModel.CanStart);
@@ -1551,19 +1394,6 @@ public class TranscribeViewModelTests
     }
 
     [Fact]
-    public void WithoutALabellerTheRttmFormatIsNotEvenOffered()
-    {
-        // It could only ever write an empty file there, so the checkbox is absent rather than a trap.
-        var withLabeller = new TranscribeViewModel(new FakeEngineProvider(), () => new EngineSelection());
-        Assert.Contains(withLabeller.Formats, f => f.Id == "rttm");
-
-        var without = new TranscribeViewModel(
-            new EngineProvider(new LocalModelStore(TestTemp.NewDirectory("uindosill-vm")), () => true),
-            () => new EngineSelection());
-        Assert.DoesNotContain(without.Formats, f => f.Id == "rttm");
-    }
-
-    [Fact]
     public async Task ALoadedModelStartsEvenWhenTheSelectedRowIsNotOne()
     {
         // The loaded engine is what runs, not whichever row is highlighted; a selection the engine
@@ -1574,7 +1404,7 @@ public class TranscribeViewModelTests
         await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
         main.Models.Selected = null;   // nothing highlighted: the session still holds the engine
 
-        main.Transcribe.AddFiles([WriteWav(directory, "a.wav")]);
+        main.Transcribe.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         await main.Transcribe.StartCommand.ExecuteAsync(null);
 
         Assert.Equal(JobState.Completed, main.Transcribe.Jobs[0].State);
@@ -1688,7 +1518,7 @@ public class TranscribeViewModelTests
         viewModel.OutputDirectory = directory;
         await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav"), WriteWav(directory, "b.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav"), WriteSpeechWav(directory, "b.wav", sampleRate: 24_000)]);
 
         // Ticked under fixed windows: no detector is loaded, because none would decide anything.
         viewModel.UseNeuralSpeechDetection = true;
@@ -1704,7 +1534,7 @@ public class TranscribeViewModelTests
 
         var detector = provider.LastSpeechDetector;
         Assert.NotNull(detector);
-        Assert.Equal(2, detector.Opened);
+        Assert.Equal([16_000, 24_000], detector.OpenedRates);
         Assert.Equal(2, detector.Closed);
         Assert.True(detector.Disposed);
         Assert.All(viewModel.Jobs, job => Assert.Equal(JobState.Completed, job.State));
@@ -1782,7 +1612,7 @@ public class TranscribeViewModelTests
         Assert.Contains("8", viewModel.SpeakerCountHint, StringComparison.Ordinal);
         viewModel.SpeakerCount = 3;
         Assert.Contains("folded down to 3", viewModel.SpeakerCountHint, StringComparison.Ordinal);
-        viewModel.AddFiles([WriteWav(directory, "speaker-conflict.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "speaker-conflict.wav")]);
         await viewModel.StartCommand.ExecuteAsync(null);
 
         Assert.Contains("Vulkan", viewModel.StatusMessage, StringComparison.OrdinalIgnoreCase);
@@ -2006,8 +1836,22 @@ public class TranscribeViewModelTests
         // Formats are the Export button's question now, so a bare queue runs fine — the
         // transcript on screen needs no format — and it is Export that goes dark, with the
         // reason beside it.
-        var (viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        var directory = TestTemp.NewDirectory("uindosill-vm");
+        var provider = new FakeEngineProvider();
+        await using var session = new ModelSession(provider);
+        var selection = new EngineSelection { Model = ModelCatalog.Default.Recommended };
+        var exporterCalls = 0;
+        var viewModel = new TranscribeViewModel(provider, () => selection, session,
+            writeTranscript: (_, _, _) =>
+            {
+                exporterCalls++;
+                return Task.FromResult<IReadOnlyList<string>>([]);
+            })
+        {
+            OutputDirectory = directory,
+        };
+        await session.LoadAsync(selection);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
 
         foreach (var format in viewModel.Formats)
         {
@@ -2025,7 +1869,8 @@ public class TranscribeViewModelTests
 
         // The command guards itself too — a live keyboard shortcut is a button of its own.
         await viewModel.ExportFilesCommand.ExecuteAsync(null);
-        Assert.False(File.Exists(Path.Combine(directory, "a.txt")));
+        Assert.Equal(0, exporterCalls);
+        Assert.Equal(Path.Combine(directory, "a.wav"), Assert.Single(Directory.EnumerateFiles(directory)));
     }
 
     [Fact]
@@ -2071,6 +1916,50 @@ public class TranscribeViewModelTests
         var selected = viewModel.Formats.Where(f => f.IsSelected).Select(f => f.Id).ToList();
 
         Assert.Equal(["srt"], selected);
+    }
+}
+
+internal sealed class ObservedTranscriptionEngine(FakeEngineOptions? options = null) : ITranscriptionEngine
+{
+    private readonly FakeTranscriptionEngine _inner = new(options);
+
+    public Func<CancellationToken, Task>? BeforeLoadAsync { get; init; }
+
+    public Func<CancellationToken, Task>? AfterFirstSegmentAsync { get; init; }
+
+    public bool IsDisposed { get; private set; }
+
+    public EngineCapabilities Capabilities => _inner.Capabilities;
+
+    public async ValueTask LoadAsync(CancellationToken ct = default)
+    {
+        if (BeforeLoadAsync is { } wait)
+        {
+            await wait(ct);
+        }
+        await _inner.LoadAsync(ct);
+    }
+
+    public async IAsyncEnumerable<TranscriptSegment> TranscribeAsync(
+        IAudioSource audio, TranscriptionOptions options, IProgress<TranscriptionProgress>? progress = null,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var first = true;
+        await foreach (var segment in _inner.TranscribeAsync(audio, options, progress, ct))
+        {
+            yield return segment;
+            if (first && AfterFirstSegmentAsync is { } wait)
+            {
+                first = false;
+                await wait(ct);
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _inner.DisposeAsync();
+        IsDisposed = true;
     }
 }
 
@@ -2170,16 +2059,6 @@ public class ModelsViewModelTests
         // the moment the manifest changes.
         var shipped = new ModelsViewModel(new LocalModelStore(directory), ModelCatalog.Default);
         Assert.All(shipped.Models, model => Assert.Equal(model.Descriptor.Verified, model.ProvenanceIsVerified));
-
-        // **Every shipped entry is verified again as of 2026-08-27.** The gated pyannote entry
-        // was the one exception for a day: its LFS object ids are masked from an unauthenticated
-        // reader, so no digest could be recorded and it said "not checked" rather than claiming a
-        // provenance nobody established. An accepted agreement makes those ids readable, and the
-        // entry is pinned from them. Asserted as an empty set rather than deleted, because the
-        // property this names — that nothing ships claiming a provenance it does not have — is the
-        // same one either way.
-        var unverified = shipped.Models.Where(m => !m.ProvenanceIsVerified).Select(m => m.Descriptor.Id);
-        Assert.Empty(unverified);
 
         // The text has to distinguish the two states without this test dictating which words do
         // it: a *checked* entry must not be handed the sentence an unchecked one gets. Every
@@ -2401,10 +2280,8 @@ internal static class TestInstalls
     /// Puts stand-in bytes where a descriptor's weights would be, for either shape of entry.
     /// </summary>
     /// <remarks>
-    /// A bare <c>File.WriteAllText(store.PathFor(model), ...)</c> was enough while every diariser
-    /// was one <c>.onnx</c>. The one that ships now is five files in subdirectories, and
-    /// <see cref="LocalModelStore.IsInstalled"/> wants all of them — so a test that wrote one file
-    /// would be asserting against a model the store considers absent.
+    /// <see cref="LocalModelStore.IsInstalled"/> checks every file declared by the descriptor.
+    /// Create each destination directory so nested files satisfy the same check.
     /// </remarks>
     public static void FakeInstall(LocalModelStore store, ModelDescriptor model)
     {

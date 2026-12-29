@@ -38,7 +38,7 @@ public static class DraftModelLocator
         // A head is not its own target. Selecting one as the model is a mistake a person can make
         // with a file picker, and pairing it with itself would turn that into a confusing load
         // failure rather than an ordinary one.
-        if (IsHead(modelFileName))
+        if (IsDraftHead(modelFileName))
         {
             return null;
         }
@@ -48,7 +48,7 @@ public static class DraftModelLocator
 
         foreach (var candidate in candidates)
         {
-            if (candidate is null || !IsHead(candidate))
+            if (candidate is null || !IsDraftHead(candidate))
             {
                 continue;
             }
@@ -82,11 +82,6 @@ public static class DraftModelLocator
     public static bool IsDraftHead(string fileName)
     {
         ArgumentNullException.ThrowIfNull(fileName);
-        return IsHead(fileName);
-    }
-
-    private static bool IsHead(string fileName)
-    {
         var name = Path.GetFileName(fileName);
         return name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
             && name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)

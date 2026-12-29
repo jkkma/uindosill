@@ -5,6 +5,7 @@ using Parakeet.Engine.LlamaServer;
 
 namespace Parakeet.App.Tests;
 
+[Collection(nameof(UserDataEnvironment))]
 public class AppSettingsStoreTests
 {
     private static string TempFile() =>
@@ -438,6 +439,12 @@ public class AppSettingsStoreTests
             Assert.Null(viewModel.DiarisationProvider);
             Assert.Null(viewModel.SelectedDiarisationProvider.Provider);
             Assert.Null(viewModel.SelectedDiarisationBatchSize.Size);
+            Assert.Equal(AppSettingsStore.DiarisationProviders.Select(provider => provider == "auto" ? null : provider).Order(),
+                viewModel.DiarisationProviders.Select(row => row.Provider).Order());
+            Assert.Equal(AppSettingsStore.DiarisationBatchSizes.Order(),
+                viewModel.DiarisationBatchSizes.Select(row => row.Size).OfType<int>().Order());
+            Assert.Single(viewModel.DiarisationProviders, row => row.Provider is null);
+            Assert.Single(viewModel.DiarisationBatchSizes, row => row.Size is null);
 
             // **The graphics row is the one exception, and it is the feature rather than a gap.**
             // Every other row is a name the sidecar can act on immediately, so choosing it writes
@@ -461,10 +468,6 @@ public class AppSettingsStoreTests
             // Left as the automatic row rather than as a selection the picker cannot resolve.
             Assert.Null(viewModel.SelectedDiarisationProvider.Provider);
 
-            // Put back, so the batch-size loop below starts from the state it used to.
-            viewModel.SelectedDiarisationProvider =
-                viewModel.DiarisationProviders.Single(row => row.Provider is null);
-
             foreach (var row in viewModel.DiarisationBatchSizes)
             {
                 viewModel.SelectedDiarisationBatchSize = row;
@@ -472,18 +475,6 @@ public class AppSettingsStoreTests
                 Assert.Equal(row.Size, new AppSettingsStore(path).Load().DiarisationBatchSize);
             }
 
-            // Every offered provider is one the settings reader will accept back. The two lists
-            // are separate declarations and would otherwise drift into a picker whose choices do
-            // not survive a restart.
-            foreach (var row in viewModel.DiarisationProviders.Where(row => row.Provider is not null))
-            {
-                Assert.Contains(row.Provider, AppSettingsStore.DiarisationProviders);
-            }
-
-            foreach (var row in viewModel.DiarisationBatchSizes.Where(row => row.Size is not null))
-            {
-                Assert.Contains(row.Size!.Value, AppSettingsStore.DiarisationBatchSizes);
-            }
         }
         finally
         {
@@ -514,17 +505,29 @@ public class AppSettingsStoreTests
     [Fact]
     public void TheSettingsFileSitsBesideTheWeightsAndNotInTheInstallDirectory()
     {
-        // Same reason as the weights: a settings file under the install root is destroyed by every
-        // update, so an update check the user switched off would switch itself back on.
-        var settings = AppSettingsStore.DefaultPath();
+        var variables = new[] { UserDataPaths.DirectoryEnvironmentVariable, LocalModelStore.DirectoryEnvironmentVariable,
+            AppSettingsStore.PathEnvironmentVariable };
+        var previous = variables.ToDictionary(variable => variable, Environment.GetEnvironmentVariable);
+        try
+        {
+            foreach (var variable in variables)
+            {
+                Environment.SetEnvironmentVariable(variable, null);
+            }
 
-        Assert.Equal(UserDataPaths.RootDirectory(), Path.GetDirectoryName(settings));
-        Assert.Equal(
-            Path.GetDirectoryName(LocalModelStore.DefaultRootDirectory()),
-            Path.GetDirectoryName(settings));
-        Assert.DoesNotContain(
-            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
-            settings,
-            StringComparison.Ordinal);
+            var settings = new AppSettingsStore().Path;
+            var profile = UserDataPaths.DefaultRootDirectory();
+            Assert.Equal(Path.Combine(profile, "settings.json"), settings);
+            Assert.Equal(Path.Combine(profile, "models"), new LocalModelStore().RootDirectory);
+            Assert.Equal("..", Path.GetRelativePath(PackagingIdentity.InstallRootDirectory(), settings)
+                .Split(Path.DirectorySeparatorChar)[0]);
+        }
+        finally
+        {
+            foreach (var (variable, value) in previous)
+            {
+                Environment.SetEnvironmentVariable(variable, value);
+            }
+        }
     }
 }

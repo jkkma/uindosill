@@ -140,20 +140,7 @@ internal static class EngineFactory
     /// <summary>
     /// The named backend, or — when nothing is named — the fastest tier whose binaries are on disk.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The default was an unconditional Vulkan until 2026-08-20, which meant a build carrying the
-    /// CUDA drop ran at RTF 0.0110 where 0.0064 was available unless every invocation said
-    /// <c>--backend cuda</c>. The <c>cuda</c> directory is what the second channel adds and the
-    /// default channel omits, so its presence is a decision somebody already made — an 818 MB
-    /// installer against 82 MB — rather than something to make them repeat per command.
-    /// </para>
-    /// <para>
-    /// This changes what a script that omits <c>--backend</c> runs on, which is why the loaded
-    /// backend is now reported whenever it is not the one asked for. <c>--backend vulkan</c> pins
-    /// the old behaviour exactly.
-    /// </para>
-    /// </remarks>
+    /// <remarks>An explicit name pins the request. The CLI reports a different backend after load.</remarks>
     public static ComputeBackend ParseBackend(string? value, string? nativeDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(value))

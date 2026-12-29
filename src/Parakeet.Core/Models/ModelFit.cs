@@ -4,10 +4,7 @@ namespace Parakeet.Core.Models;
 /// Whether a machine has the memory to run a catalogue entry, and what to say when it does not.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The heuristic applies only to <see cref="ModelTask.Answering"/>. Other engines have
-/// different memory requirements for weights, activations and decoder buffers.
-/// </para>
+/// <para>The heuristic applies to <see cref="ModelTask.Answering"/> and <see cref="ModelTask.Tidying"/>.</para>
 /// <para>
 /// <b>The rule is a heuristic anchored to two measurements, not a model of the allocator.</b> On
 /// the second machine — 15.6 GiB of system memory, integrated graphics, so the weights live in
@@ -60,10 +57,7 @@ public static class ModelFit
     {
         ArgumentNullException.ThrowIfNull(model);
 
-        // Only the language-model entries are big enough for this to be a real question, and
-        // saying it about a 2 MiB speech detector on a small machine would be noise. The tidying
-        // entry is a 3.9 GiB language model, and the decision that added it (2026-09-01) says
-        // the warning applies to it as it does to the answering ones.
+        // Warn for language-model weights, including the tidying model.
         if (model.Task is not (ModelTask.Answering or ModelTask.Tidying))
         {
             return null;

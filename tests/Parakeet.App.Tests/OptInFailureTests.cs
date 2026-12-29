@@ -1,10 +1,10 @@
 using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
-using Parakeet.Audio;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Translation;
+using static Parakeet.App.Tests.TidyTests;
+using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
 
@@ -24,50 +24,15 @@ public class OptInFailureTests
         FakeSpeakerLabellerOptions? speakers = null,
         FakeTranslatorOptions? translator = null)
     {
-        var directory = TestTemp.NewDirectory("uindosill-optin");
-        var main = new MainWindowViewModel(
-            new FakeEngineProvider(speakers: speakers, translator: translator),
-            new LocalModelStore(directory),
-            ModelCatalog.Default, player: new FakeMediaPlayer());
-        main.Transcribe.OutputDirectory = directory;
-
-        main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor })
-            .GetAwaiter().GetResult();
-
-        return (main.Transcribe, directory);
-    }
-
-    private static string WriteWav(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        var samples = new float[16_000 * 4];
-        var random = new Random(5);
-
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var second = i / 16_000.0;
-            samples[i] = second is > 0.5 and < 3.2
-                ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / 16_000.0))
-                : (float)(random.NextDouble() * 0.001 - 0.0005);
-        }
-
-        WavWriter.WriteFile(path, samples, 16_000);
-        return path;
-    }
-
-    private static void Select(TranscribeViewModel viewModel, params string[] ids)
-    {
-        foreach (var format in viewModel.Formats)
-        {
-            format.IsSelected = ids.Contains(format.Id, StringComparer.Ordinal);
-        }
+        var (_, viewModel, directory) = TranscribeTestFixture.Create("uindosill-optin", () => new FakeEngineProvider(speakers: speakers, translator: translator));
+        return (viewModel, directory);
     }
 
     [Fact]
     public async Task ALabellerThatCannotLoadStopsTheBatchBeforeAnyFileIsDecoded()
     {
         var (viewModel, directory) = Create(speakers: new FakeSpeakerLabellerOptions { FailOnLoad = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav"), WriteWav(directory, "b.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav"), WriteSpeechWav(directory, "b.wav")]);
         Select(viewModel, "txt");
         viewModel.LabelSpeakers = true;
         viewModel.SpeakerCount = 2;
@@ -87,7 +52,7 @@ public class OptInFailureTests
     public async Task ATranslatorThatCannotLoadStopsTheBatchTheSameWay()
     {
         var (viewModel, directory) = Create(translator: new FakeTranslatorOptions { FailOnLoad = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
         viewModel.TranslateToEnglish = true;
 
@@ -103,7 +68,7 @@ public class OptInFailureTests
     public async Task ALabellerThatFailsOnAFileLeavesTheTranscriptAndTheRowSaysWhatIsMissing()
     {
         var (viewModel, directory) = Create(speakers: new FakeSpeakerLabellerOptions { FailOnLabel = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt", "rttm");
         viewModel.LabelSpeakers = true;
         viewModel.SpeakerCount = 2;
@@ -139,7 +104,7 @@ public class OptInFailureTests
     public async Task ATranslatorThatFailsOnAFileLeavesTheSpokenTranscriptUnderThePlainNameWithNoSwitcher()
     {
         var (viewModel, directory) = Create(translator: new FakeTranslatorOptions { FailOnTranslate = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
         viewModel.TranslateToEnglish = true;
 

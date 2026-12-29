@@ -59,22 +59,8 @@ public class SearchTokenizerTests
 
 public class TranscriptWindowBuilderTests
 {
-    private static TranscriptDocument Transcript(params string[] texts)
-    {
-        // Ten-second segments back to back, so segment n covers [10n, 10n+10).
-        var segments = new List<TranscriptSegment>();
-        for (var i = 0; i < texts.Length; i++)
-        {
-            segments.Add(new TranscriptSegment
-            {
-                Start = TimeSpan.FromSeconds(i * 10),
-                End = TimeSpan.FromSeconds((i * 10) + 10),
-                Text = texts[i],
-            });
-        }
-
-        return new TranscriptDocument { Segments = segments };
-    }
+    private static TranscriptDocument Transcript(params string[] texts) =>
+        TranscriptFixtures.WithoutDuration(texts);
 
     [Fact]
     public void EveryNonEmptySegmentLandsInAtLeastOneWindow()
@@ -118,8 +104,8 @@ public class TranscriptWindowBuilderTests
             Assert.InRange(w.LastSegment, w.FirstSegment, 30);
             Assert.Equal(document.Segments[w.FirstSegment - 1].Start, w.Start);
             Assert.Equal(document.Segments[w.LastSegment - 1].End, w.End);
-            Assert.Contains($"segment number {w.FirstSegment - 1}", w.Text, StringComparison.Ordinal);
-            Assert.Contains($"segment number {w.LastSegment - 1}", w.Text, StringComparison.Ordinal);
+            var expected = document.Segments.Skip(w.FirstSegment - 1).Take(w.LastSegment - w.FirstSegment + 1);
+            Assert.Equal(string.Join(' ', expected.Select(segment => segment.Text)), w.Text);
         });
     }
 

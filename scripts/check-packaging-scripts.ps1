@@ -380,6 +380,7 @@ Test-Case 'a damaged cached model is downloaded again' {
 }
 
 # ---- vendor-llm-natives.ps1 ----
+Copy-Script 'vendor-download.ps1' | Out-Null
 $archives = Join-Path $root 'archives'
 $native = Join-Path $root 'native'
 $documentation = Join-Path $repo 'docs/NATIVE-BINARIES.md'

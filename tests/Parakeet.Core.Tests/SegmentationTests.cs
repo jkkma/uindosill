@@ -4,10 +4,10 @@ namespace Parakeet.Core.Tests;
 
 public class StreamingSegmenterTests
 {
-    private static (List<AudioSegment> Segments, SegmentationReport Report) Run(
-        float[] samples, VoiceActivityOptions? options = null, int blockSize = 4096)
+    internal static (List<AudioSegment> Segments, SegmentationReport Report) Run(
+        float[] samples, VoiceActivityOptions? options = null, int blockSize = 4096, ISpeechDetectorStream? detector = null)
     {
-        var segmenter = new StreamingSegmenter(TestAudio.SampleRate, options);
+        var segmenter = new StreamingSegmenter(TestAudio.SampleRate, options, detector);
         var segments = new List<AudioSegment>();
 
         for (var offset = 0; offset < samples.Length; offset += blockSize)
@@ -85,6 +85,8 @@ public class StreamingSegmenterTests
             Assert.True(
                 segment.Duration <= TimeSpan.FromSeconds(30.001),
                 $"segment {segment.Index} is {segment.Duration.TotalSeconds:0.###}s, past the cap");
+            // A forced cut inside speech still carries the detector's speech flag.
+            Assert.True(segment.SpeechDetected);
         }
     }
 
@@ -112,6 +114,9 @@ public class StreamingSegmenterTests
         var samples = TestAudio.Build((70, true));
         var (segments, _) = Run(samples);
 
+        Assert.Equal(3, segments.Count);
+        Assert.Equal(TimeSpan.Zero, segments[0].Start);
+        Assert.Equal(TimeSpan.FromSeconds(70), segments[^1].End);
         for (var i = 1; i < segments.Count; i++)
         {
             var gap = (segments[i].Start - segments[i - 1].End).Duration();
@@ -140,24 +145,17 @@ public class StreamingSegmenterTests
     }
 
     [Fact]
-    public void DetectedSpeechCarriesTheFlagIncludingAcrossACapCut()
-    {
-        // The cap places the cut but the gate affirmed the content, so a forced cut inside
-        // continuous detected speech stays SpeechDetected — false is reserved for segments
-        // nothing affirmed, which is fixed-window mode's whole output.
-        var samples = TestAudio.Build((70, true));
-        var options = VoiceActivityOptions.Default with { MaxSegmentLength = TimeSpan.FromSeconds(30) };
-        var (segments, _) = Run(samples, options);
-
-        Assert.True(segments.Count >= 2);
-        Assert.All(segments, s => Assert.True(s.SpeechDetected));
-    }
-
-    [Fact]
     public void EveryDetectedSpeechFrameEndsUpInsideSomeSegment()
     {
         var samples = TestAudio.Build((0.4, false), (2, true), (0.8, false), (3, true), (0.6, false), (1, true));
         var (segments, report) = Run(samples);
+
+        // Probe the middle of each synthetic burst using positions from the input fixture.
+        foreach (var probe in new[] { 1.4, 4.7, 7.3 })
+        {
+            var at = TimeSpan.FromSeconds(probe);
+            Assert.Contains(segments, segment => segment.Start <= at && at < segment.End);
+        }
 
         var covered = TimeSpan.FromSeconds(segments.Sum(s => s.Duration.TotalSeconds));
 
@@ -193,7 +191,6 @@ public class StreamingSegmenterTests
     [Theory]
     [InlineData(256)]
     [InlineData(1000)]
-    [InlineData(4096)]
     [InlineData(65536)]
     public void ResultIsIndependentOfTheBlockSizeItWasFedIn(int blockSize)
     {
@@ -215,11 +212,16 @@ public class StreamingSegmenterTests
         var samples = TestAudio.Build((0.5, false), (3, true), (1, false), (2, true), (0.5, false));
         var (segments, _) = Run(samples);
 
+        Assert.Equal(2, segments.Count);
         foreach (var segment in segments)
         {
-            var expected = TimeSpan.FromSeconds(segment.Samples.Length / (double)segment.SampleRate);
+            Assert.Equal(TestAudio.SampleRate, segment.SampleRate);
+            var offset = (int)Math.Round(segment.Start.TotalSeconds * TestAudio.SampleRate);
+            var expected = TimeSpan.FromSeconds(segment.Samples.Length / (double)TestAudio.SampleRate);
             Assert.Equal(expected, segment.Duration);
             Assert.Equal(segment.Start + expected, segment.End);
+            Assert.True(samples.AsSpan(offset, segment.Samples.Length).SequenceEqual(segment.Samples.Span),
+                $"segment starting at {segment.Start} must match the input samples at offset {offset}");
         }
     }
 
@@ -435,7 +437,7 @@ public class StreamingSegmenterTests
     }
 
     /// <summary>A plain sine at a chosen RMS level, for tests about the gate's thresholds.</summary>
-    private static float[] Tone(double seconds, double dbfs)
+    internal static float[] Tone(double seconds, double dbfs)
     {
         var amplitude = (float)(Math.Pow(10, dbfs / 20) * Math.Sqrt(2));
         var samples = new float[(int)(seconds * TestAudio.SampleRate)];

@@ -62,15 +62,8 @@ public class OptionTabTests
     /// control exists but never that it is on this page. Moving a control into the wrong TabItem is
     /// one line's difference in a 1400-line file, and it is exactly what these tests are for.
     /// </remarks>
-    private static T Drawn<T>(MainWindow window, string name) where T : Control
-    {
-        var found = window.GetVisualDescendants().OfType<T>()
-            .Where(c => c.Name == name)
-            .ToList();
-
-        Assert.True(found.Count == 1, $"expected one drawn {typeof(T).Name} named '{name}', found {found.Count}");
-        return found[0];
-    }
+    private static T Drawn<T>(MainWindow window, string name) where T : Control =>
+        AskFindBarWindow.Drawn<T>(window, name, quoteName: true);
 
     [AvaloniaFact]
     public void TheExportTabCarriesTheFormatsTheFolderAndTheExportButton()
@@ -86,8 +79,11 @@ public class OptionTabTests
 
         var first = viewModel.Transcribe.Formats[0];
         var tick = Assert.Single(ticks, c => ReferenceEquals(c.DataContext, first));
+        Assert.Equal(first.IsSelected, tick.IsChecked);
         tick.IsChecked = !first.IsSelected;
         Assert.Equal(tick.IsChecked, first.IsSelected);
+        first.IsSelected = !first.IsSelected;
+        Assert.Equal(first.IsSelected, tick.IsChecked);
 
         // The page's own button, bound, dark in the state this page opens in — nothing is
         // selected in a queue that is on another tab — and explained by the notice beside it,
@@ -137,11 +133,6 @@ public class OptionTabTests
         // and touches nothing can still find the licences.
         Drawn<Button>(window, "ShowAbout");
 
-        // **The cut moved behind Advanced on 2026-08-29 and this is what that costs a test.** A
-        // TabControl realises only its selected page, so every assertion below would fail on a
-        // control that is present in the name scope and not being drawn — which is precisely the
-        // distinction `Drawn` exists to make, and why this switches the sub-tab rather than
-        // reaching past it with FindControl.
         var subTabs = Drawn<TabControl>(window, "SettingsSubTabs");
         subTabs.SelectedIndex = 1;
         window.UpdateLayout();
@@ -192,10 +183,13 @@ public class OptionTabTests
 
         var warning = window.GetVisualDescendants().OfType<TextBlock>()
             .Where(t => t.Classes.Contains("warning") && t.Text is { Length: > 0 })
-            .Select(t => t.Text!)
             .ToList();
 
-        var banner = Assert.Single(warning, t => t.Contains("affect processing, output quality and model loading", StringComparison.Ordinal));
+        var banner = Assert.Single(warning, t => t.Text!.Contains("affect processing, output quality and model loading", StringComparison.Ordinal));
+        var firstOption = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),
+            box => Equals(box.Content, "Fixed windows instead of speech detection"));
+        Assert.True(banner.TranslatePoint(new Avalonia.Point(0, banner.Bounds.Height), window)!.Value.Y
+            < firstOption.TranslatePoint(default, window)!.Value.Y);
 
         // Until 2026-09-06 the banner also said which side had been measured — "Every default here
         // was measured. Most alternatives have not been" — and two asserts held it there. The
@@ -203,8 +197,8 @@ public class OptionTabTests
         // banner now says what the controls change and what a wrong choice costs, and nothing
         // about who measured what. What it must still not do is overclaim in either direction:
         // no "dangerous", and no measurement claim that the page no longer backs.
-        Assert.DoesNotContain("dangerous", banner, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("measured", banner, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("dangerous", banner.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("measured", banner.Text, StringComparison.OrdinalIgnoreCase);
     }
 
     [AvaloniaFact]
@@ -241,28 +235,10 @@ public class OptionTabTests
         Assert.Contains("audio settings reset when Uindosill closes", text, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The Transcribe tab carries the two extra passes — translation first, speakers last — and
-    /// says where everything else went.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The half of the moves nothing else checks. A control duplicated rather than moved leaves two
-    /// boxes for one setting: both bind to the same property, so both work, and the second one is
-    /// found months later by somebody who ticked the one that was scrolled off screen. The
-    /// forwarding line is asserted with them, because a control that moves without one is as hard
-    /// to find as a control that was deleted.
-    /// </para>
-    /// <para>
-    /// Asked of the visual tree and not of <c>FindControl</c>, which cannot answer this question at
-    /// all: <c>FindControl</c> reads the window's name scope, and the name scope holds every page's
-    /// controls whether or not the page is being drawn — so it finds the Export and Settings tabs'
-    /// controls from here and every absence assertion below would fail on a correct window.
-    /// Gotcha 31.
-    /// </para>
-    /// </remarks>
+    /// <summary>Checks that per-run opt-ins are drawn on Transcribe and other options live on their own tabs.</summary>
+    /// <remarks>Counting and locating the actual controls detects duplicated bindings.</remarks>
     [AvaloniaFact]
-    public void TheTranscribeTabCarriesTheTwoPassesAndSaysWhereTheRestWent()
+    public void TheTranscribeTabCarriesOnlyThePerRunOptIns()
     {
         var window = Open(Transcribe, out var viewModel);
 

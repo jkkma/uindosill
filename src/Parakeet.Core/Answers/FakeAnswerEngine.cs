@@ -48,19 +48,12 @@ public sealed record FakeAnswerOptions
 }
 
 /// <summary>
-/// An engine that produces grammar-shaped answers citing real segments, with no model: the
-/// counterpart of <see cref="FakeTranscriptionEngine"/>, and what makes the chat panel and its
-/// tests buildable before a single native is vendored.
+/// A weight-free answer engine for exercising the chat panel and its tests.
 /// </summary>
 /// <remarks>
-/// The behaviour it fakes is the honest one, not the convenient one: it abstains on an empty
-/// transcript and on empty evidence in every mode, because those are the paths the register's
-/// decision 6 requires an answer to have, and a fake that always answered would let a panel ship
-/// with no abstain state. Its citations come from the evidence it was handed, so everything it
-/// says passes <see cref="CitationValidator"/> against the same transcript — and the one bullet
-/// it marks <c>[?]</c> is there so a renderer's uncited state is exercised too. The v1 lesson
-/// stands: a fake more forgiving than the device let two real defects through, so this one
-/// refuses evidence that does not belong to the transcript it was asked about.
+/// Empty transcripts and empty evidence produce an abstention.
+/// Cited bullets use the supplied windows, up to five; the independent validator checks them.
+/// Section and reduction passes omit the lead. The optional uncited bullet appears only outside summary stages.
 /// </remarks>
 public sealed class FakeAnswerEngine : IAnswerEngine
 {
@@ -176,10 +169,6 @@ public sealed class FakeAnswerEngine : IAnswerEngine
             yield break;
         }
 
-        // Empty evidence abstains whatever the mode: the whole-transcript path hands over
-        // windows tiling the recording, it does not hand over nothing — and a fake that filled
-        // the gap itself would be more forgiving than the real engine, which is how two v1
-        // defects got through.
         if (_options.AlwaysAbstain
             || request.Transcript.IsEmpty
             || request.Evidence.Count == 0)
@@ -197,11 +186,7 @@ public sealed class FakeAnswerEngine : IAnswerEngine
             yield return $"[{evidence[0].CitationId}]\n";
         }
 
-        // One bullet per evidence window, citing the window's own run — and quoting its first
-        // words verbatim only where the real prompt asks for a quote at all: the
-        // whole-transcript and survey paths dropped the «…» requirement on 2026-08-25 (citation
-        // trust there is resolve-only), so the fake hands those modes the cited, quoteless
-        // bullets the panel really gets.
+        // Quote verbatim only in modes whose prompt requires it.
         var quoted = request.Mode is not (AnswerMode.WholeTranscript or AnswerMode.Survey or AnswerMode.MapReduce);
         var labels = new[] { "First", "Second", "Third", "Fourth", "Fifth" };
         for (var i = 0; i < evidence.Count && i < labels.Length; i++)

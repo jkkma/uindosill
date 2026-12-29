@@ -160,9 +160,12 @@ public class QuestionSetTests
 
         if (!IsLabelled(doc.RootElement))
         {
-            // A template carries one placeholder per kind and promises the composition it will
-            // have; the promise is checked, the count is not, and no placeholder may read as a label.
-            foreach (var q in doc.RootElement.GetProperty("questions").EnumerateArray())
+            var questions = doc.RootElement.GetProperty("questions").EnumerateArray().ToArray();
+            Assert.Equal(
+                Kinds.Order(StringComparer.Ordinal),
+                questions.Select(q => q.GetProperty("kind").GetString()).Order(StringComparer.Ordinal));
+
+            foreach (var q in questions)
             {
                 Assert.StartsWith("TEMPLATE", q.GetProperty("question").GetString(), StringComparison.Ordinal);
             }

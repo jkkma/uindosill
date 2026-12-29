@@ -388,12 +388,10 @@ public class TranscriptNormalizerTests
     [Fact]
     public void CerTokensFoldWidthAndCompatibilityFormsThatTheWordRuleLeavesDifferent()
     {
-        Assert.Equal(
-            TranscriptNormalizer.CharacterErrorRateTokens("123", keepPunctuation: false),
-            TranscriptNormalizer.CharacterErrorRateTokens("１２３", keepPunctuation: false));
-        Assert.Equal(
-            TranscriptNormalizer.CharacterErrorRateTokens("カタカナ", keepPunctuation: false),
-            TranscriptNormalizer.CharacterErrorRateTokens("ｶﾀｶﾅ", keepPunctuation: false));
+        Assert.Equal(["1", "2", "3"], TranscriptNormalizer.CharacterErrorRateTokens("123", keepPunctuation: false));
+        Assert.Equal(["1", "2", "3"], TranscriptNormalizer.CharacterErrorRateTokens("１２３", keepPunctuation: false));
+        Assert.Equal(["カ", "タ", "カ", "ナ"], TranscriptNormalizer.CharacterErrorRateTokens("カタカナ", keepPunctuation: false));
+        Assert.Equal(["カ", "タ", "カ", "ナ"], TranscriptNormalizer.CharacterErrorRateTokens("ｶﾀｶﾅ", keepPunctuation: false));
 
         // The word rule folds neither, which is why a score from one is not a score from the other.
         Assert.NotEqual(
@@ -404,9 +402,9 @@ public class TranscriptNormalizerTests
     [Fact]
     public void CerTokensDropWhitespaceSoASpacedHypothesisScoresAsAnUnspacedOne()
     {
-        Assert.Equal(
-            TranscriptNormalizer.CharacterErrorRateTokens("日本語の文", keepPunctuation: false),
-            TranscriptNormalizer.CharacterErrorRateTokens(" 日本 語 の 文 ", keepPunctuation: false));
+        string[] expected = ["日", "本", "語", "の", "文"];
+        Assert.Equal(expected, TranscriptNormalizer.CharacterErrorRateTokens("日本語の文", keepPunctuation: false));
+        Assert.Equal(expected, TranscriptNormalizer.CharacterErrorRateTokens(" 日本 語 の 文 ", keepPunctuation: false));
     }
 
     [Fact]
@@ -822,9 +820,7 @@ public class GermanNumberWordsTests
         Assert.Empty(missingSplits);
         Assert.Equal(20_146, gateRows);
 
-        // Every offender is listed rather than only the count. If this ever fails, the question is
-        // which word it caught and whether the grammar or the corpus is wrong, and a bare number
-        // answers neither.
+        // Report the total and up to forty examples to diagnose the grammar or corpus.
         Assert.True(
             offenders.Count == 0,
             $"the rewrite is not a no-op on written text: {offenders.Count} of {sentences} sentences in " +

@@ -30,14 +30,8 @@ from ..protocol import RequestError
 def resolve_auto(model_dir: str | None = None) -> list[str]:
     """What `auto` resolves to for the diariser, for a given model directory.
 
-    **It depends on the model directory, which is why it takes one**, and it is `["cpu"]` without
-    one: the election turns on whether that directory holds the derived graphs, and a caller with no
-    model loaded cannot be told anything better than the answer that is right on a machine which has
-    never exported them. The `providers` op passes the loaded model's path when there is one.
-
-    `cuda` stays reachable by name on a machine whose torch build has it — see
-    :meth:`PyannoteEngine._resolve_device` — and `dml` where the graphs are installed, through
-    :meth:`PyannoteEngine._install_onnx_route`. Neither is elected by `auto`.
+    CUDA is offered when the torch build supports it, including before a model is loaded.
+    WebGPU requires the derived graphs in the model directory. DirectML is named explicitly.
 
     The reasoning lives with the constants it reads, in :func:`.pyannote_engine.resolve_auto`; this
     is the name the sidecar imports and it delegates so there is one election rather than two.
@@ -91,11 +85,8 @@ class Diariser:
         that left, which is why the sidecar and the host once had to agree about which of two
         meanings the field carried; with one engine the meaning is fixed and the check can be flat.
 
-        **`provider` names a torch device or an ONNX Runtime execution provider.** `auto` is the
-        CPU and `cuda` is reachable by name on a machine whose torch build has it; `webgpu` and
-        `dml` move both neural stages onto the graphs exported by
-        `scripts/export-diariser-onnx.py`, and are refused — never quietly given the CPU — when
-        those are not installed.
+        The provider names a torch device or ONNX embedding provider. Auto tries CUDA,
+        WebGPU with the derived graphs, then CPU. A named ONNX provider requires the graphs.
 
         **`batch_size` of `None` means the model's own value**, which is its config's.
         """

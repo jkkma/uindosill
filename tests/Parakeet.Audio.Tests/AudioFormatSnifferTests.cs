@@ -34,17 +34,12 @@ public class AudioFormatSnifferTests
         return [.. bytes];
     }
 
-    [Fact]
-    public void RiffWaveIsWav() =>
-        Assert.Equal(AudioContainer.Wav, AudioFormatSniffer.Detect(Header("RIFF", 4, "WAVE")).Container);
-
-    [Fact]
-    public void Rf64IsWav() =>
-        Assert.Equal(AudioContainer.Wav, AudioFormatSniffer.Detect(Header("RF64", 4, "WAVE")).Container);
-
-    [Fact]
-    public void Bw64IsWav() =>
-        Assert.Equal(AudioContainer.Wav, AudioFormatSniffer.Detect(Header("BW64", 4, "WAVE")).Container);
+    [Theory]
+    [InlineData("RIFF")]
+    [InlineData("RF64")]
+    [InlineData("BW64")]
+    public void WaveSignaturesAreDetected(string signature) =>
+        Assert.Equal(AudioContainer.Wav, AudioFormatSniffer.Detect(Header(signature, 4, "WAVE")).Container);
 
     [Fact]
     public void RiffThatIsNotWaveIsNotClaimed() =>

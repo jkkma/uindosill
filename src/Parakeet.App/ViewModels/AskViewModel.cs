@@ -12,14 +12,7 @@ namespace Parakeet.App.ViewModels;
 /// chat panel that asks it questions.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Two halves, built in the order the register asked for.</b> <c>docs/V2-ASK-THE-TRANSCRIPT.md</c>
-/// argued that playback should land before any language model does, and it did — the transport
-/// and the cues shipped with v1, on timings the pipeline already writes. The chat half is
-/// <see cref="Chat"/>, wired over the same player and the same queue; when nothing can stand
-/// behind it — no engine in the build, no model file, no transcript — it is covered by a notice
-/// that says which, because a covered control that does not explain itself reads as broken.
-/// </para>
+/// <para>The player and chat use the same recording queue. The chat explains when its model or evidence is unavailable.</para>
 /// <para>
 /// <b>The window never writes a timestamp of its own.</b> Every time drawn here comes off a
 /// <c>TranscriptSegment</c> unchanged. That is the same rule the citation design sets for the model
@@ -124,10 +117,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
     public bool HasRecordings => Recordings.Count > 0;
 
-    /// <summary>The transcript of the selected recording, or null when none is selected.</summary>
-    /// <summary>
-    /// The lines the tab is showing: the transcript as it was said, or its English translation.
-    /// </summary>
+    /// <summary>The selected spoken, English or tidied lines, or null without a recording.</summary>
     /// <remarks>
     /// <para>
     /// Everything on this tab reads the transcript through here — the highlight that follows the
@@ -173,13 +163,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Why no word lights up while the English is being read — or null on the spoken transcript.
     /// </summary>
-    /// <remarks>
-    /// Said rather than left to be noticed: the mark works on one pane and not the other, and a
-    /// feature that silently stops is indistinguishable from a broken one. Until later on 2026-08-23
-    /// this also said the English was not cut into sentences; it is now — the translator is given
-    /// the sentences the transcript's lines are cut into, so the English has the same lines at the
-    /// same times — and what remains true is the word: a translated sentence carries no word times.
-    /// </remarks>
+    /// <remarks>English lines have no word timings.</remarks>
     public string? TranslationPaneNotice =>
         IsShowingTranslation
             ? "English is timed by sentence. Switch to Transcript to follow individual spoken words."
@@ -209,7 +193,6 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
     private int AvailablePane(int pane) => pane switch
     {
-        0 => 0,
         1 when CanShowTranslation => 1,
         2 when CanShowTidy => 2,
         _ => 0,
@@ -332,26 +315,19 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     /// know; the counter beside it says when it has come round.
     /// </remarks>
     [RelayCommand(CanExecute = nameof(CanStepMatches))]
-    private void NextMatch()
-    {
-        if (_matches.Count == 0)
-        {
-            return;
-        }
-
-        _matchIndex = (_matchIndex + 1) % _matches.Count;
-        NotifySearch();
-    }
+    private void NextMatch() => StepMatch(1);
 
     [RelayCommand(CanExecute = nameof(CanStepMatches))]
-    private void PreviousMatch()
+    private void PreviousMatch() => StepMatch(_matches.Count - 1);
+
+    private void StepMatch(int offset)
     {
         if (_matches.Count == 0)
         {
             return;
         }
 
-        _matchIndex = (_matchIndex - 1 + _matches.Count) % _matches.Count;
+        _matchIndex = (_matchIndex + offset) % _matches.Count;
         NotifySearch();
     }
 
@@ -638,20 +614,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
 
         Recordings.CollectionChanged -= OnRecordingsChanged;
 
-        if (SelectedRecording is { } job)
-        {
-            job.Lines.CollectionChanged -= OnLinesChanged;
-            job.TranslatedLines.CollectionChanged -= OnLinesChanged;
-            job.TidiedLines.CollectionChanged -= OnLinesChanged;
-            job.PropertyChanged -= OnRecordingChanged;
-
-            // And the voices, which is the subscription that would actually outlive this: a
-            // JobViewModel belongs to the Transcribe tab and goes on existing after this one is
-            // disposed, so a handler left on one of its speakers is a disposed tab still being
-            // told about renames.
-            job.Speakers.CollectionChanged -= OnSpeakersChanged;
-            UnwatchAllVoices();
-        }
+        DetachRecording(SelectedRecording);
 
         CancelOpening();
         _player.Dispose();
@@ -670,15 +633,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     {
         CancelOpening();
 
-        if (oldValue is not null)
-        {
-            oldValue.Lines.CollectionChanged -= OnLinesChanged;
-            oldValue.TranslatedLines.CollectionChanged -= OnLinesChanged;
-            oldValue.TidiedLines.CollectionChanged -= OnLinesChanged;
-            oldValue.PropertyChanged -= OnRecordingChanged;
-            oldValue.Speakers.CollectionChanged -= OnSpeakersChanged;
-            UnwatchAllVoices();
-        }
+        DetachRecording(oldValue);
 
         if (newValue is not null)
         {
@@ -727,6 +682,22 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         {
             _ = OpenRecordingAsync(newValue);
         }
+    }
+
+    private void DetachRecording(JobViewModel? job)
+    {
+        if (job is null)
+        {
+            return;
+        }
+
+        job.Lines.CollectionChanged -= OnLinesChanged;
+        job.TranslatedLines.CollectionChanged -= OnLinesChanged;
+        job.TidiedLines.CollectionChanged -= OnLinesChanged;
+        job.PropertyChanged -= OnRecordingChanged;
+        job.Speakers.CollectionChanged -= OnSpeakersChanged;
+        // The Transcribe tab can still hold the job and its speaker objects.
+        UnwatchAllVoices();
     }
 
     private void CancelOpening()
@@ -787,16 +758,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// The open recording changed something about itself — which, for this tab, means a translation
-    /// arrived for a row somebody is already reading.
-    /// </summary>
-    /// <remarks>
-    /// The pane snaps to the English the first time one appears, because asking for a translation
-    /// and then having to find where it went is the wrong way round. It snaps once: a reader who
-    /// switches back to the transcript stays there, and this only fires again when another
-    /// recording gains a translation of its own.
-    /// </remarks>
+    /// <summary>Moves from the spoken pane when English or a tidied transcript first arrives.</summary>
     private void OnRecordingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not (nameof(JobViewModel.HasTranslation) or nameof(JobViewModel.HasTidy)))

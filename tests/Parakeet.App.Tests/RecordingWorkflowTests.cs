@@ -83,12 +83,15 @@ public class RecordingWorkflowTests
         main.Transcribe.AddFiles([NewFile("keep.wav")]);
         main.Transcribe.StatusMessage = "Keep this status.";
         var selected = main.Transcribe.Jobs.Single();
+        main.Transcribe.SelectedJob = selected;
         var window = new MainWindow(provider.Open) { DataContext = main };
         window.Show();
         try
         {
             Browse(window);
+            Assert.Equal(1, provider.Calls);
             Assert.Same(selected, Assert.Single(main.Transcribe.Jobs));
+            Assert.Same(selected, main.Transcribe.SelectedJob);
             Assert.Equal("Keep this status.", main.Transcribe.StatusMessage);
         }
         finally { window.Close(); }

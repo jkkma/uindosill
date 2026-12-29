@@ -65,7 +65,7 @@ public sealed record ResolvedCitation
     /// <summary>The first cited segment's start, when the citation resolves.</summary>
     public TimeSpan? Start { get; init; }
 
-    /// <summary>The last cited segment's end, when the citation resolves.</summary>
+    /// <summary>The latest end time among the cited segments, when the citation resolves.</summary>
     public TimeSpan? End { get; init; }
 
     /// <summary>The unique complete raw passage that contains an unsupported narrower citation.</summary>
@@ -89,8 +89,6 @@ public sealed record ResolvedBullet
 
     /// <summary>At least one ordinary quoted span lacks a match in anchored transcript speech.</summary>
     public bool HasUnverifiedOrdinaryQuote { get; init; }
-    internal bool? AllExplicitQuotesFound { get; init; }
-    internal bool AnyQuoteDependsOnTidyReplacement { get; init; }
 
     internal IReadOnlySet<string> UnverifiedTimes { get; init; } = new HashSet<string>(StringComparer.Ordinal);
 
@@ -106,10 +104,10 @@ public sealed record ResolvedBullet
     /// Whether every explicit verbatim quote occurs in at least one eligible cited span.
     /// Null when there is no explicit quote or no source speech to check.
     /// </summary>
-    public bool? QuoteFound => AllExplicitQuotesFound;
+    public bool? QuoteFound { get; internal init; }
 
     /// <summary>At least one missing quote depends on wording changed by transcript cleanup.</summary>
-    public bool QuoteDependsOnTidyReplacement => AnyQuoteDependsOnTidyReplacement;
+    public bool QuoteDependsOnTidyReplacement { get; internal init; }
 }
 
 /// <summary>A whole answer against a transcript.</summary>
@@ -447,11 +445,7 @@ public static class CitationValidator
         var shown = shownEvidence?.OrderBy(window => window.FirstSegment)
             .ThenBy(window => window.LastSegment).ToArray();
 
-        var bullets = new List<ResolvedBullet>(answer.Bullets.Count);
-        foreach (var bullet in answer.Bullets)
-        {
-            bullets.Add(ResolveForRequest(bullet));
-        }
+        var bullets = answer.Bullets.Select(ResolveForRequest).ToList();
 
         return new AnswerValidation
         {
@@ -539,8 +533,8 @@ public static class CitationValidator
         {
             Bullet = bullet,
             Citations = citations,
-            AllExplicitQuotesFound = quoteFound,
-            AnyQuoteDependsOnTidyReplacement = wordsWereChecked && missing.Length > 0
+            QuoteFound = quoteFound,
+            QuoteDependsOnTidyReplacement = wordsWereChecked && missing.Length > 0
                 && citations.Any(citation => citation.Check.QuoteUsesTidyReplacement
                     && missing.Any(quote => CheckQuote(transcript, citation.Citation.StartSegment!.Value,
                         citation.Citation.EndSegment!.Value, quote).UsesTidyReplacement)),

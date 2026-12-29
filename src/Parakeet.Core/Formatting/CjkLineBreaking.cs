@@ -6,11 +6,8 @@ namespace Parakeet.Core.Formatting;
 /// Line breaking for scripts written without spaces between words — Japanese first, and Chinese
 /// and Korean by the same rules where they apply.
 ///
-/// <para><b>Why the subtitle writers need this at all.</b> Every wrap in
-/// <see cref="SubtitleCueBuilder"/> breaks at a space, because a Latin line has nowhere else to
-/// break. A Japanese line has no spaces, so it is one token and comes back unwrapped: measured on
-/// 2026-09-04, a 74-character sentence was written as a single SubRip line running 11.52 seconds.
-/// A player shows that as one long row off the edge of the frame.</para>
+/// <para>Space-delimited wrapping leaves an unspaced Japanese sentence in a single token.
+/// This breaker finds candidate boundaries between characters.</para>
 ///
 /// <para><b>Width is not character count.</b> A full-width character occupies two columns where a
 /// half-width one occupies one, so 13 full-width characters and 13 half-width ones are not the
@@ -20,10 +17,7 @@ namespace Parakeet.Core.Formatting;
 ///
 /// <para><b>Kinsoku shori</b> (禁則処理) is the rule that some characters may not begin a line and
 /// others may not end one: a line may not open with 。 or 、 or a closing bracket, and may not
-/// close with an opening one. The sets below are the common ones. This is a deliberately small
-/// implementation of a large convention — it is not UAX #14, it does not do line-breaking for
-/// Thai or Khmer, and it does not implement 分割禁止 for Latin runs embedded in Japanese beyond
-/// keeping them whole.</para>
+/// close with an opening one. This covers common marks and may break embedded Latin runs.</para>
 ///
 /// <para><b>Runes, not chars.</b> A non-BMP kanji is one character and two UTF-16 code units;
 /// breaking a line between its surrogates produces two replacement characters on screen. The same
@@ -103,36 +97,18 @@ internal static class CjkLineBreaking
             index = end;
         }
 
-        return lines.Count == 0 ? [string.Empty] : lines;
+        return lines;
     }
 
     /// <summary>
-    /// Cuts the text into pieces of at most <paramref name="maxColumns"/> columns, breaking
-    /// between characters and obeying kinsoku — the character-script analogue of splitting a Latin
-    /// line at spaces.
+    /// Splits text between characters near <paramref name="maxColumns"/>, adjusting the break for kinsoku.
     /// </summary>
     public static List<string> SplitByColumns(string text, int maxColumns)
     {
-        var pieces = new List<string>();
-        if (string.IsNullOrEmpty(text)) return pieces;
-        if (maxColumns < 2) maxColumns = 2;
-
-        var runes = text.EnumerateRunes().ToList();
-        var index = 0;
-
-        while (index < runes.Count)
-        {
-            var end = BreakPoint(runes, index, maxColumns);
-            var piece = Join(runes, index, end).Trim();
-            if (piece.Length > 0)
-            {
-                pieces.Add(piece);
-            }
-
-            index = end;
-        }
-
-        return pieces;
+        return Wrap(text, maxColumns, int.MaxValue)
+            .Select(piece => piece.Trim())
+            .Where(piece => piece.Length > 0)
+            .ToList();
     }
 
     /// <summary>
@@ -153,9 +129,7 @@ internal static class CjkLineBreaking
 
         if (end >= runes.Count) return runes.Count;
 
-        // A line may not begin with a closing mark or a small kana, so let the current line hang
-        // one character past its limit rather than pushing the mark down. Bounded: a run of them
-        // is followed one at a time and never past the end.
+        // Keep closing marks and small kana on the previous line, even past its column limit.
         while (end < runes.Count && CannotStartLine.Contains(runes[end].ToString(), StringComparison.Ordinal))
         {
             end++;

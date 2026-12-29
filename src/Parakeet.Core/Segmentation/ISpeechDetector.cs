@@ -6,13 +6,7 @@ namespace Parakeet.Core.Segmentation;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Why this exists.</b> The energy gate cannot hear a pause under a music bed. Measured on a
-/// broadcast documentary on 2026-08-23: the bed under the narration sat at −23 dBFS median, above
-/// the line the gate's threshold can never rise past, so segments ran to the thirty-second cap while
-/// the recogniser's own word timings showed pauses of a second and more inside them
-/// (<c>docs/UNPROVEN.md</c>). A detector trained on speech answers the question the gate cannot —
-/// "is this speech" rather than "is this loud" — and what it costs is a second model on the
-/// transcription path, which is why it is an opt-in and the gate is still the default.
+/// A trained detector distinguishes speech from a loud background that can keep an energy gate open.
 /// </para>
 /// <para>
 /// Core declares the seam and knows nothing about the model behind it: the shipping one is a Silero

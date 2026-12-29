@@ -208,21 +208,22 @@ public partial class AskChatTests
     {
         var transcript = SpeakerFixture(
             (0, "Maria", "The budget was approved."),
-            (90, "Maria", "The office will move."));
-        if (mentionsTom)
-        {
-            transcript = SpeakerFixture((0, "Maria", "The budget was approved."),
-                (90, "Tom", "I checked the maintenance schedule."));
-        }
+            mentionsTom ? (90, "Tom", "I checked the layoffs schedule.")
+                : (90, "Maria", "The office will move."));
 
         var provider = new SectionAnswerProvider((request, _, _) => Task.FromResult(
             request.Question.Contains("layoffs", StringComparison.Ordinal) ? "NOT_IN_TRANSCRIPT"
                 : "The budget was approved. [S1]"));
         var chat = OpenFixture(transcript, provider);
 
-        await AskAsync(chat, "What did Maria say about the budget?");
+        await EstablishMariaReference(chat, provider);
+        var requestsBeforeTom = provider.Requests.Count;
         await AskAsync(chat, "What did Tom say about layoffs?");
-        Assert.True(chat.Entries[^1].Abstained);
+        var tom = chat.Entries[^1];
+        Assert.True(tom.Abstained);
+        Assert.Null(tom.Failure);
+        Assert.Equal(mentionsTom, tom.CanCopy);
+        Assert.Equal(requestsBeforeTom + (mentionsTom ? 1 : 0), provider.Requests.Count);
         var requests = provider.Requests.Count;
         await AskAsync(chat, "What else did he say?");
 
@@ -261,10 +262,12 @@ public partial class AskChatTests
     [InlineData("whole")]
     public async Task AnExplicitNewSpeakerReplacesTheReferenceAcrossCompletionPaths(string outcome)
     {
+        const string tomQuestion = "Did Tom announce layoffs?";
         var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var provider = new SectionAnswerProvider(async (request, _, ct) =>
         {
-            if (request.Question.Contains("budget", StringComparison.Ordinal))
+            if (request.Question != tomQuestion)
             {
                 return "The budget was approved. [S1]";
             }
@@ -272,7 +275,7 @@ public partial class AskChatTests
             if (outcome == "stop")
             {
                 running.TrySetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                await release.Task.WaitAsync(ct);
             }
 
             return outcome switch
@@ -284,27 +287,76 @@ public partial class AskChatTests
         });
         var chat = OpenFixture(SpeakerFixture((0, "Maria", "The budget was approved."),
             (600, "Tom", "I scheduled a meeting about layoffs.")), provider);
-        await AskAsync(chat, "What did Maria say about the budget?");
+        await EstablishMariaReference(chat, provider);
 
         if (outcome == "whole")
         {
             provider.ModePreference = Parakeet.App.Services.AskModePreference.WholeTranscript;
         }
 
-        chat.QuestionText = "Did Tom announce layoffs?";
+        var timeout = TimeSpan.FromSeconds(5);
+        chat.QuestionText = tomQuestion;
         var pending = chat.AskCommand.ExecuteAsync(null);
-        if (outcome == "stop")
+        try
         {
-            await running.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            chat.StopCommand.Execute(null);
+            if (outcome == "stop")
+            {
+                await running.Task.WaitAsync(timeout);
+                chat.StopCommand.Execute(null);
+            }
+            await pending.WaitAsync(timeout);
         }
-        await pending;
+        finally
+        {
+            release.TrySetCanceled();
+        }
+
+        var tom = chat.Entries[^1];
+        Assert.Equal(tomQuestion, tom.Question);
+        Assert.Equal(tomQuestion, provider.Requests[^1].Question);
+        Assert.Equal(outcome == "whole" ? AnswerMode.WholeTranscript : AnswerMode.Retrieval, provider.Requests[^1].Mode);
+        if (outcome is "abstain" or "whole")
+        {
+            Assert.True(tom.Abstained);
+            Assert.Null(tom.Failure);
+            Assert.True(tom.CanCopy);
+        }
+        else
+        {
+            Assert.False(tom.Abstained);
+            Assert.Equal(outcome switch
+            {
+                "failure" => "Synthetic server failure.",
+                "stop" => "Stopped.",
+                _ => "The model produced no answer. Ask again, or ask differently.",
+            }, tom.Failure);
+        }
 
         provider.ModePreference = Parakeet.App.Services.AskModePreference.Automatic;
         var requestCount = provider.Requests.Count;
         await AskAsync(chat, "What else did he say?");
         Assert.Equal(requestCount, provider.Requests.Count);
         Assert.Contains("Who are you asking about", chat.Entries[^1].AbstainedText, StringComparison.Ordinal);
+    }
+
+    private static async Task EstablishMariaReference(AskChatViewModel chat, SectionAnswerProvider provider)
+    {
+        const string opening = "What did Maria say about the budget?";
+        await AskAsync(chat, opening);
+        var maria = Assert.Single(chat.Entries);
+        Assert.Null(maria.Failure);
+        Assert.False(maria.Abstained);
+        var citations = maria.Bullets.SelectMany(bullet => bullet.Citations).Concat(maria.Lead?.Citations ?? []);
+        Assert.Contains(citations, chip => chip.IsResolved);
+
+        const string probe = "What else did she say?";
+        await AskAsync(chat, probe);
+        var followUp = provider.Requests[^1];
+        Assert.Equal(probe, followUp.Question);
+        Assert.Equal(opening, followUp.PreviousTurn?.Question);
+        Assert.Equal("Maria", followUp.PreviousTurn?.Speaker);
+        Assert.Null(chat.Entries[^1].Failure);
+        Assert.False(chat.Entries[^1].Abstained);
     }
 
     [Fact]
@@ -510,7 +562,9 @@ public partial class AskChatTests
             _ => throw new InvalidOperationException("Invalid source sought."));
         await entry.CopyCommand.ExecuteAsync(null);
 
-        Assert.All(entry.Bullets.SelectMany(bullet => bullet.Citations), chip =>
+        var chips = entry.Bullets.SelectMany(bullet => bullet.Citations).ToArray();
+        Assert.Equal(3, chips.Length);
+        Assert.All(chips, chip =>
         {
             Assert.False(chip.SeekCommand.CanExecute(null));
             Assert.Equal("?", chip.Display);
@@ -522,14 +576,6 @@ public partial class AskChatTests
         Assert.Contains("extends past the end", copy, StringComparison.Ordinal);
     }
 
-    private static TranscriptDocument GroundingTranscript(params string[] lines) => new()
-    {
-        AudioDuration = TimeSpan.FromSeconds(lines.Length * 10),
-        Segments = lines.Select((line, index) => new TranscriptSegment
-        {
-            Text = line,
-            Start = TimeSpan.FromSeconds(index * 10),
-            End = TimeSpan.FromSeconds(index * 10 + 10),
-        }).ToArray(),
-    };
+    private static TranscriptDocument GroundingTranscript(params string[] lines) =>
+        TranscriptFixtures.Transcript(lines);
 }

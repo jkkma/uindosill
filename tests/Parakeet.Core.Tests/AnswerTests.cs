@@ -3,6 +3,7 @@ using Parakeet.Core.Audio;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
+using static Parakeet.Tests.TranscriptFixtures;
 
 namespace Parakeet.Core.Tests;
 
@@ -375,7 +376,7 @@ public class AnswerParserTests
             "It was noted",
             AnswerParser.Parse("- It was noted, [S1]\n").Bullets[0].Text);
 
-        // A semicolon before a stop goes the same way, and a legitimate comma stays put.
+        // A comma between clauses remains in the bullet.
         Assert.Equal(
             "One thing, then another.",
             AnswerParser.Parse("- One thing, then another [S1].\n").Bullets[0].Text);
@@ -464,13 +465,15 @@ public class AnswerParserTests
         Assert.Single(bullet.Citations);
     }
 
-    [Fact]
-    public void CrlfAndCrIsToleratedInTheModelOutput()
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void ModelOutputAcceptsLfCrlfAndCr(string newline)
     {
-        var answer = AnswerParser.Parse("- first claim [S1]\r\n- second claim [S2]\r\n");
+        var answer = AnswerParser.Parse($"- first claim [S1]{newline}- second claim [S2]{newline}");
 
-        Assert.Equal(2, answer.Bullets.Count);
-        Assert.Equal("first claim", answer.Bullets[0].Text);
+        Assert.Equal(["first claim", "second claim"], answer.Bullets.Select(bullet => bullet.Text));
     }
 
     [Fact]
@@ -653,26 +656,6 @@ public class CitationValidatorTests
         Assert.False(validation.Lead!.Citations[0].Check.ShownToModel);
         Assert.True(validation.Bullets[0].Citations[0].Check.ShownToModel);
         Assert.False(validation.AllCitationsPass);
-    }
-
-    private static TranscriptDocument Transcript(params string[] texts)
-    {
-        var segments = new List<TranscriptSegment>();
-        for (var i = 0; i < texts.Length; i++)
-        {
-            segments.Add(new TranscriptSegment
-            {
-                Start = TimeSpan.FromSeconds(i * 10),
-                End = TimeSpan.FromSeconds((i * 10) + 10),
-                Text = texts[i],
-            });
-        }
-
-        return new TranscriptDocument
-        {
-            Segments = segments,
-            AudioDuration = TimeSpan.FromSeconds(texts.Length * 10),
-        };
     }
 
     [Fact]

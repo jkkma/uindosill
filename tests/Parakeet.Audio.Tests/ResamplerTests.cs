@@ -247,9 +247,13 @@ public class ResamplerTests
     {
         // A rate coprime with 16000 would need one phase per output sample of a second — tens of
         // megabytes of table — so it is not built, and the filter is the one this class always had.
-        var resampler = new Resampler(44_101);
+        const int rate = 44_101;
+        var resampler = new Resampler(rate);
+        var input = Tone(rate, 1.0);
 
         Assert.Equal(0, resampler.TabulatedPhases);
-        Assert.Equal(16_000, Whole(resampler, Tone(44_101, 1.0)).Count);
+        var samples = Whole(resampler, input);
+        Assert.Equal(16_000, samples.Count);
+        Assert.Equal(Untabulated(rate, input), samples);
     }
 }

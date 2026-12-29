@@ -50,13 +50,7 @@ public sealed record CudaDriver(CudaDriverAvailability Availability, int DeviceC
 /// decided is whether to <i>install</i> the CUDA build, so the probe has to work before it exists —
 /// which puts it on this side of the process boundary and out of Python's reach.
 /// </para>
-/// <para>
-/// <b>`nvcuda.dll`, not the adapter name.</b> The display driver installs the CUDA driver API
-/// alongside itself, so its presence answers "can this machine run CUDA" rather than "is there a
-/// card with NVIDIA in its name" — which is the question, and which a WMI adapter query gets wrong
-/// in both directions: an NVIDIA adapter with a driver too old for the pack, and an enumerated
-/// adapter on a machine where the driver was removed.
-/// </para>
+/// <para>The CUDA driver API answers whether CUDA can run, independent of the adapter name.</para>
 /// <para>
 /// <b>The device is counted rather than the library merely loaded</b>, on the same principle as
 /// <c>placement.py</c>: a library that loads is registration, and registration is not capability.
@@ -64,23 +58,17 @@ public sealed record CudaDriver(CudaDriverAvailability Availability, int DeviceC
 /// 1.8 GB download on the strength of a stale file is exactly the failure this counts to avoid.
 /// </para>
 /// <para>
-/// <b>Nothing here initialises a context or allocates on the device.</b> <c>cuInit</c> is the
-/// documented prerequisite for enumeration and is what this pays; it is cheap and it is not a
-/// context. This runs on the Settings page rather than at launch all the same, because the driver's
-/// first initialisation is not free and most users never open it.
+/// <c>cuInit</c> permits enumeration without allocating a device context during launch and Settings checks.
 /// </para>
 /// </remarks>
 public static class CudaDriverProbe
 {
     private const string Library = "nvcuda.dll";
 
-    /// <summary>`CUDA_SUCCESS`. Every other value is a failure this treats as an unanswered question.</summary>
+    /// <summary>CUDA_SUCCESS.</summary>
     private const int CudaSuccess = 0;
 
-    /// <summary>
-    /// `CUDA_ERROR_NO_DEVICE`. The one failure that is an *answer* rather than an unknown: the
-    /// driver is here, it worked, and it found nothing.
-    /// </summary>
+    /// <summary>CUDA_ERROR_NO_DEVICE, one of the answers classified as Absent.</summary>
     private const int CudaErrorNoDevice = 100;
 
     /// <summary>
@@ -99,11 +87,7 @@ public static class CudaDriverProbe
     /// <summary>
     /// Asks the driver, answering <see cref="CudaDriver.Unknown"/> rather than throwing.
     /// </summary>
-    /// <remarks>
-    /// Every failure is caught. This is a probe behind an optional download, and there is no
-    /// failure of it worth taking a window down for: the product without the pack is the product
-    /// as it ships.
-    /// </remarks>
+    /// <remarks>Initialization codes 35, 100 and 803 mean Absent. Other initialization failures mean Unknown.</remarks>
     public static CudaDriver Describe()
     {
         if (!OperatingSystem.IsWindows())

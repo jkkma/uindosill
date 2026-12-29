@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Parakeet.Core.Transcription;
 
@@ -42,67 +41,8 @@ public sealed class WordTimedVttFormatter : ITranscriptFormatter
     /// </summary>
     public string FileExtension => ".words.vtt";
 
-    public string Format(TranscriptDocument document, TranscriptFormatOptions? options = null)
-    {
-        ArgumentNullException.ThrowIfNull(document);
-        options ??= TranscriptFormatOptions.Default;
-
-        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles, document.AudioDuration);
-        var builder = new StringBuilder();
-
-        // The same header the plain vtt output writes, from the same method, so the strip-the-tags
-        // comparison against it covers the whole file rather than only the cue payloads. What this
-        // file is gets said by its name; what the vtt header can say — that the text is a
-        // translation — has to be said identically in both or the comparison fails on exactly those
-        // documents.
-        builder.Append(VttFormatter.Header(document, options.NewLine));
-
-        for (var i = 0; i < cues.Count; i++)
-        {
-            var cue = cues[i];
-            builder.Append((i + 1).ToString(CultureInfo.InvariantCulture)).Append(options.NewLine);
-            builder.Append(Timecode.ToVtt(cue.Start))
-                   .Append(" --> ")
-                   .Append(Timecode.ToVtt(cue.End))
-                   .Append(options.NewLine);
-
-            // The speaker prefix is bare text before the first span, in both branches, exactly where
-            // VttFormatter puts it — so stripping every tag from this output still reproduces the
-            // plain vtt byte for byte. Bare text matches neither :past nor :future, which is right:
-            // a name is not spoken, so it never lights up.
-            var prefix = VttFormatter.EscapeText(options.Subtitles.SpeakerPrefix(cue.Speaker));
-
-            if (cue.LineWords.Count == 0)
-            {
-                // The engine reported no word timestamps for the segment behind this cue, so
-                // there is nothing to tag. The cue builder times such a segment by each chunk's
-                // share of the characters, which is a reasonable guess about when to show a line
-                // and a worthless one about when a word is spoken — so no timings are emitted
-                // rather than character-share timings dressed up as measured ones.
-                for (var line = 0; line < cue.Lines.Count; line++)
-                {
-                    if (line == 0)
-                    {
-                        builder.Append(prefix);
-                    }
-
-                    // As in the plain formatter, keep markup literal and do not end the cue early.
-                    var text = cue.Lines[line];
-                    var blank = text.Length == 0 && (line > 0 || prefix.Length == 0);
-                    builder.Append(blank ? " " : VttFormatter.EscapeText(text)).Append(options.NewLine);
-                }
-            }
-            else
-            {
-                builder.Append(prefix);
-                AppendTimedLines(builder, cue, options.NewLine);
-            }
-
-            builder.Append(options.NewLine);
-        }
-
-        return builder.ToString();
-    }
+    public string Format(TranscriptDocument document, TranscriptFormatOptions? options = null) =>
+        VttFormatter.Format(document, options, wordTimed: true);
 
     /// <summary>
     /// Writes the cue payload as <c>&lt;c&gt;word&lt;/c&gt;</c> spans separated by a timestamp
@@ -113,7 +53,7 @@ public sealed class WordTimedVttFormatter : ITranscriptFormatter
     /// no-op — the cue is already displayed — and is exactly what FFmpeg's validator rejects. Its
     /// span is still emitted, so it becomes <c>:past</c> once the second timestamp elapses.
     /// </remarks>
-    private static void AppendTimedLines(StringBuilder builder, SubtitleCue cue, string newLine)
+    internal static void AppendTimedLines(StringBuilder builder, SubtitleCue cue, string newLine)
     {
         // Compared as whole truncated milliseconds rather than as TimeSpans, because a parser
         // compares what was written down. Two words 300 microseconds apart are strictly increasing

@@ -414,9 +414,7 @@ public partial class MainWindow : Window
         }
 
         var duration = viewModel.Ask.DurationSeconds;
-        var fraction = duration > 0
-            ? Math.Clamp(viewModel.Ask.PositionSeconds / duration, 0, 1)
-            : 0;
+        var fraction = Math.Clamp(viewModel.Ask.PositionSeconds / duration, 0, 1);
 
         puck.Margin = new Thickness(fraction * travel, 0, 0, 0);
     }
@@ -459,18 +457,21 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var back = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-            var command = back ? viewModel.Ask.PreviousMatchCommand : viewModel.Ask.NextMatchCommand;
-
-            if (command.CanExecute(null))
-            {
-                command.Execute(null);
-            }
+            StepMatch(viewModel.Ask, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
 
             e.Handled = true;
         };
 
         WireFindShortcuts(box);
+    }
+
+    private static void StepMatch(AskViewModel ask, bool backwards)
+    {
+        var command = backwards ? ask.PreviousMatchCommand : ask.NextMatchCommand;
+        if (command.CanExecute(null))
+        {
+            command.Execute(null);
+        }
     }
 
     /// <summary>
@@ -507,14 +508,7 @@ public partial class MainWindow : Window
 
                 if (e.Key == Key.F3 && (modifiers & ~KeyModifiers.Shift) == KeyModifiers.None)
                 {
-                    var command = modifiers.HasFlag(KeyModifiers.Shift)
-                        ? viewModel.Ask.PreviousMatchCommand
-                        : viewModel.Ask.NextMatchCommand;
-
-                    if (command.CanExecute(null))
-                    {
-                        command.Execute(null);
-                    }
+                    StepMatch(viewModel.Ask, modifiers.HasFlag(KeyModifiers.Shift));
 
                     e.Handled = true;
                     return;
@@ -523,7 +517,6 @@ public partial class MainWindow : Window
                 if (e.Key == Key.Escape
                     && modifiers == KeyModifiers.None
                     && box.IsKeyboardFocusWithin
-                    && viewModel.Ask.HasSearchTerm
                     && viewModel.Ask.ClearSearchCommand.CanExecute(null))
                 {
                     viewModel.Ask.ClearSearchCommand.Execute(null);
@@ -1011,21 +1004,11 @@ public partial class MainWindow : Window
     {
         base.OnOpened(e);
 
-        // Square the corner, once there is a handle to square. The design calls for a square
-        // window, and on Windows 11 the compositor rounds top-level windows on its own terms —
-        // extending the client area to the decorations does not hand the corner over. DWM takes a
-        // preference rather than a radius, and one of its values is do-not-round, which is the
-        // whole reason this design is reachable where the earlier 12px one was not.
-        //
-        // Nothing reads the answer: this is decoration, and a machine that refuses gets the
-        // rounded corner it would have had anyway. See Services/WindowFrame.cs.
+        // Apply native decoration only after the window handle exists.
         if (TryGetPlatformHandle() is { } handle)
         {
             Services.WindowFrame.MakeSquare(handle.Handle);
 
-            // And the shadow, which is the other half of "where does this window end". Removing
-            // the title bar removed the whole frame, and a frameless window on Windows casts no
-            // shadow — so against a light desktop the application had no visible edge at all.
             Services.WindowFrame.GiveShadow(handle.Handle);
         }
 
@@ -1039,12 +1022,7 @@ public partial class MainWindow : Window
         {
             _ = viewModel.Updates.CheckOnLaunchAsync();
 
-            // The CUDA flavour finishes its own set-up: the pack cannot ride inside that
-            // channel's installer (the 2 GiB release-asset limit; the strip's comment in the
-            // XAML carries the numbers), so the launch starts the download where the machine
-            // could use it and nobody has pressed Stop. Fire and forget on the update check's
-            // own terms — nothing about a 1.8 GB fetch belongs between the user and the window
-            // they opened — and the strip above the tabs is where it shows and stops.
+            // Eligible CUDA installs can continue setup without blocking window launch.
             viewModel.InstallCudaPackOnLaunch();
         }
     }

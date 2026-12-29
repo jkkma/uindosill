@@ -21,20 +21,8 @@ public sealed record CudaPackPart
 /// What the CUDA pack is, pinned: its parts, their digests, and the torch build it carries.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>Separate from <c>models.json</c> on purpose.</b> The pack is not a model — it does not go in
-/// the model store, it is not offered in the Models tab, and its "is it installed" question is
-/// answered by <see cref="PythonRuntime.IsCudaPack"/> rather than by <c>IModelStore</c>. Putting it
-/// in the catalogue would have got it a row in a tab about weights and a delete button that removed
-/// the wrong thing.
-/// </para>
-/// <para>
-/// <b>It borrows the catalogue's shape all the same</b>, because the download is genuinely the same
-/// problem: several pinned files, each with a size and a digest, fetched with resume into a staging
-/// directory and moved into place all-or-nothing. <see cref="AsDescriptor"/> is the adapter, and it
-/// is what lets <see cref="ModelInstaller"/> do the fetching rather than a second downloader being
-/// written here.
-/// </para>
+/// <para>The pack sits outside the model catalogue. <see cref="AsDescriptor"/> supplies the
+/// pinned file metadata and required descriptor fields for <see cref="ModelInstaller"/>.</para>
 /// </remarks>
 public sealed record CudaPackManifest
 {
@@ -113,12 +101,7 @@ public sealed record CudaPackManifest
             DirectoryName = directoryName,
             Verified = Verified,
 
-            // **Three fields the catalogue requires and this entry has no honest value for.** The
-            // pack is not weights: it has no quantisation, and its licence is the three upstream
-            // packages' own rather than one this entry could name. They are filled in rather than
-            // left blank because the descriptor is a borrowed shape — the pack is never in the
-            // catalogue, never listed in the Models tab, and nothing reads these — and inventing a
-            // plausible licence string here would be the more dangerous of the two mistakes.
+            // The downloader requires these descriptor fields even though the pack is not model weights.
             Quantisation = "none",
             License = "See the upstream packages: PyTorch (BSD-3-Clause) and its bundled NVIDIA " +
                       "CUDA libraries, whose terms are NVIDIA's.",

@@ -74,15 +74,7 @@ public sealed record SidecarTranslatorOptions
 /// can judge; the sentence that came back instead tells them at a glance whether they are looking
 /// at a word of difference or at a decoder repeating one phrase for 512 tokens.
 /// </para>
-/// <para>
-/// <b>It is a weaker instrument than the diariser's and says so.</b> That one compares
-/// probabilities and has three orders of magnitude between a faithful provider and a diverging one.
-/// A translation is a string, so this is identical-or-not per sentence with no margin: a provider
-/// that goes wrong only on long or unusual inputs passes six short ones. What it catches is the
-/// failure that has actually been seen — DirectML's repetition-loop collapse, wrong on all 32
-/// sentences measured. What establishes a translator on a machine is the gate corpus, and nothing
-/// smaller.
-/// </para>
+/// <para>Short reference sentences check exact output. Longer or unusual inputs still need a corpus gate.</para>
 /// </remarks>
 public sealed record TranslationParityResult
 {
@@ -91,8 +83,7 @@ public sealed record TranslationParityResult
     /// <summary>
     /// False when the check itself could not be run — the sidecar answered the <c>parity</c>
     /// request with an error rather than a verdict; <see cref="Reason"/> carries it, and the
-    /// English is unverified rather than known wrong. <see cref="ParityResult.Ran"/> on the
-    /// diariser's result says why this is a state of its own and not the null of "not run".
+    /// English is unverified rather than known wrong.
     /// </summary>
     public bool Ran { get; init; } = true;
 
@@ -143,28 +134,8 @@ public sealed record TranslationParityResult
 /// Translation into English by Marian, run in the bundled Python.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The engine moved out of process on 2026-08-21, and what it buys is that the beam search and the
-/// tokenizer are HuggingFace's own rather than this project's: <c>transformers.generate</c> over
-/// <c>optimum</c>'s ONNX Runtime sessions, in place of ~2,760 lines of C# that reimplemented a
-/// SentencePiece processor, a Marian tokenizer, a beam search and a decoder loop. Every one of
-/// those was a second place for a decode to drift from the one that was scored.
-/// </para>
-/// <para>
-/// <b>The policy did not move with it.</b> The <c>&gt;&gt;eng&lt;&lt;</c> target token is applied
-/// here by <see cref="TranslationRequest.Build"/>, the limit a source is refused against is
-/// enforced here, and refusing the word-timed subtitle format is the caller's. The sidecar does the
-/// two things only the model can do — count a string's tokens and translate it — and is told
-/// nothing about what either means. That is the same division <see cref="SidecarSpeakerLabeller"/>
-/// draws, kept deliberately, so that moving an engine across a process boundary does not also move
-/// the decisions.
-/// </para>
-/// <para>
-/// <b>One request per segment.</b> A decode is about half a second and a protocol line is
-/// microseconds, so batching buys nothing and costs the streaming: each translated segment is
-/// yielded as it arrives, which is what lets a long transcript render while it is still being
-/// written.
-/// </para>
+/// <para>The sidecar owns tokenization and generation. The host marks each source, enforces
+/// token limits and yields each translated segment as it arrives.</para>
 /// </remarks>
 public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
 {
@@ -172,32 +143,11 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
     /// The token every source must carry on the many-to-one family. One vocabulary entry, id 693,
     /// not three punctuation marks and a word.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The marking is policy and stays on this side: measured 2026-08-19, the many-to-one
-    /// checkpoint handed Spanish without it returned fluent German — its first declared target —
-    /// rather than an error, so the token goes on at the seam where forgetting it is not an option
-    /// a translator has.
-    /// </para>
-    /// <para>
-    /// <b>Which checkpoints need it is not policy, and since 2026-09-04 it is not a constant.</b>
-    /// The sidecar reports at load whether the loaded vocabulary holds this piece, the catalogue
-    /// declares whether it should, and the two disagreeing is refused. Until the load has answered,
-    /// the capabilities carry what the catalogue declared — or this, for a checkpoint loaded from a
-    /// bare directory with nothing to declare it.
-    /// </para>
-    /// </remarks>
+    /// <remarks>The loaded vocabulary can require a target marker; a catalogue declaration must
+    /// agree with the sidecar. Until then, use the declared token or the bare-directory default.</remarks>
     public const string EnglishTargetToken = ">>eng<<";
 
-    /// <summary>
-    /// What the tokenizer will say, used until it has said it.
-    /// </summary>
-    /// <remarks>
-    /// The checkpoint's <c>tokenizer_config.json</c> declares <c>model_max_length</c> 512 and the
-    /// sidecar reads it at load. This is what that read will return, carried so that a caller
-    /// asking before the weights are in can be told a number rather than nothing — the same thing
-    /// the in-process translator did, and for the same reason.
-    /// </remarks>
+    /// <summary>The expected tokenizer limit until the sidecar reports it at load.</summary>
     private const int DeclaredMaxSourceTokens = 512;
 
     private readonly SidecarTranslatorOptions _options;
@@ -224,11 +174,7 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
             EngineName = "marian-onnx-python",
             ModelId = options.ModelId,
 
-            // The provider that was *asked for*, which is not always the one that will run: "auto"
-            // is resolved inside the sidecar and lands here at load. Reported rather than left at a
-            // flat Cpu because for every value but auto it is already known and already true, and
-            // nothing writes a translator backend into a transcript's provenance before the load
-            // that corrects it — see LoadAsync.
+            // Report the requested backend until the sidecar resolves it at load.
             Backend = ExecutionProviders.Parse(options.Provider),
             TargetToken = options.HasDeclaredTargetToken ? options.DeclaredTargetToken : EnglishTargetToken,
 
@@ -238,12 +184,7 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
             RequiresSourceLanguage = false,
             PreservesWordTimings = false,
 
-            // False, and the change from the in-process translator that this is the one to notice.
-            // The decode happens in another process with no way in: cancelling stops the host
-            // sending the next segment, and the one already being decoded runs to completion —
-            // which is exactly what this flag being false means. Half a second, at beam 6 on the
-            // measured checkpoint, and there is no partial result to salvage in any case: a
-            // truncated translation is the failure the whole contract exists to avoid.
+            // Cancellation prevents the next request; an in-flight decode runs to completion.
             SupportsCancellation = false,
             HonoursContext = false,
 
@@ -255,17 +196,8 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
 
     public TranslatorCapabilities Capabilities { get; private set; }
 
-    /// <summary>
-    /// The decode the sidecar reported using, or null before load.
-    /// </summary>
-    /// <remarks>
-    /// Carried because the graphs are pinned and the search over them is not: six beams rather than
-    /// the config file's four, 512 new tokens, length penalty 1.0, early stopping off. Every one of
-    /// those changes the English, and a run that cannot say which search produced it is one nobody
-    /// can reproduce. The values live in the sidecar, which is what performs the search; this is
-    /// how they reach a report.
-    /// </remarks>
-    public string? DecodeDescription { get; private set; }
+    /// <summary>The decode settings reported by the sidecar, or null before load.</summary>
+    public string? DecodeDescription => Capabilities.DecodeDescription;
 
     public async ValueTask LoadAsync(CancellationToken ct = default)
     {
@@ -304,12 +236,8 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
             Apply(reply.GetProperty("capabilities"));
             ApplyTargetToken(reply.GetProperty("capabilities"));
 
-            // Every backend but the CPU is checked against the committed reference before it is
-            // used, on the diariser's terms and for the same reason: `auto` selects WebGPU, WebGPU
-            // was measured faithful on one card with one driver, and DirectML's diarisation defect
-            // turned out to be driver-mediated — so "faithful where it was measured" does not
-            // transfer, and a wrong translator produces English rather than an error. Six short
-            // sentences, about two seconds, once per load.
+            // Driver-specific output differences need checking on each non-CPU load, so compare
+            // a few sentences against the committed reference before translating.
             if (Capabilities.Backend != ComputeBackend.Cpu)
             {
                 Parity = await CheckParityAsync(ct).ConfigureAwait(false);
@@ -346,21 +274,13 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
         }
         catch (PythonEngineException exception)
         {
-            // The check crashed, which is neither the CPU's "not run" nor a fixture that is missing
-            // — the sidecar reports that structurally, below. Until 2026-08-22 all three were the
-            // same null, and English went out unverified with nothing said; this is now a result
-            // that says the check did not run and why.
+            // A failed parity request leaves the output unverified and carries its diagnostic.
             return new TranslationParityResult { Passed = false, Ran = false, Reason = exception.Message };
         }
 
         if (!reply.TryGetProperty("available", out var available) || available.ValueKind != JsonValueKind.True)
         {
-            // No fixture for this checkpoint: nothing was compared, and until 2026-09-04 the null
-            // said so — silently. With one fixture per checkpoint that silence became a trap: a
-            // bundle synced before the Japanese reference existed loaded that checkpoint on WebGPU
-            // with no line to say it had been checked against nothing. So it is now the same
-            // "could not be run" result a crashed check gives, with the sidecar's reason, which the
-            // callers print as a warning: the English is unverified rather than known wrong.
+            // A missing fixture leaves output unverified for the reason reported by the sidecar.
             var missing = reply.TryGetProperty("reason", out var why) && why.ValueKind == JsonValueKind.String
                 ? why.GetString()
                 : "the sidecar has no parity fixture for this checkpoint";
@@ -394,7 +314,6 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
         };
     }
 
-    /// <summary>Takes the sidecar's word for what loaded, over this side's expectation of it.</summary>
     /// <summary>
     /// What the vocabulary says about the target token, held to what the catalogue declared.
     /// </summary>
@@ -459,12 +378,10 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
                 : Capabilities.MaxSourceTokens,
         };
 
-        DecodeDescription = Describe(capabilities);
+        var decodeDescription = Describe(capabilities);
         FellBackFrom = ExecutionProviders.ReadFellBackFrom(capabilities);
 
-        // On the capability as well as on this class, so the driver can carry it into the
-        // transcript's provenance without knowing which translator it is talking to.
-        Capabilities = Capabilities with { DecodeDescription = DecodeDescription };
+        Capabilities = Capabilities with { DecodeDescription = decodeDescription };
     }
 
     private static string? Describe(JsonElement capabilities)
@@ -502,8 +419,7 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
 
         await LoadAsync(ct).ConfigureAwait(false);
 
-        // Built here rather than inline so that no translator can forget the target token: a source
-        // without it comes back as fluent German rather than as an error.
+        // Build applies the vocabulary's target marker before the source goes to the decoder.
         // Marian only receives source text. Do not allocate or normalise history it cannot use.
         var requests = TranslationRequest.Build(segments, options with { ContextSegments = 0 }, Capabilities.TargetToken);
         var total = segments.Count > 0 ? segments[^1].End : TimeSpan.Zero;
@@ -532,8 +448,7 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
             {
                 Text = text,
 
-                // Not the source's words under new text. Every clause of the contract that costs
-                // something costs it here.
+                // Translated words cannot reuse source word timings.
                 Words = [],
             };
 

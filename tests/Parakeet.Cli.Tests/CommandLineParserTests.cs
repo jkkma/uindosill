@@ -128,6 +128,10 @@ public class CommandLineParserTests
 
         Assert.Contains("--format", help, StringComparison.Ordinal);
         Assert.Contains("-f,", help, StringComparison.Ordinal);
+        Assert.Contains("--out", help, StringComparison.Ordinal);
+        Assert.Contains("-o,", help, StringComparison.Ordinal);
+        Assert.Contains("--quiet", help, StringComparison.Ordinal);
+        Assert.Contains("-q,", help, StringComparison.Ordinal);
         Assert.Contains("<file>", help, StringComparison.Ordinal);
     }
 

@@ -70,35 +70,13 @@ public sealed record TranscriptDocument
     /// </summary>
     public string? SpeakerModelId { get; init; }
 
-    /// <summary>
-    /// Which execution provider named the speakers, when a labeller ran. Beside
-    /// <see cref="SpeakerModelId"/> rather than folded into it, because the model alone need not
-    /// identify the answer. That was established rather than assumed, on the diariser retired
-    /// 2026-08-27: measured on AMI test, that one graph scored 16.3324% DER on the CPU, 16.3319% on
-    /// WebGPU and 16.1021% on CUDA (docs/UNPROVEN.md). Whether the shipping pipeline's device moves
-    /// its labels is unmeasured, which is a reason to keep recording the device rather than to stop.
-    /// A transcript naming only the model says which weights ran and not which labels they produced,
-    /// which is half a provenance.
-    /// </summary>
+    /// <summary>Execution provider reported by the speaker labeller after loading.</summary>
     public ComputeBackend? SpeakerBackend { get; init; }
 
     /// <summary>
-    /// Which runtime ran the speaker embedder, as <c>runtime:provider</c> — <c>torch:cpu</c> or
-    /// <c>onnxruntime:webgpu</c>. Null when the labeller reports no embedder — the canned one — and
-    /// otherwise <c>torch:&lt;device&gt;</c>, since the shipping pipeline runs both stages on one
-    /// runtime. It was null for every labeller but DiariZen, which had two; that engine left on
-    /// 2026-08-27.
+    /// Speaker embedding runtime and provider, such as <c>torch:cpu</c> or
+    /// <c>onnxruntime:webgpu</c>. Null when the labeller does not report it.
     /// </summary>
-    /// <remarks>
-    /// <b><see cref="SpeakerBackend"/> cannot carry this, which is the whole reason for a second
-    /// field.</b> The second diariser runs segmentation in torch and negotiates a provider only for
-    /// its embedder, and the torch embedder and ONNX Runtime's CPU provider both report
-    /// <see cref="ComputeBackend.Cpu"/> — so a transcript recording only that word cannot say which
-    /// of the two produced its labels. They are not interchangeable: measured 2026-08-26, the ONNX
-    /// embedder returns 222 speaker turns where torch returns 225 on the same ten-minute recording,
-    /// differing over 0.19% of the timeline. Recording the provider and not the runtime would be
-    /// the same half-provenance this field's neighbour exists to prevent.
-    /// </remarks>
     public string? SpeakerEmbeddingBackend { get; init; }
 
     /// <summary>
@@ -190,12 +168,7 @@ public sealed record TranscriptDocument
     /// </summary>
     public ComputeBackend? TidyBackend { get; init; }
 
-    /// <summary>
-    /// How many segments the tidy pass refused and left as spoken, when it ran: the lines whose
-    /// rewrite was not a subsequence of the spoken words and did not go through the door. Null
-    /// when no tidy ran. A count rather than a list, because a refused line is indistinguishable
-    /// from an untouched one on purpose — both are the spoken text.
-    /// </summary>
+    /// <summary>Count of refused segments kept as spoken, or null if tidying did not run.</summary>
     public int? TidyRefusedSegments { get; init; }
 
     /// <summary>True when a tidy pass ran, whether or not it changed anything.</summary>

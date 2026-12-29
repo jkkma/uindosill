@@ -30,28 +30,15 @@ public sealed record FakeSpeakerLabellerOptions
     /// </summary>
     public bool FailOnLabel { get; init; }
 
-    /// <summary>
-    /// The provider this labeller claims to have run on. Cpu by default, which is what the fake has
-    /// always reported. It is settable so a test can prove the transcript's speaker provenance is
-    /// read off the loaded labeller rather than defaulted into the document — a distinction no
-    /// assertion can make while every labeller in the suite says the same word.
-    /// </summary>
+    /// <summary>Configurable provider for testing provenance read back from the loaded labeller.</summary>
     public ComputeBackend Backend { get; init; } = ComputeBackend.Cpu;
 
     /// <summary>
     /// Whether the fake lets <see cref="SpeakerLabellingOptions.SpeakerCount"/> reach it, which is
     /// the capability it then advertises. True by default, as it has always behaved.
     /// </summary>
-    /// <remarks>
-    /// False is the shape that matters, because it is the shipping labeller's: the diariser decides
-    /// how many voices there are and is not told, so a caller's count is honoured afterwards by
-    /// <see cref="SpeakerTurns.FoldDownTo"/> rather than by the model. That was true of the ONNX
-    /// engine, which estimated within four slots, and is true of the pyannote pipeline for a
-    /// different reason — it clusters, and the clustering is never passed a count. With this false
-    /// the fake keeps emitting <see cref="SpeakerCount"/> voices whatever it is asked for, which is
-    /// what gives the fold something to fold and what makes that repair testable without any weights
-    /// in CI.
-    /// </remarks>
+    /// <remarks>When false, the fake emits <see cref="SpeakerCount"/> voices regardless of the
+    /// request, giving downstream folding real work without model weights.</remarks>
     public bool SupportsFixedSpeakerCount { get; init; } = true;
 
     /// <summary>
@@ -103,12 +90,7 @@ public sealed record FakeSpeakerLabellerOptions
 /// would — every sample, so the single-read audio path and the second-open cost are exercised —
 /// and it is deterministic, so a test can assert on exactly which word got which speaker.
 /// </summary>
-/// <remarks>
-/// The same reason the fake transcription engine exists: without it nothing downstream of the
-/// labeller — the assignment, the six formatters, the cue builder's speaker breaks, the CLI flag,
-/// the window's checkbox — is testable until a diarisation model is integrated, and CI could never
-/// exercise the opt-in end to end.
-/// </remarks>
+/// <remarks>Exercises speaker assignment and formatting in CI without model weights.</remarks>
 public sealed class FakeSpeakerLabeller : ISpeakerLabeller
 {
     private readonly FakeSpeakerLabellerOptions _options;
@@ -135,12 +117,7 @@ public sealed class FakeSpeakerLabeller : ISpeakerLabeller
     /// <summary>How many samples the last <see cref="LabelAsync"/> read, so a test can see it read the file.</summary>
     public long SamplesRead { get; private set; }
 
-    /// <summary>
-    /// Built from the options rather than fixed, so the fake can stand in for a labeller that has
-    /// the shipping one's limits — a cap, a length its labels are established to, and no way to be
-    /// told a count. The defaults are what this fake has always advertised: no cap, no bound, and a
-    /// count it honours.
-    /// </summary>
+    /// <summary>The configured provider and count or duration limits for the fake labeller.</summary>
     public SpeakerLabellerCapabilities Capabilities { get; }
 
     public ValueTask LoadAsync(CancellationToken ct = default)
@@ -189,11 +166,6 @@ public sealed class FakeSpeakerLabeller : ISpeakerLabeller
         SamplesRead = samples;
         var duration = SpeakerTurns.FromSeconds(samples / (double)audio.SampleRate);
 
-        // The count reaches the model only where the capability says it does. A fake that quietly
-        // honoured it either way would report SupportsFixedSpeakerCount = false and then behave as
-        // though it were true, which is the one thing a seam's stand-in must never do — and it would
-        // leave the fold downstream with nothing to fold, so the repair the shipping labeller
-        // depends on would pass its tests by never running.
         var speakers = (_options.SupportsFixedSpeakerCount ? options.SpeakerCount : null)
             ?? _options.SpeakerCount;
 

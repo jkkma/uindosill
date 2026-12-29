@@ -5,15 +5,7 @@ namespace Parakeet.Core.Licensing;
 /// <summary>
 /// A notice that has to travel with a set of weights, whatever licence demands it.
 /// </summary>
-/// <remarks>
-/// Two licences now, and they want different things: CC BY 4.0 wants a seven-element package, and
-/// the NVIDIA Open Model License wants one verbatim sentence plus a copy of the agreement. Modelling
-/// them as one record would mean rendering a diarisation model under headings — "Modifications",
-/// "Warranties" — that its licence never asked for, which is a false notice in front of a user and
-/// exactly what the catalogue's own comment about the deferred Nemotron entries refuses. So each
-/// licence gets a record shaped like its own obligations, and the surfaces that render notices
-/// depend only on this.
-/// </remarks>
+/// <remarks>Each record represents the notice obligations of its licence for the surfaces that render it.</remarks>
 public interface IModelAttribution
 {
     /// <summary>Human title of the work, for display.</summary>
@@ -87,9 +79,7 @@ public sealed record CcByAttribution : IModelAttribution
 /// </summary>
 /// <remarks>
 /// <para>
-/// A record of its own rather than a flag on <see cref="CcByAttribution"/>, on the terms the
-/// NC record gives: a licence that asks for something more is shaped like its own obligations. What
-/// BY-SA asks for beyond BY is §3(b) — an adaptation of the material must itself be licensed under
+/// The ShareAlike condition in §3(b) requires the adaptation to be licensed under
 /// BY-SA 4.0 or a licence Creative Commons lists as compatible, its licence must be included or
 /// linked, and no additional terms may be offered on it. Exporting a checkpoint to ONNX is
 /// adapting it, so the export this project publishes is Adapted Material and carries the licence
@@ -223,8 +213,7 @@ public sealed record OpenModelLicenceAttribution : IModelAttribution
 /// </summary>
 /// <remarks>
 /// <para>
-/// The third licence in this file and the third differently-shaped obligation. §4 attaches four
-/// conditions to redistribution: <b>(a)</b> give recipients a copy of the License — a copy, like
+/// Section 4 attaches four conditions to redistribution: <b>(a)</b> give recipients a copy of the License — a copy, like
 /// the NVIDIA agreement and unlike CC BY, which is why <see cref="LicencePath"/> names a file that
 /// ships rather than a URL; <b>(b)</b> carry prominent notices stating that the files were changed;
 /// <b>(c)</b> retain the copyright, patent, trademark and attribution notices found in the source
@@ -490,9 +479,7 @@ public static class Attributions
             WarrantyDisclaimerNotice = "Provided on an AS IS BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND (section 7).",
         },
 
-        // The answering weights. Unlike the translation entry below, this project exports nothing
-        // here: the modification §4(b) wants described is somebody else's, exactly as for the
-        // Sortformer export, so the notice says who did what and to which file.
+        // The notice describes modifications by the upstream exporter.
         [Gemma426BA4BIt] = new ApacheAttribution
         {
             Title = "Gemma 4 26B A4B instruction-tuned (language model weights, GGUF)",
@@ -604,10 +591,7 @@ public static class Attributions
                 + "either express or implied (section 7 of the licence).",
         },
 
-        // The translation weights, and the first Apache-2.0 entry. Uindosill exports these itself —
-        // the ONNX graphs are produced here from the upstream PyTorch checkpoint by
-        // scripts/export-translation-onnx.py â€” so the modification notice Â§4(b) wants is a
-        // description of this project's own work rather than of somebody else's.
+        // The project exports these ONNX graphs, so the modification notice describes its own work.
         [OpusMtBibleBigMulEn] = new ApacheAttribution
         {
             Title = "OPUS-MT tc-bible-big mul→deu+eng+nld (machine translation model weights)",
@@ -691,11 +675,7 @@ public static class Attributions
             LicenceUri = new Uri("https://creativecommons.org/licenses/by-sa/4.0/legalcode"),
         },
 
-        // The speech-detection graph, and the first MIT entry â€” the fourth licence shape here. MIT
-        // asks for the copyright line and the permission text to travel with the material, so the
-        // LICENSE file ships at SileroVadLicencePath and this names it. The graph is installed by URL
-        // from the upstream repository at a pinned commit and is not modified; the one thing this
-        // project adds is the C# that drives it, which is its own.
+        // The MIT notice travels with the unmodified speech detection graph.
         [SileroVad] = new MitAttribution
         {
             Title = "Silero VAD v5 (voice activity detection model, silero_vad.onnx)",
@@ -992,12 +972,8 @@ public static class Attributions
                 "for the retired diariser's speaker cache and project-specific stubs. Current builds " +
                 "do not redistribute this code. See NOTICE.md.",
         },
-        // The one entry here that is not MIT, and the reason this list is rendered rather than
-        // summarised as "MIT dependencies". cudart64_12.dll, cublas64_12.dll and cublasLt64_12.dll
-        // are NVIDIA proprietary binaries redistributed under Attachment A of the CUDA Toolkit
-        // EULA. It is listed unconditionally even though only the opt-in CUDA backend ships them:
-        // a notice that appears only when a build flag says so is a notice that can go missing,
-        // and the Notes field says which builds carry the files. See docs/LICENSING.md.
+        // The optional CUDA pack redistributes NVIDIA binaries under Attachment A of the CUDA Toolkit EULA.
+        // Keep the notice discoverable in all builds and describe where the files are present in Notes.
         new ComponentLicence
         {
             Component = "NVIDIA CUDA runtime (cudart64_12.dll, cublas64_12.dll, cublasLt64_12.dll)",

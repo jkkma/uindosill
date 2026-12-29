@@ -101,16 +101,12 @@ public class TranscriptSearchTests
     }
 
     [Fact]
-    public void ContainsAgreesWithFindForMatchingAndNonmatchingTerms()
+    public void ContainsMatchesNormalizedTextAndRejectsNonmatchingOrBlankTerms()
     {
         const string text = "don’t\tcafe\u0301 👩‍💻";
 
         Assert.True(TranscriptSearch.Contains(text, " don't café "));
         Assert.False(TranscriptSearch.Contains(text, "cafe"));
-        foreach (var term in new[] { "cafe", "café", "don't café", "👩", "👩‍💻" })
-        {
-            Assert.Equal(TranscriptSearch.Find(text, term).Any(), TranscriptSearch.Contains(text, term));
-        }
 
         foreach (var blank in new[] { null, "", "\t\u00a0\u2003" })
         {

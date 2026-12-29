@@ -4,20 +4,8 @@ using Parakeet.Core.Models;
 
 namespace Parakeet.App.Tests;
 
-/// <summary>
-/// Which .gguf the Ask panel serves. Until 2026-08-25 that was whichever file was largest, which
-/// is predictable but is not a choice — and the same day's measurements made the difference
-/// matter: on this hardware a 9B answered 2.3x faster than a 26B mixture whose citations held up
-/// better. These drive the picker's seam with files on a real disk and no model in any of them.
-/// </summary>
-/// <remarks>
-/// Every assertion here goes through <see cref="LlamaAnswerEngineProvider.ResolveModelFileName"/>
-/// rather than <c>Check()</c>, and the first draft of this file did the opposite and passed here
-/// while failing on a clean runner. <c>Check()</c> answers "can this panel work at all" and
-/// returns before looking at the models folder when no <c>llama-server</c> drop is vendored — so
-/// asserting on its <c>ModelFileName</c> tests the machine's native drop as much as the code, and
-/// a development machine that has one hides that from the person who wrote it.
-/// </remarks>
+/// <summary>Available GGUF names and file selection using real paths and placeholder weights.</summary>
+/// <remarks>These tests avoid Check, which requires vendored llama-server binaries.</remarks>
 public class AskModelChoiceTests
 {
     private static (LlamaAnswerEngineProvider Provider, string Directory, Func<string?> Chosen, Action<string?> Choose) Provider()
@@ -178,10 +166,7 @@ public class AskModelChoiceTests
     [Fact]
     public void AChosenFileThatIsGoneFallsBackRatherThanRefusingToAnswer()
     {
-        // The models folder is not this application's alone, and a panel that refused to answer
-        // because a file someone deleted was once selected would be a setting failing loudly at
-        // the wrong person. The picker still shows the stale name, so the setting explains
-        // itself rather than silently reverting to a row nobody chose.
+        // Users can remove a chosen file, and the next request must still resolve an installed model.
         var (provider, directory, _, choose) = Provider();
         Write(directory, "big.gguf", 300);
         choose("deleted-yesterday.gguf");

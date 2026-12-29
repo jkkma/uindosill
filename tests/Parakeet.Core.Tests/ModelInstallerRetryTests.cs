@@ -89,7 +89,7 @@ public class ModelInstallerRetryTests
     }
 
     /// <summary>A stream that hands back a prefix and then dies, as a cut-off response does.</summary>
-    private sealed class TruncatingStream(byte[] data, int failAfter) : Stream
+    private sealed class TruncatingStream(byte[] data, int failAfter, Action? beforeFailure = null) : Stream
     {
         private int _position;
 
@@ -97,6 +97,7 @@ public class ModelInstallerRetryTests
         {
             if (_position >= failAfter)
             {
+                beforeFailure?.Invoke();
                 throw new IOException("The response ended prematurely.");
             }
 
@@ -283,45 +284,11 @@ public class ModelInstallerRetryTests
         {
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StreamContent(new CancellingStream(Payload, 512, cancellation)),
+                Content = new StreamContent(new TruncatingStream(Payload, 512, cancellation.Cancel)),
             };
 
             response.Content.Headers.ContentLength = Payload.Length;
             return Task.FromResult(response);
         }
-    }
-
-    /// <summary>
-    /// A stream that hands back a prefix, cancels, and dies — in that order, which is the whole
-    /// point of it: the token is set before the failure it causes reaches the retry loop.
-    /// </summary>
-    private sealed class CancellingStream(byte[] data, int failAfter, CancellationTokenSource cancellation)
-        : Stream
-    {
-        private int _position;
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            if (_position >= failAfter)
-            {
-                cancellation.Cancel();
-                throw new IOException("The response ended prematurely.");
-            }
-
-            var take = Math.Min(count, failAfter - _position);
-            Array.Copy(data, _position, buffer, offset, take);
-            _position += take;
-            return take;
-        }
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => data.Length;
-        public override long Position { get => _position; set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

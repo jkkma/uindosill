@@ -24,14 +24,6 @@ public sealed class PlaybackException : Exception
 /// </summary>
 /// <remarks>
 /// <para>
-/// The application had no playback at all before the Ask tab: <c>Parakeet.Audio</c> decodes for
-/// transcription and never sounds anything, and <c>scripts/preview-words-vtt.html</c> reads a
-/// player's clock without ever setting it. So this is new surface rather than a wrapper over
-/// something, and it is deliberately the smallest surface that a transcript-you-can-click needs —
-/// open, play, pause, seek, a position to read, and a frame to copy. No volume, no rate, no
-/// playlist.
-/// </para>
-/// <para>
 /// There is no clock in here and nothing fires as the position moves. The caller reads
 /// <see cref="Position"/> when it wants to draw, which keeps every thread question on the caller's
 /// side of the interface and makes the whole thing testable by advancing a fake by hand. The one

@@ -1,4 +1,3 @@
-using Parakeet.Core.Models;
 using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
 using Parakeet.Engine.LlamaServer;
@@ -61,7 +60,7 @@ internal static class TidierFactory
         }
 
         var install = ResolveServer(request);
-        var (modelPath, _) = ResolveModel(context, request);
+        var modelPath = ResolveModel(context, request);
 
         ITranscriptTidier tidier = LlamaServerTranscriptTidier.Create(
             modelPath, install.Backend, request.ServerRoot, request.Concurrency);
@@ -99,7 +98,7 @@ internal static class TidierFactory
     }
 
     /// <summary>The weights to serve — never the drafting head, which is paired by the engine.</summary>
-    public static (string ModelPath, ModelDescriptor? Descriptor) ResolveModel(CliContext context, TidierRequest request)
+    private static string ResolveModel(CliContext context, TidierRequest request)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
@@ -118,7 +117,7 @@ internal static class TidierFactory
                     $"{explicitPath} is a drafting head, not a model: it is paired with the model beside it and cannot tidy anything on its own.");
             }
 
-            return (explicitPath, null);
+            return explicitPath;
         }
 
         var descriptor = context.Catalog.TidyingModels.Count switch
@@ -141,6 +140,6 @@ internal static class TidierFactory
         var weights = descriptor.Files.FirstOrDefault(file => !DraftModelLocator.IsDraftHead(file.FileName))
             ?? throw new CliUsageException($"The tidying entry '{descriptor.Id}' names no weights, only a drafting head.");
 
-        return (Path.Combine(directory, weights.FileName), descriptor);
+        return Path.Combine(directory, weights.FileName);
     }
 }

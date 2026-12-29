@@ -1,7 +1,5 @@
-using Parakeet.Audio;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
@@ -21,48 +19,9 @@ namespace Parakeet.Cli.Tests;
 /// </remarks>
 public class PassFallbackTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-pass")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-pass");
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = new StringWriter(),
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string WriteWav(string name)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new float[rate * 4];
-            var random = new Random(11);
-
-            for (var i = 0; i < samples.Length; i++)
-            {
-                var second = i / (double)rate;
-                samples[i] = second is > 0.5 and < 3.2
-                    ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate))
-                    : (float)(random.NextDouble() * 0.001 - 0.0005);
-            }
-
-            WavWriter.WriteFile(path, samples, rate);
-            return path;
-        }
-
-        public async Task<JobResult> RunAsync(
+        public async Task<JobResult> RunJobAsync(
             TranscriptionJob job,
             ISpeakerLabeller? labeller,
             ITranscriptTranslator? translator,
@@ -81,20 +40,8 @@ public class PassFallbackTests
                 translator is null ? null : TranslationOptions.Default,
                 tidier,
                 tidier is null ? null : TidyOptions.Default,
-                null,
                 quiet: true,
                 CancellationToken.None);
-        }
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
         }
     }
 
@@ -102,12 +49,12 @@ public class PassFallbackTests
     public async Task ALabellerThatFailsOnAFileLeavesTheTranscriptWrittenWithoutSpeakersAndSaysSo()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         var job = new TranscriptionJob { InputPath = input, Formats = ["txt", "rttm"] };
         await using var labeller = new FakeSpeakerLabeller(new FakeSpeakerLabellerOptions { FailOnLabel = true });
 
-        var result = await harness.RunAsync(job, labeller, translator: null);
+        var result = await harness.RunJobAsync(job, labeller, translator: null);
 
         // Completed, because the words are; incomplete, because the speakers are not — and the
         // transcript is on disk rather than recorded as a failed job over a finished decode.
@@ -133,7 +80,7 @@ public class PassFallbackTests
     public async Task ATranslatorThatFailsOnAFileLeavesTheSpokenTranscriptUnderThePlainName()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         // The job carries the .en infix the way `transcribe --translate` builds it. A transcript
         // the translation failed on is the spoken one, and goes under the name that does not
@@ -141,7 +88,7 @@ public class PassFallbackTests
         var job = new TranscriptionJob { InputPath = input, Formats = ["txt"], StemSuffix = ".en" };
         await using var translator = new FakeTranscriptTranslator(new FakeTranslatorOptions { FailOnTranslate = true });
 
-        var result = await harness.RunAsync(job, labeller: null, translator);
+        var result = await harness.RunJobAsync(job, labeller: null, translator);
 
         Assert.Equal(JobState.Completed, result.State);
         Assert.Equal(OptInPass.Translation, Assert.Single(result.FailedPasses).Pass);
@@ -156,12 +103,12 @@ public class PassFallbackTests
     public async Task ATidierThatFailsOnAFileLeavesThePlainFilesAndWritesNoTidiedOnes()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         var job = new TranscriptionJob { InputPath = input, Formats = ["txt"] };
         await using var tidier = new FakeTranscriptTidier(new FakeTidierOptions { FailOnTidy = true });
 
-        var result = await harness.RunAsync(job, labeller: null, translator: null, tidier);
+        var result = await harness.RunJobAsync(job, labeller: null, translator: null, tidier);
 
         // Completed, because the words are: the stage died beside the recogniser and the
         // transcript it was reading is whole. Nothing named .tidy is written, and the row says so.
@@ -180,7 +127,7 @@ public class PassFallbackTests
     public async Task ATidyThatRunsWritesTheTidiedVersionBesideThePlainFilesNeverOverThem()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         // With speakers too: the turns go on the tidied version from the one diarisation, and
         // the turns-only format is written once, for the spoken document.
@@ -188,7 +135,7 @@ public class PassFallbackTests
         await using var labeller = new FakeSpeakerLabeller();
         await using var tidier = new FakeTranscriptTidier();
 
-        var result = await harness.RunAsync(job, labeller, translator: null, tidier);
+        var result = await harness.RunJobAsync(job, labeller, translator: null, tidier);
 
         Assert.Equal(JobState.Completed, result.State);
         Assert.Empty(result.FailedPasses);
@@ -218,11 +165,11 @@ public class PassFallbackTests
     public async Task APassThatSucceedsLeavesNothingInTheFailedList()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
         var job = new TranscriptionJob { InputPath = input, Formats = ["txt", "rttm"] };
         await using var labeller = new FakeSpeakerLabeller();
 
-        var result = await harness.RunAsync(job, labeller, translator: null);
+        var result = await harness.RunJobAsync(job, labeller, translator: null);
 
         Assert.Equal(JobState.Completed, result.State);
         Assert.Empty(result.FailedPasses);

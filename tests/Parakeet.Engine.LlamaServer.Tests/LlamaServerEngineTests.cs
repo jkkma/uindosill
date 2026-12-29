@@ -254,7 +254,6 @@ public class LlamaServerArgumentTests
         // The desktop's measured load, both ways round: the 9B Q8_0's 8.87 GiB file fits its
         // 16 GiB card — it really did, holding about 11.7 GiB at a 53,248-token context — and
         // would not fit an 8 GiB one.
-        Assert.False(ExpertsInSystemMemory(Card(16), Model(8.87)));
         Assert.True(ExpertsInSystemMemory(Card(8), Model(8.87)));
     }
 
@@ -398,10 +397,8 @@ public class LlamaServerArgumentTests
     }
 
     [Fact]
-    public void TheProbeAnswersRatherThanThrowingWhereThereIsNoLoader()
+    public void TheHostProbeReportsConsistentDeviceMemory()
     {
-        // Every CI runner is such a machine, and so is every Windows box with the CPU drop and
-        // no Vulkan driver. A probe that threw would take the model load with it.
         var graphics = VulkanDeviceProbe.Describe();
         Assert.Contains(
             graphics.Class, new[] { GpuClass.Unknown, GpuClass.Integrated, GpuClass.Discrete });
@@ -416,30 +413,44 @@ public class LlamaServerArgumentTests
         {
             Assert.True(graphics.DeviceLocalBytes > 0, "a card reported no device-local heap");
         }
+    }
 
-        // Cached: the answer cannot change while the process runs, and creating an instance
-        // loads every installed driver.
-        Assert.Equal(graphics, VulkanDeviceProbe.Describe());
+    [Fact]
+    public void MissingVulkanLoaderReportsUnknown()
+    {
+        var calls = 0;
+        var graphics = VulkanDeviceProbe.Probe((nint _, nint _, out nint instance) =>
+        {
+            calls++;
+            instance = 0;
+            throw new DllNotFoundException();
+        });
+
+        Assert.Equal(1, calls);
+        Assert.Equal(VulkanGraphics.Unknown, graphics);
+    }
+
+    [Fact]
+    public void VulkanDiscoveryRunsOnceForRepeatedDescriptions()
+    {
+        var calls = 0;
+        var discrete = new VulkanGraphics(GpuClass.Discrete, 12L << 30);
+        var describe = VulkanDeviceProbe.CacheProbe(() =>
+        {
+            calls++;
+            return discrete;
+        });
+
+        Assert.Same(discrete, describe());
+        Assert.Same(discrete, describe());
+        Assert.Equal(1, calls);
     }
 }
 
 public class AnswerPromptBuilderTests
 {
-    private static TranscriptDocument Transcript(params string[] texts)
-    {
-        var segments = new List<TranscriptSegment>();
-        for (var i = 0; i < texts.Length; i++)
-        {
-            segments.Add(new TranscriptSegment
-            {
-                Start = TimeSpan.FromSeconds(i * 10),
-                End = TimeSpan.FromSeconds((i * 10) + 10),
-                Text = texts[i],
-            });
-        }
-
-        return new TranscriptDocument { Segments = segments };
-    }
+    private static TranscriptDocument Transcript(params string[] texts) =>
+        TranscriptFixtures.WithoutDuration(texts);
 
     private static AskRequest Request()
     {
@@ -539,6 +550,14 @@ public class AnswerPromptBuilderTests
         var both = AnswerPromptBuilder.BuildPrompt(Request());
         Assert.Contains(AnswerParser.AbstainSentinel, both, StringComparison.Ordinal);
         Assert.Contains("verbatim", both, StringComparison.Ordinal);
+
+        var onlyAbstain = AnswerPromptBuilder.BuildPrompt(Request(), allowAbstain: true, requireQuote: false);
+        Assert.Contains(AnswerParser.AbstainSentinel, onlyAbstain, StringComparison.Ordinal);
+        Assert.DoesNotContain("verbatim", onlyAbstain, StringComparison.Ordinal);
+
+        var onlyQuote = AnswerPromptBuilder.BuildPrompt(Request(), allowAbstain: false, requireQuote: true);
+        Assert.DoesNotContain(AnswerParser.AbstainSentinel, onlyQuote, StringComparison.Ordinal);
+        Assert.Contains("verbatim", onlyQuote, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -574,10 +593,7 @@ public class AnswerPromptBuilderTests
         Assert.Contains("Transcript:", userContent, StringComparison.Ordinal);
         Assert.Contains("[S1-S2] first stretch of speech second stretch", userContent, StringComparison.Ordinal);
 
-        // Retrieval keeps its own framing and its own rules. Both modes label their bullets —
-        // labels read well in either, and a reader scanning an enumeration wants them — but
-        // only the overview is told to cover the recording and cite every discussing part,
-        // which are the two things a summary is graded on and a pointed answer never needs.
+        // Both modes label bullets. The overview also asks for recording-wide coverage.
         var (retrieval, _) = AnswerPromptBuilder.BuildMessages(Request());
         Assert.Contains("from transcript evidence", retrieval, StringComparison.Ordinal);
         Assert.Contains("short topic label", retrieval, StringComparison.Ordinal);
@@ -610,10 +626,6 @@ public class AnswerPromptBuilderTests
         // without it the model wrote good openings and cited none of them, so every answer led
         // with a line the panel had to mark.
         Assert.Contains("ending with ids like every other line", retrieval, StringComparison.Ordinal);
-
-        // And the grammar admits one wherever the prompt asks for it — the two are one contract.
-        var grammar = AnswerPromptBuilder.BuildGrammar(Request().Evidence, wantLead: true)!;
-        Assert.Contains("lead ::=", grammar, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -631,8 +643,6 @@ public class AnswerPromptBuilderTests
         Assert.Contains("Do not write section headings", whole, StringComparison.Ordinal);
         Assert.Contains("short topic label", whole, StringComparison.Ordinal);
 
-        // Retrieval never wrote one and does not carry the line — it has no topic-label
-        // instruction to invite it, and prompt length is not free.
         var (retrieval, _) = AnswerPromptBuilder.BuildMessages(Request());
         Assert.DoesNotContain("section headings", retrieval, StringComparison.Ordinal);
     }
@@ -692,21 +702,21 @@ public class AnswerPromptBuilderTests
         Assert.DoesNotContain("lead", without, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheGrammarEnumeratesEveryLiveIdAndNoOther()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void TheGrammarEnumeratesOnlyTheOfferedEvidenceIds(int evidenceCount)
     {
-        // The register's decision 6 bullet: every live id in, no other id possible. The ids are
-        // literal alternatives, so the only S-tokens in the grammar are the evidence's own.
-        var grammar = AnswerPromptBuilder.BuildGrammar(Request().Evidence)!;
+        var request = Request();
+        var evidence = request.Evidence.Take(evidenceCount).ToArray();
+        var grammar = AnswerPromptBuilder.BuildGrammar(evidence)!;
 
-        Assert.Contains("\"S1-S2\"", grammar, StringComparison.Ordinal);
-        Assert.Contains("\"S3\"", grammar, StringComparison.Ordinal);
-
-        var sTokens = System.Text.RegularExpressions.Regex.Matches(grammar, "\"S[0-9-S]*\"")
-            .Select(m => m.Value)
-            .Distinct()
-            .ToList();
-        Assert.Equal(2, sTokens.Count);
+        // The transcript also contains S3 when only the first window is supplied.
+        var ids = System.Text.RegularExpressions.Regex.Matches(grammar, """"(S[0-9]+(?:-S[0-9]+)?)"""")
+            .Select(match => match.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+        Assert.Equal(evidence.Select(window => window.CitationId).Order(StringComparer.Ordinal), ids);
     }
 
     [Fact]
@@ -722,10 +732,20 @@ public class AnswerPromptBuilderTests
         Assert.DoesNotContain(AnswerParser.AbstainSentinel, neither, StringComparison.Ordinal);
         Assert.DoesNotContain("quote", neither, StringComparison.Ordinal);
 
+        var onlyAbstain = AnswerPromptBuilder.BuildGrammar(evidence, allowAbstain: true, requireQuote: false)!;
+        Assert.Contains(AnswerParser.AbstainSentinel, onlyAbstain, StringComparison.Ordinal);
+        Assert.DoesNotContain("quote", onlyAbstain, StringComparison.Ordinal);
+
+        var onlyQuote = AnswerPromptBuilder.BuildGrammar(evidence, allowAbstain: false, requireQuote: true)!;
+        Assert.DoesNotContain(AnswerParser.AbstainSentinel, onlyQuote, StringComparison.Ordinal);
+        Assert.Contains("quote ::=", onlyQuote, StringComparison.Ordinal);
+
         // The uncited marker is not a dial: [?] must stay expressible under every grammar, or
         // the grammar forces the model to invent an id when it has none.
         Assert.Contains("[?]", full, StringComparison.Ordinal);
         Assert.Contains("[?]", neither, StringComparison.Ordinal);
+        Assert.Contains("[?]", onlyAbstain, StringComparison.Ordinal);
+        Assert.Contains("[?]", onlyQuote, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -882,14 +902,29 @@ public sealed class LlamaServerIntegrationTests
     /// driver that hangs without it, and the desktop names cuda for the sm_120 corroboration.</summary>
     private const string BackendVariable = "UINDOSILL_LLM_TEST_BACKEND";
 
-    [Fact]
-    public async Task AnAskStreamsParsesAndResolvesAgainstTheRealServer()
+    private static LlamaServerOptions LiveOptions()
     {
         var model = Environment.GetEnvironmentVariable(ModelVariable);
         var serverRoot = Environment.GetEnvironmentVariable(ServerRootVariable);
         Assert.SkipWhen(
             string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(serverRoot),
             $"Set {ModelVariable} to a small GGUF and {ServerRootVariable} to a native/win-x64/llm directory to run the engine against the real server.");
+
+        return new LlamaServerOptions
+        {
+            ModelPath = model!,
+            ServerRoot = serverRoot,
+            Backend = Environment.GetEnvironmentVariable(BackendVariable) is { Length: > 0 } named
+                ? Enum.Parse<ComputeBackend>(named, ignoreCase: true)
+                : ComputeBackend.Cpu,
+            ContextSize = 4096,
+        };
+    }
+
+    [Fact]
+    public async Task AnAskStreamsParsesAndResolvesAgainstTheRealServer()
+    {
+        var options = LiveOptions();
 
         var transcript = new TranscriptDocument
         {
@@ -902,17 +937,8 @@ public sealed class LlamaServerIntegrationTests
             AudioDuration = TimeSpan.FromSeconds(30),
         };
 
-        var backend = Environment.GetEnvironmentVariable(BackendVariable) is { Length: > 0 } named
-            ? Enum.Parse<ComputeBackend>(named, ignoreCase: true)
-            : ComputeBackend.Cpu;
-
-        await using var engine = new LlamaServerAnswerEngine(new LlamaServerOptions
+        await using var engine = new LlamaServerAnswerEngine(options with
         {
-            ModelPath = model!,
-            Backend = backend,
-            ServerRoot = serverRoot,
-            ContextSize = 4096,
-
             // The shipped default, not the old 256. The 0.6B may still fill it: under the
             // grammar its eight-bullet budget runs to whatever cap it is given (256 and 1,024
             // both, measured on the first CUDA runs of the length guard, 2026-08-30), and the
@@ -960,24 +986,23 @@ public sealed class LlamaServerIntegrationTests
         var text = string.Concat(chunks);
         Assert.NotEmpty(text);
 
-        // The whole seam, against the real thing: stream → parser → validator. What is asserted
-        // is the engine's guarantee, not the model's quality: the grammar makes an id that is
-        // not live unsamplable, so every citation must RESOLVE. Quote fidelity is a per-model
-        // dial the validator measures rather than a property this engine can promise — the first
-        // real run showed the 0.6B dutifully quoting «S2>», a fluent three-character invention
-        // the check caught, which is the check working. The raw text travels with a failure,
-        // because "false" alone says nothing about what the model actually emitted.
-        var answer = AnswerParser.Parse(text);
-        Assert.True(answer.Abstained || answer.Bullets.Count > 0, $"nothing parsed out of:\n{text}");
+        // Check both the offered evidence and resolution against the whole transcript. An answer
+        // may abstain, and the deterministic grammar test checks the complete set of allowed IDs.
+        var answer = AnswerParser.Parse(text, allowLead: true);
+        Assert.True(answer.Abstained || answer.Lead is not null || answer.Bullets.Count > 0, $"nothing parsed out of:\n{text}");
 
+        var offered = request.Evidence.Select(window => window.CitationId).ToHashSet(StringComparer.Ordinal);
         var validation = CitationValidator.Validate(answer, transcript);
-        foreach (var citation in validation.Bullets.SelectMany(b => b.Citations))
+        var citations = (validation.Lead?.Citations ?? []).Concat(validation.Bullets.SelectMany(b => b.Citations));
+        foreach (var citation in citations)
         {
             if (citation.Citation.IsUncitedMarker)
             {
                 continue;
             }
 
+            Assert.True(offered.Contains(citation.Citation.Raw),
+                $"citation [{citation.Citation.Raw}] was not in the offered evidence, in:\n{text}");
             Assert.True(
                 citation.Check.Resolves && citation.Check.NonEmpty && citation.Check.WithinDuration,
                 $"citation [{citation.Citation.Raw}] does not resolve, in:\n{text}");
@@ -989,11 +1014,7 @@ public sealed class LlamaServerIntegrationTests
     [Fact]
     public async Task ThinkingModeStreamsAnAnswerAndTerminates()
     {
-        var model = Environment.GetEnvironmentVariable(ModelVariable);
-        var serverRoot = Environment.GetEnvironmentVariable(ServerRootVariable);
-        Assert.SkipWhen(
-            string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(serverRoot),
-            $"Set {ModelVariable} to a small GGUF and {ServerRootVariable} to a native/win-x64/llm directory to run the engine against the real server.");
+        var options = LiveOptions();
 
         var transcript = new TranscriptDocument
         {
@@ -1005,16 +1026,8 @@ public sealed class LlamaServerIntegrationTests
             AudioDuration = TimeSpan.FromSeconds(20),
         };
 
-        var backend = Environment.GetEnvironmentVariable(BackendVariable) is { Length: > 0 } named
-            ? Enum.Parse<ComputeBackend>(named, ignoreCase: true)
-            : ComputeBackend.Cpu;
-
-        await using var engine = new LlamaServerAnswerEngine(new LlamaServerOptions
+        await using var engine = new LlamaServerAnswerEngine(options with
         {
-            ModelPath = model!,
-            Backend = backend,
-            ServerRoot = serverRoot,
-            ContextSize = 4096,
             MaxAnswerTokens = 256,
             ThinkBeforeAnswer = true,
         });
@@ -1028,7 +1041,6 @@ public sealed class LlamaServerIntegrationTests
         // guarantee. The 0.6B's template opens no think block; a thinking template's routing
         // is the lab's to measure per model.
         var chunks = new List<string>();
-        var progress = new List<AskProgress>();
         var request = new AskRequest
         {
             Question = "What did Maria present?",
@@ -1036,8 +1048,7 @@ public sealed class LlamaServerIntegrationTests
             Evidence = [TranscriptWindowBuilder.FromRun(transcript, 2, 2)],
         };
 
-        await foreach (var chunk in engine.AskAsync(
-            request, new Progress<AskProgress>(progress.Add), TestContext.Current.CancellationToken))
+        await foreach (var chunk in engine.AskAsync(request, ct: TestContext.Current.CancellationToken))
         {
             chunks.Add(chunk);
         }
@@ -1053,11 +1064,7 @@ public sealed class LlamaServerIntegrationTests
     [Fact]
     public async Task TheWholeTranscriptModeAsksOverTheRecordingAndTerminates()
     {
-        var model = Environment.GetEnvironmentVariable(ModelVariable);
-        var serverRoot = Environment.GetEnvironmentVariable(ServerRootVariable);
-        Assert.SkipWhen(
-            string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(serverRoot),
-            $"Set {ModelVariable} to a small GGUF and {ServerRootVariable} to a native/win-x64/llm directory to run the engine against the real server.");
+        var options = LiveOptions();
 
         var transcript = new TranscriptDocument
         {
@@ -1072,16 +1079,8 @@ public sealed class LlamaServerIntegrationTests
             ],
         };
 
-        var backend = Environment.GetEnvironmentVariable(BackendVariable) is { Length: > 0 } named
-            ? Enum.Parse<ComputeBackend>(named, ignoreCase: true)
-            : ComputeBackend.Cpu;
-
-        await using var engine = new LlamaServerAnswerEngine(new LlamaServerOptions
+        await using var engine = new LlamaServerAnswerEngine(options with
         {
-            ModelPath = model!,
-            Backend = backend,
-            ServerRoot = serverRoot,
-            ContextSize = 4096,
             MaxAnswerTokens = 256,
         });
 

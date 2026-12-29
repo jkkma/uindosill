@@ -226,10 +226,7 @@ public static class TidyContract
         var pieceOfSpoken = new int[spokenWords.Length];
         for (var p = 0; p < pieces.Count; p++)
         {
-            for (var s = offsets[p]; s < offsets[p + 1]; s++)
-            {
-                pieceOfSpoken[s] = p;
-            }
+            Array.Fill(pieceOfSpoken, p, offsets[p], offsets[p + 1] - offsets[p]);
         }
 
         // Which piece each rewrite word lands on: the piece of the spoken words it maps to, all of
@@ -270,13 +267,7 @@ public static class TidyContract
 
             if (neighbour < 0)
             {
-                // Nothing in the rewrite maps to anything spoken. For a unit that held words,
-                // there is no line to put the rewrite on.
-                if (judged.SpokenTokens > 0)
-                {
-                    return RefuseAll(unit, "the rewrite could not be placed on its lines");
-                }
-
+                // Judge requires a mapping whenever spoken tokens exist. Neither side has tokens here.
                 break;
             }
 
@@ -297,10 +288,7 @@ public static class TidyContract
                 }
 
                 texts.Add(candidateWords[c]);
-                if (c < mappedWords.Count)
-                {
-                    words.Add(mappedWords[c]);
-                }
+                words.Add(mappedWords[c]);
             }
 
             var shift = pieces[p].WordStart - offsets[p];
@@ -351,17 +339,16 @@ public static class TidyContract
 
         public int[] SpokenOwners { get; init; } = [];
 
-        public int SpokenTokens => SpokenOwners.Length;
-
         public List<TidyReplacement> Replacements { get; init; } = [];
 
         /// <summary>Spoken words in [from, to) that were dropped and that the normaliser could see.</summary>
-        public int CountDeleted(int from, int to)
+        public int CountDeleted(int from, int to, bool excludeRepetitions = false)
         {
             var deleted = 0;
             for (var s = from; s < to; s++)
             {
-                if (!Kept[s] && OwnsAToken(SpokenOwners, s))
+                if (!Kept[s] && OwnsAToken(SpokenOwners, s)
+                    && (!excludeRepetitions || !RepeatsAKeptNeighbour(s, from, to)))
                 {
                     deleted++;
                 }
@@ -399,19 +386,8 @@ public static class TidyContract
         /// a transcript reports still counts what actually went.
         /// </para>
         /// </remarks>
-        public int CountDeletedExcludingRepetitions(int from, int to)
-        {
-            var deleted = 0;
-            for (var s = from; s < to; s++)
-            {
-                if (!Kept[s] && OwnsAToken(SpokenOwners, s) && !RepeatsAKeptNeighbour(s, from, to))
-                {
-                    deleted++;
-                }
-            }
-
-            return deleted;
-        }
+        public int CountDeletedExcludingRepetitions(int from, int to) =>
+            CountDeleted(from, to, excludeRepetitions: true);
 
         /// <summary>
         /// Whether the dropped word at <paramref name="s"/> repeats — or is a false start of — the
@@ -420,10 +396,6 @@ public static class TidyContract
         private bool RepeatsAKeptNeighbour(int s, int from, int to)
         {
             var word = NormalisedWord(s);
-            if (word.Length == 0)
-            {
-                return false;
-            }
 
             return ReachesRetainedWord(-1) || ReachesRetainedWord(1);
 
@@ -462,9 +434,7 @@ public static class TidyContract
 
         /// <summary>The spoken word at <paramref name="s"/> as the normaliser sees it, tokens joined.</summary>
         private string NormalisedWord(int s) =>
-            s < SpokenWords.Length
-                ? string.Concat(TranscriptNormalizer.WordTokens(SpokenWords[s], keepFillers: false, removeBracketed: !KeepBracketed))
-                : string.Empty;
+            string.Concat(TranscriptNormalizer.WordTokens(SpokenWords[s], keepFillers: false, removeBracketed: !KeepBracketed));
 
         /// <summary>
         /// Whether <paramref name="dropped"/> is the same word as <paramref name="kept"/> or a
@@ -573,7 +543,7 @@ public static class TidyContract
 
         if (candidateTokens.Length == 0 && spokenTokens.Length > 0)
         {
-            return new Judgement { Refusal = "the rewrite came back empty for a line that held words", SpokenOwners = spokenOwners };
+            return new Judgement { Refusal = "the rewrite came back empty for a line that held words" };
         }
 
         var ops = WordAlignment.Align(spokenTokens, candidateTokens);
@@ -595,7 +565,6 @@ public static class TidyContract
                     return new Judgement
                     {
                         Refusal = $"the rewrite added '{candidateWords[candidateOwners[op.HypothesisIndex]]}', which was not spoken",
-                        SpokenOwners = spokenOwners,
                     };
 
                 case AlignmentOpKind.Match:
@@ -623,7 +592,6 @@ public static class TidyContract
                         return new Judgement
                         {
                             Refusal = $"the rewrite changed '{spokenWords[s]}' to '{candidateWords[c]}', and the recogniser was not in doubt about it",
-                            SpokenOwners = spokenOwners,
                         };
                     }
 
@@ -689,18 +657,7 @@ public static class TidyContract
         return [.. tokens];
     }
 
-    private static bool OwnsAToken(int[] owners, int word)
-    {
-        foreach (var owner in owners)
-        {
-            if (owner == word)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool OwnsAToken(int[] owners, int word) => Array.IndexOf(owners, word) >= 0;
 
     /// <summary>
     /// One timed word per rewrite word, each on the span of the spoken words it came from. A

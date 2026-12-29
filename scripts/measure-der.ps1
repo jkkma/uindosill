@@ -326,16 +326,8 @@ try {
             if (-not $ReferenceDirectory) { $ReferenceDirectory = $manifestDirectory }
             $ReferenceDirectory = (Resolve-Path -LiteralPath $ReferenceDirectory).Path
 
-            if (-not $SkipBuild) {
-                Write-Host ''
-                Write-Host 'Building...' -ForegroundColor Cyan
-                dotnet build src/Parakeet.Cli -c $Configuration --nologo | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-            }
-
-            $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill.exe"
-            if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill" }
-            if (-not (Test-Path -LiteralPath $exe)) { throw "Built executable not found. Run without -SkipBuild, or check bin/$Configuration/net10.0." }
+            . (Join-Path $PSScriptRoot 'measure-common.ps1')
+            $exe = Resolve-MeasurementCli -Repo $repo -Configuration $Configuration -SkipBuild:$SkipBuild -LeadingBlankLine
 
             $slug = ($System -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
             if (-not $OutputDirectory) {

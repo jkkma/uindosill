@@ -41,25 +41,7 @@ public sealed partial class JobViewModel : ObservableObject
     /// Which model and which backend produced this row's speaker labels, or null on a run that did
     /// not label any.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A statement of fact, and deliberately not on <see cref="Warning"/>. The warning line used to
-    /// carry the diariser backends that did <em>not</em> reproduce the published figure — CUDA and
-    /// DirectML — while the two that did produced no line, on the reasoning that a sentence on every
-    /// run about a backend that agrees would train people to ignore the line that matters.
-    /// <b>Nothing warns about a diariser backend since 2026-08-27</b>: the helper that produced
-    /// those sentences went with the engine its measurements belonged to, and no device has been
-    /// shown to move this pipeline's labels — which is exactly why the provenance below still
-    /// matters, since it is now the only place the device is recorded at all.
-    /// </para>
-    /// <para>
-    /// In the window it left a hole. The Models tab names the backend the <em>transcription</em>
-    /// ran on and nothing named the one the speaker labels came from, so a person had no way to
-    /// tell a GPU diarisation from a CPU one short of opening the JSON — in a product whose rule is
-    /// that a figure is never quoted without its backend. This says it plainly, in the row's
-    /// ordinary voice, so the warning line keeps meaning "something needs your attention".
-    /// </para>
-    /// </remarks>
+    /// <remarks>Speaker provenance reports the backend. Warning text is reserved for issues.</remarks>
     [ObservableProperty]
     private string? _speakerProvenance;
 
@@ -67,14 +49,7 @@ public sealed partial class JobViewModel : ObservableObject
     /// Which model and which backend produced this row's English, or null on a run that did not
     /// translate.
     /// </summary>
-    /// <remarks>
-    /// The twin of <see cref="SpeakerProvenance"/>, added the same day and for the same hole:
-    /// <c>DescribeTranslator</c> speaks only when the parity check has a finding or when <c>auto</c>
-    /// fell back, so an English run on the provider that agrees said nothing at all. Its own
-    /// property rather than a clause on the speakers' line, because the two passes are independent
-    /// — either can run without the other, and either can fail while the other succeeds — and one
-    /// string would have to be rebuilt to say so.
-    /// </remarks>
+    /// <remarks>Translation and speaker passes can run and fail independently.</remarks>
     [ObservableProperty]
     private string? _translationProvenance;
 
@@ -88,14 +63,7 @@ public sealed partial class JobViewModel : ObservableObject
     /// <summary>
     /// The English transcript, when the run was a translated one, and empty when it was not.
     /// </summary>
-    /// <remarks>
-    /// Beside <see cref="Transcript"/> rather than over it, which is the whole reason the window
-    /// can offer a switcher at all. The command line keeps both for a narrower purpose — the
-    /// anomaly checks read the transcript as the engine wrote it, because a translated segment has
-    /// no word confidences — and the window keeps both for this one: a person who asked for
-    /// English still wants to see what was actually said, and a pane that replaced the source
-    /// would make the two impossible to compare.
-    /// </remarks>
+    /// <remarks>Keeping the spoken text lets readers compare the two panes.</remarks>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasTranslation))]
     private string _translatedTranscript = string.Empty;
@@ -206,29 +174,13 @@ public sealed partial class JobViewModel : ObservableObject
     /// The transcript as the engine wrote it, kept so that it can be rendered again later.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// Nothing retained this until 2026-08-23, and the reason it has to now is the reason a rename
-    /// used to reach nothing: <c>TranscriptWriter.WriteAsync</c> runs before <see cref="Complete"/>,
-    /// so by the time a reader can name a speaker the only copy of the document had been rendered
-    /// to strings and dropped. Adding a transcript to a media file re-renders it at that moment,
-    /// with whatever names are on the voices by then, which is what makes the names reach a file at
-    /// all.
-    /// </para>
-    /// <para>
-    /// The spoken one rather than the translated one, for the same reason the chip map is built
-    /// from the spoken one: the labels are its fact. What is muxed is what was said.
-    /// </para>
-    /// <para>
-    /// It costs memory — a three-hour transcript is its segments and every word's timing, a few
-    /// megabytes — and that is the price of the feature rather than an oversight. It is dropped by
-    /// <see cref="Reset"/> along with everything else the last run produced.
-    /// </para>
+    /// Muxing uses the spoken document with the current speaker names. Reset can keep the previous transcript during a rerun.
     /// </remarks>
     public TranscriptDocument? Document { get; private set; }
 
     /// <summary>
     /// The English document, kept when the run translated so the Export button can write English
-    /// files after the fact; null when it did not. Dropped by <see cref="Reset"/> with the rest.
+    /// files after the fact; null when it did not. A rerun may keep this with the source.
     /// </summary>
     public TranscriptDocument? TranslatedDocument { get; private set; }
 
@@ -302,16 +254,6 @@ public sealed partial class JobViewModel : ObservableObject
     /// The percentage shown beside the file name while it is being transcribed, or null when there
     /// is no honest number to show.
     /// </summary>
-    /// <remarks>
-    /// Null rather than "0%" in three cases, and each is a different kind of nothing: a job that
-    /// has not started, a job that has finished — where the row says how many files it wrote
-    /// instead — and a stage that cannot report a fraction at all, which is what
-    /// <see cref="IsIndeterminate"/> means. A determinate-looking 0% over an indeterminate bar
-    /// claims a precision the pipeline has not got.
-    ///
-    /// Formatted invariantly because the surrounding interface is English throughout; rounding to
-    /// whole percent keeps a decimal separator out of it either way.
-    /// </remarks>
     public string? ProgressLabel =>
         State is JobState.Running && !IsIndeterminate
             ? Progress.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + "%"
@@ -357,14 +299,7 @@ public sealed partial class JobViewModel : ObservableObject
     /// <summary>
     /// Puts the row at the start of a second pass: this status, no percentage yet.
     /// </summary>
-    /// <remarks>
-    /// The transcription pass ends at 100%, and the opt-in passes that follow it reported nothing
-    /// until their own first report arrived — which for speaker labelling is after the whole file
-    /// has been read and resampled a second time. So the row showed a full bar under "Labelling
-    /// speakers" for minutes, which is indistinguishable from a job that has stopped. An
-    /// indeterminate bar is the honest state here: work is happening and there is no number for it
-    /// yet, as opposed to a number that belongs to work already finished.
-    /// </remarks>
+    /// <remarks>Clear the previous pass percentage when the next pass begins without progress.</remarks>
     public void BeginPass(string status)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(status);
@@ -515,17 +450,12 @@ public sealed partial class JobViewModel : ObservableObject
                 Speakers.Add(voice);
             }
 
-            // Read off the spoken document rather than the result's. Both carry it — translation
-            // derives from the labelled document and may not change who said a segment — but the
-            // labels are the spoken one's fact, and reading provenance from the document that
-            // owns it is what keeps that true if the translation contract is ever widened.
+            // The spoken document owns speaker provenance.
             SpeakerProvenance = spoken.SpeakerBackend is { } speakerBackend
                 ? $"Speakers: {spoken.SpeakerModelId ?? "unnamed model"} on {speakerBackend.ToString().ToLowerInvariant()}"
                 : null;
 
-            // The result's document rather than the spoken one, which is the mirror image of the
-            // line above and for the same reason: TranscriptTranslation stamps these onto the
-            // English document it returns, so that is the document that owns the fact.
+            // The English document owns translation provenance.
             TranslationProvenance = document.TranslationBackend is { } translationBackend
                 ? $"English: {document.TranslationModelId ?? "unnamed model"} on {translationBackend.ToString().ToLowerInvariant()}"
                 : null;
@@ -558,32 +488,7 @@ public sealed partial class JobViewModel : ObservableObject
         }
     }
 
-    /// <summary>
-    /// The transcript as the window shows it: <see cref="TranscriptDocument.Text"/> — the joined
-    /// segments — with the speaker in front of each segment that has one. The document's own
-    /// <c>Text</c> stays free of names on purpose: it is what the JSON's <c>text</c> field carries
-    /// and what a word error rate is scored on, and a name is not a word anybody said.
-    /// </summary>
-    /// <summary>
-    /// Rebuilds one of the line collections from a finished document, assigning each speaker one
-    /// of the eight chip styles in the order they are first heard.
-    /// </summary>
-    /// <remarks>
-    /// The diariser numbers speakers in the order it first hears them, and this follows that same
-    /// order rather than sorting by name — so the chip a speaker gets does not move when a name is
-    /// edited, and two files transcribed in the same session do not swap colours between them.
-    ///
-    /// It is also what keeps the two panes' chips in step. Each document is walked separately and
-    /// builds its own map, and they agree because translation is forbidden from changing who said
-    /// a segment or how many there are: same speakers, same order, same colours either side of the
-    /// switcher. A speaker whose every segment came back empty is the one case the two can differ,
-    /// and an empty line is dropped from both.
-    ///
-    /// The modulo is a backstop rather than a policy. The shipping diariser has no speaker cap, so
-    /// the ninth speaker wraps to the first chip rather than throwing — a colour clash is a smaller
-    /// failure than a window that will not draw a transcript — and it wraps at the same eight as
-    /// <see cref="Voices"/>, so a backstop chip agrees with the palette the map was built from.
-    /// </remarks>
+    /// <summary>Rebuilds a finished pane using the speaker map shared by the spoken, English and tidied panes.</summary>
     private static void Relines(
         TranscriptDocument document,
         Dictionary<string, SpeakerViewModel> chips,
@@ -647,15 +552,7 @@ public sealed partial class JobViewModel : ObservableObject
         {
             if (!voices.ContainsKey(speaker))
             {
-                // **Eight since 2026-08-27, and it is still a wrap.** It was `% 4` because four
-                // was the ONNX diariser's architectural ceiling — a fifth speaker could not occur,
-                // so the modulo was unreachable rather than lossy. That engine is in
-                // `attic/sortformer/` and the pipeline that replaced it clusters with no cap, so
-                // five and more became ordinary; AMI-style meetings have five to seven. The
-                // palette grew to match (Theme/Controls.axaml), which moves the collision to the
-                // ninth speaker rather than removing it — and nine in one recording would repeat a
-                // colour while still reading a different name, which is the same graceful failure
-                // as before, further out.
+                // Numbered by first appearance. More than eight speakers reuse the chip palette.
                 voices[speaker] = new SpeakerViewModel(speaker, voices.Count % 8);
             }
         }

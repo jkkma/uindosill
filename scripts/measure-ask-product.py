@@ -411,7 +411,7 @@ def evaluate_memory_preflight(models, *, backend, draft, min_available_ram_gib=N
 
 
 def linux_memory_bytes(pid, proc=Path("/proc")):
-    """Snapshot (rss_bytes, swap_bytes) across the dotnet/test/native subprocess tree."""
+    """Snapshot (rss_bytes, swap_bytes) across the subprocess tree. RSS includes shared pages."""
     if not proc.is_dir():
         return None
     total_rss = 0
@@ -457,12 +457,6 @@ def linux_memory_bytes(pid, proc=Path("/proc")):
             if child not in seen:
                 pending.append(child)
     return (total_rss, total_swap) if sampled else None
-
-
-def linux_rss_bytes(pid, proc=Path("/proc")):
-    """Snapshot of the dotnet/test/native subprocesses. Linux RSS includes shared pages."""
-    sample = linux_memory_bytes(pid, proc)
-    return None if sample is None else sample[0]
 
 
 def run_logged(args, cwd, env, log, sample=False, check=True):

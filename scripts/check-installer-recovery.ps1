@@ -181,7 +181,6 @@ end;
         $results = @($groups.Keys | ForEach-Object -ThrottleLimit 4 -Parallel {
                 & $using:script -Group $_ -Scratch $using:root
             })
-        $expected = 0
         foreach ($result in $results) {
             Write-Host ("  {0}  {1,-9} {2} ({3:N1} s)" -f ($result.error ? 'FAIL' : 'pass'), $result.group, $result.name, $result.seconds)
             if ($result.error) {

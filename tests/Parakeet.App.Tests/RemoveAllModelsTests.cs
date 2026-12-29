@@ -136,21 +136,8 @@ public class RemoveAllModelsTests
         Assert.All(installed, m => Assert.False(store.IsInstalled(m)));
         Assert.All(tab.Models, m => Assert.False(m.IsInstalled));
         Assert.False(tab.CanRemoveAll);
-    }
-
-    [Fact]
-    public void ItSaysHowMuchItFreedRatherThanJustThatItWorked()
-    {
-        // The number is the whole point of the button: somebody presses it to reclaim disk, and a
-        // bare "Removed." leaves them checking Explorer to find out whether it did anything.
-        var tab = NewTab(out var directory);
-        Install(directory, ModelCatalog.Default.Models[0]);
-        tab.Refresh();
-
-        tab.RemoveAllCommand.Execute(null);
-
-        Assert.Contains("Removed", tab.StatusMessage, StringComparison.Ordinal);
-        Assert.Contains("freeing about", tab.StatusMessage, StringComparison.Ordinal);
+        var freed = ByteSize.Describe(installed.Sum(model => model.TotalSizeBytes ?? 0));
+        Assert.StartsWith($"Removed {installed.Count} models, freeing about {freed}.", tab.StatusMessage, StringComparison.Ordinal);
     }
 
     [Fact]

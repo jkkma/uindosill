@@ -22,30 +22,9 @@ namespace Parakeet.Engine.Python.Tests;
 [Collection("environment")]
 public sealed class PythonRuntimeTests : IDisposable
 {
-    private readonly string? _interpreter = Environment.GetEnvironmentVariable(PythonRuntime.InterpreterVariable);
-    private readonly string? _packages = Environment.GetEnvironmentVariable(PythonRuntime.PackagesVariable);
-    private readonly string? _cudaPack = Environment.GetEnvironmentVariable(PythonRuntime.CudaPackVariable);
+    private readonly PythonRuntimeEnvironment _environment = new();
 
-    public PythonRuntimeTests()
-    {
-        // These tests are about the environment variables, so they set them — and the collection
-        // above is what stops two of them doing it at once. Restored in Dispose, because a variable
-        // left set would silently change every later test in this process.
-        //
-        // **The CUDA one is cleared here for a sharper reason than symmetry.** It is the variable a
-        // developer on a machine with a pack is most likely to have set in their own shell, and
-        // every assertion below about `CudaPackRoot` being null would fail for them and pass in CI.
-        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, null);
-        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, null);
-        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, null);
-    }
-
-    public void Dispose()
-    {
-        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, _interpreter);
-        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, _packages);
-        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, _cudaPack);
-    }
+    public void Dispose() => _environment.Dispose();
 
     /// <summary>
     /// A directory laid out the way an unpacked CUDA pack is: torch with its lib of native
@@ -445,3 +424,25 @@ public sealed class PythonRuntimeTests : IDisposable
 /// </remarks>
 [CollectionDefinition("environment", DisableParallelization = true)]
 public sealed class EnvironmentCollection;
+
+internal sealed class PythonRuntimeEnvironment : IDisposable
+{
+    private readonly string? _interpreter = Environment.GetEnvironmentVariable(PythonRuntime.InterpreterVariable);
+    private readonly string? _packages = Environment.GetEnvironmentVariable(PythonRuntime.PackagesVariable);
+    private readonly string? _cudaPack = Environment.GetEnvironmentVariable(PythonRuntime.CudaPackVariable);
+
+    public PythonRuntimeEnvironment()
+    {
+        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, null);
+        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, null);
+        // A developer's installed CUDA overlay would otherwise invalidate tests expecting no pack.
+        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, null);
+    }
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, _interpreter);
+        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, _packages);
+        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, _cudaPack);
+    }
+}

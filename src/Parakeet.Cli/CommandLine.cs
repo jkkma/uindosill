@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
 namespace Parakeet.Cli;
@@ -52,8 +51,6 @@ internal sealed class ParsedCommandLine
 {
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
 
-    public required CommandSpec Command { get; init; }
-
     public List<string> Positionals { get; } = [];
 
     public List<string> Errors { get; } = [];
@@ -66,7 +63,7 @@ internal sealed class ParsedCommandLine
 
     public IReadOnlyList<string> Values(string name) => _values.TryGetValue(name, out var values) ? values : [];
 
-    internal void Add(string name, string? value)
+    internal void Add(string name, string value)
     {
         if (!_values.TryGetValue(name, out var list))
         {
@@ -74,10 +71,7 @@ internal sealed class ParsedCommandLine
             _values[name] = list;
         }
 
-        if (value is not null)
-        {
-            list.Add(value);
-        }
+        list.Add(value);
     }
 }
 
@@ -96,7 +90,7 @@ internal static class CommandLineParser
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var result = new ParsedCommandLine { Command = command };
+        var result = new ParsedCommandLine();
         var byName = command.Options.ToDictionary(o => o.Name, StringComparer.Ordinal);
         var byShort = command.Options.Where(o => o.Short is not null).ToDictionary(o => o.Short!.Value);
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -139,15 +133,13 @@ internal static class CommandLineParser
                 continue;
             }
 
-            if (argument.Length >= 2 && argument[0] == '-' && argument != "-" && !char.IsDigit(argument[1]))
+            if (argument.Length >= 2 && argument[0] == '-' && !char.IsDigit(argument[1]))
             {
-                var handled = true;
                 for (var c = 1; c < argument.Length; c++)
                 {
                     if (!byShort.TryGetValue(argument[c], out var option))
                     {
                         result.Errors.Add($"Unknown option '-{argument[c]}'. Try 'uindosill {command.Name} --help'.");
-                        handled = false;
                         break;
                     }
 
@@ -160,11 +152,6 @@ internal static class CommandLineParser
                     }
 
                     Apply(result, option, null, arguments, ref i, seen);
-                }
-
-                if (!handled)
-                {
-                    continue;
                 }
 
                 continue;
@@ -236,12 +223,8 @@ internal static class CommandLineParser
         return result;
     }
 
-    public static bool TryParseInt(string? value, [NotNullWhen(true)] out int parsed)
-    {
-        parsed = 0;
-        return value is not null
-            && int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out parsed);
-    }
+    public static bool TryParseInt(string? value, out int parsed) =>
+        int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out parsed);
 
     public static bool TryParseDouble(string? value, out double parsed) =>
         double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out parsed);

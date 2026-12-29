@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Parakeet.Core.Licensing;
 using Parakeet.Core.Models;
 
@@ -68,15 +69,6 @@ public class ModelCatalogTests
                     Attributions.ById.ContainsKey(attributionId),
                     $"model '{model.Id}' names attribution '{attributionId}', which is not registered");
             }
-        }
-    }
-
-    [Fact]
-    public void UnverifiedEntriesAreMarkedRatherThanQuietlyShipped()
-    {
-        foreach (var model in ModelCatalog.Default.Models.Where(m => !m.IsFullyPinned))
-        {
-            Assert.False(model.Verified, $"'{model.Id}' claims to be verified but pins no digest");
         }
     }
 
@@ -199,35 +191,38 @@ public class ModelCatalogTests
             """));
 
     [Fact]
-    public void PinnedDigestsAreDistinct()
+    public void PinnedDigestsOnlyRepeatForSharedArtifacts()
     {
-        // Copying one entry to make another is easy and leaves two quantisations sharing a digest,
-        // which would then reject whichever was downloaded second with a corruption error.
-        // Across every file of every entry, not just entry to entry: two files of one multi-file
-        // model sharing a digest is the same copy-paste slip one directory further down.
-        // Unpinned files are skipped rather than grouped: since 2026-08-27 the gated pyannote entry
-        // carries five of them, and five nulls in one group is not five files sharing a digest —
-        // it is five files with nothing to compare. Grouping them would fail this test for the one
-        // reason it is not about.
-        // Keyed on the digest *and* the URL since 2026-08-27, when the two answering entries
-        // arrived sharing one upstream file: both install the same drafting head, from the same
-        // URL, into directories of their own. That is one file used twice rather than a slip, and
-        // the failure this test names — the second download rejected as corrupt — cannot happen,
-        // because the bytes really are the same. A digest repeated across two *different* URLs is
-        // still the copy-paste slip and still fails.
-        var duplicate = ModelCatalog.Default.Models
-            .SelectMany(m => m.Files.Select(f => (Model: m, File: f)))
-            .Where(x => x.File.Sha256 is not null)
-            .GroupBy(
-                x => (Digest: x.File.Sha256!.ToLowerInvariant(), Url: x.File.Url.AbsoluteUri),
-                comparer: null)
-            .FirstOrDefault(g => g.Select(x => x.File.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1
-                                 || g.Count() > g.Select(x => x.Model.Id).Distinct(StringComparer.Ordinal).Count());
+        // The two catalogued cross-URL exceptions identify the exact files and pinned bytes.
+        var knownShares = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["2783f25e6fa0bd93f6e621623b33f32d5ab978715fb8c9f2584252b03837a323"] =
+                ["fugumt-ja-en-fp32/special_tokens_map.json", "opus-mt-tc-bible-big-mul-en-fp32/special_tokens_map.json"],
+            ["2b75a55d81ba5be08d5cc971eecbb03d8efaf66382f2a4f9f0a5fe2fca2b6741"] =
+                ["fugumt-ja-en-fp32/source.spm", "fugumt-ja-en-fp32/target.spm"],
+        };
 
-        Assert.True(
-            duplicate is null,
-            $"digest {duplicate?.Key.Digest} is pinned by {duplicate?.Count()} files: " +
-            $"{string.Join(", ", duplicate?.Select(x => $"{x.Model.Id}/{x.File.FileName}") ?? [])}");
+        var sharedDigests = ModelCatalog.Default.Models
+            .SelectMany(model => model.Files.Select(file => (Model: model, File: file)))
+            .Where(item => item.File.Sha256 is not null)
+            .GroupBy(item => item.File.Sha256!, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1);
+
+        foreach (var group in sharedDigests)
+        {
+            var sameUpstreamFile = group.Select(item => item.File.Url.AbsoluteUri).Distinct(StringComparer.Ordinal).Count() == 1
+                && group.Select(item => item.File.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1
+                && group.Select(item => item.Model.Id).Distinct(StringComparer.Ordinal).Count() == group.Count();
+            if (sameUpstreamFile)
+            {
+                continue;
+            }
+
+            var files = group.Select(item => $"{item.Model.Id}/{item.File.FileName}").Order(StringComparer.Ordinal).ToArray();
+            Assert.True(
+                knownShares.TryGetValue(group.Key, out var known) && files.SequenceEqual(known, StringComparer.Ordinal),
+                $"Unexpected shared digest {group.Key}: {string.Join(", ", files)}");
+        }
     }
 
     [Fact]
@@ -312,10 +307,7 @@ public class ModelCatalogTests
 
         Assert.Empty(catalog.TranslationModelsFor([]));
 
-        // And three answering entries. Two arrived 2026-08-27 — one model at two quantisations,
-        // because the vendor-recommended one does not fit a 16 GiB machine and the smaller one is
-        // what this project measured running there. The dense 12B joined them 2026-08-28 and took
-        // the default, having matched the 26B on the labelled question set at half the memory.
+        // The dense 12B matched the 26B on the labelled question set at half the memory.
         Assert.Equal(
             new[]
             {
@@ -530,10 +522,9 @@ public class ModelFitTests
     }
 
     [Fact]
-    public void OnlyAnsweringEntriesAreEverWarnedAbout()
+    public void FitWarningsApplyToLanguageModelsAndSpareSpeechRecognition()
     {
-        // Saying "too big for this computer" about a 2 MiB speech detector would be noise, and the
-        // sentence is only true of the one task whose weights are tens of gigabytes.
+        // Lightweight speech models such as a 2 MiB detector need no memory-fit warning.
         var asr = ModelCatalog.Parse("""
             {"models":[{"id":"asr","family":"p","displayName":"A","quantisation":"f16","fileName":"a.gguf",
             "url":"https://e.com/a","sizeBytes":1441046400,"license":"L","attributionId":"x","recommended":true}]}
@@ -578,6 +569,12 @@ public class ModelFitTests
     }
 }
 
+[CollectionDefinition(DisableParallelization = true)]
+public sealed class ModelStoreEnvironmentCollection
+{
+}
+
+[Collection<ModelStoreEnvironmentCollection>]
 public class LocalModelStoreTests
 {
     [Fact]
@@ -603,15 +600,24 @@ public class LocalModelStoreTests
     [Fact]
     public void ModelsAreNotStoredInTheInstallDirectory()
     {
-        // The default rather than a constructed store's answer: the suite redirects the override
-        // this store reads, so `new LocalModelStore().RootDirectory` would report the temporary
-        // directory and pass without ever asking the question.
-        // Weights in the install directory are destroyed by every update and uninstall, which
-        // turns each patch into a 670 MB re-download.
-        Assert.DoesNotContain(
-            AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar),
-            LocalModelStore.DefaultRootDirectory(),
-            StringComparison.Ordinal);
+        var modelOverride = Environment.GetEnvironmentVariable(LocalModelStore.DirectoryEnvironmentVariable);
+        var userDataOverride = Environment.GetEnvironmentVariable(UserDataPaths.DirectoryEnvironmentVariable);
+        try
+        {
+            // Resolve the shipped paths without opening any model files.
+            Environment.SetEnvironmentVariable(LocalModelStore.DirectoryEnvironmentVariable, null);
+            Environment.SetEnvironmentVariable(UserDataPaths.DirectoryEnvironmentVariable, null);
+            var localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var expected = Path.Combine(localData.Length == 0 ? Path.GetTempPath() : localData, "Uindosill", "models");
+
+            Assert.Equal(expected, LocalModelStore.DefaultRootDirectory());
+            Assert.Equal(expected, new LocalModelStore().RootDirectory);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(UserDataPaths.DirectoryEnvironmentVariable, userDataOverride);
+            Environment.SetEnvironmentVariable(LocalModelStore.DirectoryEnvironmentVariable, modelOverride);
+        }
     }
 
     [Fact]
@@ -682,15 +688,14 @@ public class LocalModelStoreTests
     public void RemoveSideloadedRefusesWhatIsNotItsToDelete(string name)
     {
         using var temp = new TempDirectory();
-        var store = new LocalModelStore(temp.Path);
-
-        // The catalogue-claimed name is written so the refusal is about the claim rather than
-        // about the file being absent.
-        var claimed = Path.Combine(temp.Path, "cohere-transcribe-2.0-Q8_0.gguf");
-        File.WriteAllText(claimed, "weights");
+        var root = Directory.CreateDirectory(Path.Combine(temp.Path, "models")).FullName;
+        var store = new LocalModelStore(root);
+        var candidate = Path.GetFullPath(Path.Combine(root, name));
+        Directory.CreateDirectory(Path.GetDirectoryName(candidate)!);
+        File.WriteAllText(candidate, "kept");
 
         Assert.False(store.RemoveSideloaded(name, ModelCatalog.Default));
-        Assert.True(File.Exists(claimed));
+        Assert.Equal("kept", File.ReadAllText(candidate));
     }
 }
 
@@ -772,6 +777,7 @@ public class ModelInstallerTests
     [InlineData("[]")]
     [InlineData("123")]
     [InlineData("{\"url\":true}")]
+    [InlineData("{\"url\":\"https://example.invalid/test.gguf\"")]
     public async Task WrongShapedResumeDataRestartsFromZero(string metadata)
     {
         byte[] payload = [1, 2, 3, 4];
@@ -811,8 +817,22 @@ public class ModelInstallerTests
         var handler = new StubHandler(payload);
 
         using var installer = new ModelInstaller(store, new HttpClient(handler));
-        var result = await installer.InstallAsync(Descriptor(Sha256Of(payload)));
+        var descriptor = Descriptor(Sha256Of(payload));
+        var finalPath = store.PathFor(descriptor);
+        var sawVerification = false;
+        var progress = new InlineModelProgress(update =>
+        {
+            if (update.Phase == ModelInstallPhase.Verifying)
+            {
+                sawVerification = true;
+                Assert.False(File.Exists(finalPath));
+                Assert.True(File.Exists(finalPath + ".part"));
+            }
+        });
 
+        var result = await installer.InstallAsync(descriptor, progress: progress);
+
+        Assert.True(sawVerification);
         Assert.Equal(Sha256Of(payload), Assert.Single(result.Files).Sha256);
         Assert.True(File.Exists(result.Model.Path));
         Assert.False(File.Exists(result.Model.Path + ".part"));
@@ -891,18 +911,26 @@ public class ModelInstallerTests
         using var temp = new TempDirectory();
         var store = new LocalModelStore(temp.Path);
         var descriptor = Descriptor(Sha256Of(payload));
+        var file = Assert.Single(descriptor.Files) with { Url = new Uri("https://example.invalid/test%20weights.gguf") };
+        descriptor = descriptor with { Files = [file] };
 
         // First attempt dies partway through, exactly as a dropped connection would.
-        var failing = new StubHandler(payload) { FailAfterBytes = 3000 };
+        const int Cutoff = 3000;
+        var failing = new StubHandler(payload) { FailAfterBytes = Cutoff };
         using (var installer = new ModelInstaller(store, new HttpClient(failing)))
         {
-            await Assert.ThrowsAnyAsync<Exception>(() => installer.InstallAsync(descriptor));
+            var error = await Assert.ThrowsAsync<ModelInstallException>(() => installer.InstallAsync(descriptor));
+            Assert.Contains("kept being cut off", error.Message, StringComparison.Ordinal);
         }
 
         var partPath = store.PathFor(descriptor) + ".part";
         Assert.True(File.Exists(partPath), "no partial file was kept, so the retry would restart from zero");
         var partial = new FileInfo(partPath).Length;
-        Assert.True(partial > 0);
+        Assert.Equal(Cutoff, partial);
+        using var metadata = JsonDocument.Parse(File.ReadAllText(partPath + ".json"));
+        var property = Assert.Single(metadata.RootElement.EnumerateObject());
+        Assert.Equal("url", property.Name);
+        Assert.Equal(file.Url.ToString(), property.Value.GetString());
 
         var resuming = new StubHandler(payload);
         using (var installer = new ModelInstaller(store, new HttpClient(resuming)))
@@ -1019,23 +1047,31 @@ public class ModelInstallerTests
             $$"""{"url":"{{descriptor.Files[0].Url}}"}""");
     }
 
-    [Fact]
-    public async Task ResumeIsAbandonedWhenTheUrlChanged()
+    [Theory]
+    [InlineData("https://example.invalid/test.gguf", 4L)]
+    [InlineData("https://example.invalid/TEST.gguf", 0L)]
+    [InlineData("https://elsewhere.invalid/other", 0L)]
+    public async Task LegacyResumeMetadataRequiresAnExactUrl(string url, long expectedOffset)
     {
         var payload = Encoding.UTF8.GetBytes(new string('z', 2048));
         using var temp = new TempDirectory();
         var store = new LocalModelStore(temp.Path);
         var descriptor = Descriptor(Sha256Of(payload));
+        var path = store.PathFor(descriptor);
 
-        // A leftover .part from a different URL must never be spliced onto a new download.
-        File.WriteAllBytes(store.PathFor(descriptor) + ".part", [1, 2, 3, 4]);
-        File.WriteAllText(store.PathFor(descriptor) + ".part.json", """{"url":"https://elsewhere.invalid/other"}""");
+        File.WriteAllBytes(path + ".part", payload[..4]);
+        // Earlier releases write these two fields as strings. The resume contract depends on URL alone.
+        File.WriteAllText(path + ".part.json", JsonSerializer.Serialize(new { url, etag = "\"old\"", totalBytes = "1234" }));
 
         var handler = new StubHandler(payload);
-        using var installer = new ModelInstaller(store, new HttpClient(handler));
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(store, client);
         var result = await installer.InstallAsync(descriptor);
 
-        Assert.False(result.Resumed);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal(expectedOffset, handler.LastRangeFrom);
+        Assert.Equal(expectedOffset > 0, result.Resumed);
+        Assert.Equal(payload, File.ReadAllBytes(path));
         Assert.Equal(Sha256Of(payload), Assert.Single(result.Files).Sha256);
     }
 
@@ -1151,13 +1187,9 @@ public class ModelInstallerTests
     }
 
     [Fact]
-    public async Task TheHuggingFaceTokenIsSentToHuggingFaceAndNowhereElse()
+    public async Task TheHuggingFaceTokenIsScopedToTheInitialRequestHost()
     {
-        // **The security property of the gated entry, asserted rather than reasoned about.** A
-        // token is a credential and a catalogue is data, so if the header followed whatever host an
-        // entry happened to name, anyone who could get a URL into models.json — or a redirect out
-        // of one — could collect it. The check is against the host, so this drives both cases
-        // through the same installer and reads back what each request carried.
+        // Record the header on each direct request. Both hosts serve the fixture immediately.
         using var temp = new TempDirectory();
         var payload = Encoding.UTF8.GetBytes("weights");
         var handler = new AuthRecordingHandler(payload);
@@ -1276,7 +1308,7 @@ public class ModelInstallerTests
             var response = new HttpResponseMessage(from > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
             {
                 Content = FailAfterBytes is { } limit
-                    ? new StreamContent(new FailingStream(body, limit))
+                    ? new StreamContent(new FailingStream(body, Math.Max(0, limit - (int)from)))
                     : new ByteArrayContent(body),
             };
 

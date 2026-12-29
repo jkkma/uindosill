@@ -302,12 +302,6 @@ public static class SubtitleCueBuilder
 
         foreach (var cue in cues)
         {
-            if (cue.Lines.Count == 0)
-            {
-                result.Add(cue);
-                continue;
-            }
-
             var lastLine = cue.Lines[^1];
             var stripped = TrailingStop.Strip(lastLine);
             if (ReferenceEquals(stripped, lastLine))
@@ -320,7 +314,7 @@ public static class SubtitleCueBuilder
             lines[^1] = stripped;
 
             var lineWords = cue.LineWords;
-            if (lineWords.Count > 0 && lineWords[^1].Count > 0)
+            if (lineWords.Count > 0)
             {
                 var lastWords = new List<TranscriptWord>(lineWords[^1]);
                 lastWords[^1] = TrailingStop.Strip(lastWords[^1]);
@@ -419,7 +413,6 @@ public static class SubtitleCueBuilder
             {
                 groups.Add(pending);
                 pending = [];
-                pendingLength = 0;
                 addedLength = wordText.Length;
             }
 
@@ -532,7 +525,7 @@ public static class SubtitleCueBuilder
     }
 
     private static TimeSpan Span(List<TranscriptWord> words, int from, int to) =>
-        to <= from ? TimeSpan.Zero : words[to - 1].End - words[from].Start;
+        words[to - 1].End - words[from].Start;
 
     private static int TextLength(List<TranscriptWord> words) => TextLength(words, 0, words.Count);
 
@@ -573,25 +566,8 @@ public static class SubtitleCueBuilder
 
     private static SubtitleCue CueFromWords(List<TranscriptWord> words, SubtitleOptions options, bool useColumns)
     {
-        // One filter, applied once, feeding both the text and the word list. They have to agree
-        // token for token or every timestamp lands on the wrong word, and that failure is
-        // invisible in the output: each word is still there, each one just lights up early.
-        var kept = new List<TranscriptWord>(words.Count);
-        var tokens = new List<string>(words.Count);
-
-        foreach (var word in words)
-        {
-            var token = word.Text.Trim();
-            if (token.Length == 0)
-            {
-                continue;
-            }
-
-            kept.Add(word);
-            tokens.Add(token);
-        }
-
-        var text = string.Join(" ", tokens);
+        var tokens = words.Select(word => word.Text.Trim()).ToArray();
+        var textLength = tokens.Sum(token => token.Length) + tokens.Length - 1;
         var start = words[0].Start;
         var end = words[^1].End;
 
@@ -605,12 +581,7 @@ public static class SubtitleCueBuilder
         // Every word in the group carries the same speaker: the grouping above cuts on a change.
         var speaker = words[0].Speaker;
 
-        if (tokens.Count == 0)
-        {
-            return new SubtitleCue { Start = start, End = end, Lines = [string.Empty], Speaker = speaker };
-        }
-
-        var wrapped = WrapTokens([.. tokens], text.Length, options, useColumns);
+        var wrapped = WrapTokens(tokens, textLength, options, useColumns);
         var lines = new List<string>(wrapped.Count);
         var lineWords = new List<IReadOnlyList<TranscriptWord>>(wrapped.Count);
         var index = 0;
@@ -618,7 +589,7 @@ public static class SubtitleCueBuilder
         foreach (var line in wrapped)
         {
             lines.Add(string.Join(" ", line));
-            lineWords.Add(kept.GetRange(index, line.Length));
+            lineWords.Add(words.GetRange(index, line.Length));
             index += line.Length;
         }
 
@@ -629,17 +600,7 @@ public static class SubtitleCueBuilder
     {
         var duration = segment.Duration > TimeSpan.Zero ? segment.Duration : options.MinCueDuration;
         var chunks = SplitByCapacityAndTime(segment.Text, options.CapacityFor(segment.Speaker, segment.Text), duration, options.MaxCueDuration);
-        if (chunks.Count == 0)
-        {
-            return;
-        }
-
         var totalCharacters = chunks.Sum(c => c.Length);
-        if (totalCharacters == 0)
-        {
-            return;
-        }
-
         var cursor = segment.Start;
 
         for (var i = 0; i < chunks.Count; i++)
@@ -690,11 +651,6 @@ public static class SubtitleCueBuilder
         while (capacity > 1)
         {
             var total = chunks.Sum(c => c.Length);
-            if (total == 0)
-            {
-                return chunks;
-            }
-
             var longest = chunks.Max(c => c.Length);
             if ((long)(duration.Ticks * (longest / (double)total)) <= maxCue.Ticks)
             {
@@ -748,32 +704,10 @@ public static class SubtitleCueBuilder
     }
 
     /// <summary>
-    /// Wraps into at most <see cref="SubtitleOptions.MaxLines"/> lines, balancing the break
-    /// point rather than filling greedily — a two-line cue reads better split near the middle.
-    /// A word longer than the line limit is left intact: hyphenating a URL or a long German
-    /// compound does more damage than an over-long line.
-    /// </summary>
-    /// <summary>
     /// True when a segment's words are too coarse to cut a cue with — one "word" carrying a whole
     /// sentence of a script that has no spaces in it.
-    ///
-    /// <para><b>Why this is not a workaround.</b> The word path exists to cut cues at word
-    /// boundaries and to hand the word-timed writer a word per span. On Japanese,
-    /// <c>parakeet.cpp</c>'s <c>group_words</c> finds no boundary at all — measured 2026-09-04, six
-    /// segments produced six "words", each the entire sentence, because the rule starts a word only
-    /// at a SentencePiece meta-space and 30 of that model's 3,072 pieces carry one. A word that is
-    /// the sentence is a segment-level timing wearing a word's name, and feeding it to the word
-    /// path yields one cue, one line, and one span over eleven seconds.</para>
-    ///
-    /// <para>So it goes to the proportional path, which is this project's existing and honest
-    /// handling of exactly this situation: split the text by capacity, time each piece by its share
-    /// of the characters, and emit <b>no</b> word timings rather than character-share timings
-    /// dressed up as measured ones. The word-timed writer already renders such a cue as plain
-    /// text, so stripping its tags still reproduces the plain <c>vtt</c> byte for byte.</para>
-    ///
-    /// <para>The test is deliberately narrow — a space-less script, and a single word covering
-    /// substantially the whole segment. A model that does report Japanese word boundaries produces
-    /// more than one word and keeps the word path, which is the outcome to want.</para>
+    /// A single CJK word spanning most of a segment has segment-level timing. Split the text
+    /// proportionally and omit word timings. Preserve measured boundaries when multiple words exist.
     /// </summary>
     private static bool WordsAreTooCoarseToCutWith(TranscriptSegment segment)
     {
@@ -786,40 +720,23 @@ public static class SubtitleCueBuilder
 
     private static List<string> WrapLines(string text, SubtitleOptions options)
     {
-        // A script with no spaces between its words has nothing for the token wrap below to break
-        // at, so the whole line comes back whole however long it is. Break it between characters
-        // instead, under the kinsoku rules. Text without such a character never reaches this and
-        // takes the path it always took.
+        // CJK text can wrap between characters even without spaces.
         if (CjkLineBreaking.ContainsBreakableScript(text))
         {
             return CjkLineBreaking.Wrap(text, options.MaxCjkColumns, options.MaxLines);
         }
 
         var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
-        {
-            return [string.Empty];
-        }
-
         return [.. WrapTokens(words, text.Length, options).Select(line => string.Join(" ", line))];
     }
 
     /// <summary>
-    /// The wrap itself, returning each line's tokens rather than its joined string.
+    /// Wraps at token boundaries and returns the tokens per line. The two-line Latin path
+    /// balances the line lengths, and tokens are kept whole even when they exceed the line limit.
     /// </summary>
     /// <param name="length">
-    /// Length of the string these tokens came from. Passed in rather than recomputed so this makes
-    /// bit-for-bit the decision the string-based wrap has always made. Every caller's text is a
-    /// single-space join of exactly these tokens, so the two values are equal — but "provably the
-    /// same number" is worth more here than "equal by an argument", because the whole point of
-    /// this refactor is that the plain <c>vtt</c> and <c>srt</c> output does not move.
+    /// Length of these tokens joined by single spaces.
     /// </param>
-    /// <remarks>
-    /// Splitting the wrap out is what makes word-level timings possible at all. The line contents
-    /// used to be recoverable only by re-splitting a finished line on whitespace and trusting that
-    /// the tokens still corresponded to the words they came from. They did — but only by
-    /// coincidence of two filters agreeing, and nothing would have reported it when they stopped.
-    /// </remarks>
     private static List<string[]> WrapTokens(string[] words, int length, SubtitleOptions options, bool useColumns = false)
     {
         if (options.MaxLines == 1 || (!useColumns && length <= options.MaxLineLength))
@@ -939,17 +856,8 @@ public static class SubtitleCueBuilder
                 end = start + TimeSpan.FromMilliseconds(1);
             }
 
-            // A with-expression, so LineWords survives this untouched — deliberately, and it is
-            // the trap in the feature rather than a convenience. Start and End here are a
-            // readability decision: a 700 ms floor, a 1 ms gap, a clamp off the next cue's start.
-            // The word times are what the model reported. After this runs the two can disagree,
-            // and a word timestamp can sit outside the cue that carries it.
-            //
-            // They are not reconciled here, because the fix would have to be to move the word
-            // times, and a measurement bent to fit a presentation decision is no longer a
-            // measurement. WebVTT's rule — inline timestamps strictly inside the cue, strictly
-            // increasing — is enforced where it applies, in WordTimedVttFormatter, which drops a
-            // tag it cannot place legally rather than inventing one that fits.
+            // Readability adjustments change the cue bounds and preserve the measured word times.
+            // WordTimedVttFormatter omits tags that no longer fit inside the cue.
             tidied.Add(cue with { Start = start, End = end });
         }
 

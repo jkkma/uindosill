@@ -238,7 +238,7 @@ public static class DiarisationErrorRate
         if (options.SkipOverlap)
         {
             // Any two reference pieces, same label or not — pyannote's extrude() rule.
-            cuts.AddRange(OverlapRegions(referencePieces, distinctLabels: false));
+            cuts.AddRange(OverlapRegions(referencePieces));
         }
 
         var scored = Subtract([(extentStart, extentEnd)], cuts);
@@ -262,23 +262,8 @@ public static class DiarisationErrorRate
         {
             if (previous is { } a && boundary - a > EpsilonSeconds)
             {
-                var referenceCounts = new int[referenceSpeakers.Count];
-                var hypothesisCounts = new int[hypothesisSpeakers.Count];
-                foreach (var piece in croppedReference)
-                {
-                    if (piece.Start <= a && piece.End >= boundary)
-                    {
-                        referenceCounts[piece.Label]++;
-                    }
-                }
-
-                foreach (var piece in croppedHypothesis)
-                {
-                    if (piece.Start <= a && piece.End >= boundary)
-                    {
-                        hypothesisCounts[piece.Label]++;
-                    }
-                }
+                var referenceCounts = CountActive(croppedReference, referenceSpeakers.Count, a, boundary);
+                var hypothesisCounts = CountActive(croppedHypothesis, hypothesisSpeakers.Count, a, boundary);
 
                 if (referenceCounts.Sum() + hypothesisCounts.Sum() > 0)
                 {
@@ -440,43 +425,41 @@ public static class DiarisationErrorRate
         }
     }
 
-    /// <summary>
-    /// Regions where at least two pieces are active — of distinct labels when
-    /// <paramref name="distinctLabels"/> is set (pyannote's <c>get_overlap</c>, the breakdown's
-    /// rule), of any labels when it is not (pyannote's <c>skip_overlap</c> extrusion) — as a list of
-    /// disjoint intervals.
-    /// </summary>
-    private static List<(double Start, double End)> OverlapRegions(List<Piece> pieces, bool distinctLabels)
+    private static int[] CountActive(List<Piece> pieces, int speakerCount, double start, double end)
     {
-        var events = new List<(double Time, int Delta, int Label)>();
+        var counts = new int[speakerCount];
         foreach (var piece in pieces)
         {
-            events.Add((piece.Start, +1, piece.Label));
-            events.Add((piece.End, -1, piece.Label));
+            if (piece.Start <= start && piece.End >= end)
+            {
+                counts[piece.Label]++;
+            }
+        }
+
+        return counts;
+    }
+
+    /// <summary>Regions with at least two active pieces, including pieces with the same label.</summary>
+    private static List<(double Start, double End)> OverlapRegions(List<Piece> pieces)
+    {
+        var events = new List<(double Time, int Delta)>();
+        foreach (var piece in pieces)
+        {
+            events.Add((piece.Start, +1));
+            events.Add((piece.End, -1));
         }
 
         // Ends before starts at the same instant, so touching turns do not count as overlapping.
         events.Sort((a, b) => a.Time != b.Time ? a.Time.CompareTo(b.Time) : a.Delta.CompareTo(b.Delta));
 
-        var active = new Dictionary<int, int>();
         var activePieces = 0;
         var regions = new List<(double Start, double End)>();
         double? openedAt = null;
-        foreach (var (time, delta, label) in events)
+        foreach (var (time, delta) in events)
         {
-            active.TryGetValue(label, out var count);
-            count += delta;
             activePieces += delta;
-            if (count == 0)
-            {
-                active.Remove(label);
-            }
-            else
-            {
-                active[label] = count;
-            }
 
-            var overlapping = distinctLabels ? active.Count >= 2 : activePieces >= 2;
+            var overlapping = activePieces >= 2;
             if (overlapping && openedAt is null)
             {
                 openedAt = time;
@@ -492,7 +475,7 @@ public static class DiarisationErrorRate
             }
         }
 
-        return Merge(regions);
+        return regions;
     }
 
     private static List<(double Start, double End)> Merge(List<(double Start, double End)> intervals)
@@ -536,10 +519,10 @@ public static class DiarisationErrorRate
 
                 if (cut.Start > cursor)
                 {
-                    result.Add((cursor, Math.Min(cut.Start, end)));
+                    result.Add((cursor, cut.Start));
                 }
 
-                cursor = Math.Max(cursor, cut.End);
+                cursor = cut.End;
                 if (cursor >= end)
                 {
                     break;

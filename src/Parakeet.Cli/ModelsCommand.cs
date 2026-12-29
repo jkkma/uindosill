@@ -52,9 +52,6 @@ internal static class ModelsCommand
                 marks.Add("recommended");
             }
 
-            // Only said when it is not the obvious thing: every entry transcribes unless it says otherwise.
-            // The enum's own name reads as a word for two of the three ("diarisation model",
-            // "translation model") and not for the third, which would print "voiceactivity".
             if (model.Task != ModelTask.Transcription)
             {
                 var task = model.Task == ModelTask.VoiceActivity ? "speech-detection" : model.Task.ToString().ToLowerInvariant();
@@ -78,13 +75,11 @@ internal static class ModelsCommand
             context.WriteLine($"  {model.DisplayName}  [{string.Join(", ", marks)}]");
             context.WriteLine($"  licence: {model.License}");
 
-            // Said only for an entry that is more than one file, because for the other six saying
-            // "1 file" would be noise on every line of a list a user reads often.
             if (model.IsMultiFile)
             {
                 context.WriteLine(
                     $"  {model.Files.Count} files in {model.StorageName}\\  " +
-                    $"({(model.TotalSizeBytes is { } bytes ? Bytes(bytes) + " total" : "total size not pinned")})");
+                    $"({(model.TotalSizeBytes is { } bytes ? ByteSize.Describe(bytes) + " total" : "total size not pinned")})");
             }
 
             if (model.Languages.Count > 0)
@@ -121,7 +116,7 @@ internal static class ModelsCommand
             context.WriteLine("Sideloaded files in the model directory:");
             foreach (var model in sideloaded)
             {
-                context.WriteLine($"  {System.IO.Path.GetFileName(model.Path)}  ({Bytes(model.SizeBytes)})");
+                context.WriteLine($"  {System.IO.Path.GetFileName(model.Path)}  ({ByteSize.Describe(model.SizeBytes)})");
             }
         }
 
@@ -130,15 +125,9 @@ internal static class ModelsCommand
 
     private static async Task<int> DownloadAsync(CliContext context, ParsedCommandLine parsed, CancellationToken ct)
     {
-        if (parsed.Positionals.Count < 2)
+        var model = FindModel(context, parsed, "models download needs a model id. Run 'uindosill models list'.");
+        if (model is null)
         {
-            context.WriteError("models download needs a model id. Run 'uindosill models list'.");
-            return ExitCodes.UsageError;
-        }
-
-        if (!context.Catalog.TryGet(parsed.Positionals[1], out var model))
-        {
-            context.WriteError($"Unknown model '{parsed.Positionals[1]}'.");
             return ExitCodes.UsageError;
         }
 
@@ -182,11 +171,8 @@ internal static class ModelsCommand
                 ? $"{model.Id} is already installed at {result.Model.Path}"
                 : $"Installed {model.Id} to {result.Model.Path}");
 
-            context.WriteLine($"  size:   {Bytes(result.Model.SizeBytes)}");
+            context.WriteLine($"  size:   {ByteSize.Describe(result.Model.SizeBytes)}");
 
-            // One line per file, always — including for the five single-file entries, where it
-            // reads exactly as the old one line did. An entry of nine files that printed one digest
-            // would be offering a release engineer an eighth of what they have to paste back.
             foreach (var file in result.Files)
             {
                 context.WriteLine(result.Files.Count == 1
@@ -213,15 +199,9 @@ internal static class ModelsCommand
 
     private static async Task<int> VerifyAsync(CliContext context, ParsedCommandLine parsed, CancellationToken ct)
     {
-        if (parsed.Positionals.Count < 2)
+        var model = FindModel(context, parsed, "models verify needs a model id.");
+        if (model is null)
         {
-            context.WriteError("models verify needs a model id.");
-            return ExitCodes.UsageError;
-        }
-
-        if (!context.Catalog.TryGet(parsed.Positionals[1], out var model))
-        {
-            context.WriteError($"Unknown model '{parsed.Positionals[1]}'.");
             return ExitCodes.UsageError;
         }
 
@@ -245,7 +225,7 @@ internal static class ModelsCommand
             var digest = await ModelInstaller.ComputeSha256Async(path, ct).ConfigureAwait(false);
             var label = model.Files.Count == 1 ? string.Empty : $"{file.FileName}: ";
 
-            context.WriteLine($"{label}size:   {Bytes(new FileInfo(path).Length)}");
+            context.WriteLine($"{label}size:   {ByteSize.Describe(new FileInfo(path).Length)}");
             context.WriteLine($"{label}sha256: {digest}");
 
             if (file.Sha256 is null)
@@ -277,15 +257,9 @@ internal static class ModelsCommand
 
     private static int Remove(CliContext context, ParsedCommandLine parsed)
     {
-        if (parsed.Positionals.Count < 2)
+        var model = FindModel(context, parsed, "models remove needs a model id.");
+        if (model is null)
         {
-            context.WriteError("models remove needs a model id.");
-            return ExitCodes.UsageError;
-        }
-
-        if (!context.Catalog.TryGet(parsed.Positionals[1], out var model))
-        {
-            context.WriteError($"Unknown model '{parsed.Positionals[1]}'.");
             return ExitCodes.UsageError;
         }
 
@@ -297,26 +271,35 @@ internal static class ModelsCommand
         return ExitCodes.Success;
     }
 
+    private static ModelDescriptor? FindModel(CliContext context, ParsedCommandLine parsed, string missingId)
+    {
+        if (parsed.Positionals.Count < 2)
+        {
+            context.WriteError(missingId);
+            return null;
+        }
+
+        var id = parsed.Positionals[1];
+        if (context.Catalog.TryGet(id, out var model))
+        {
+            return model;
+        }
+
+        context.WriteError($"Unknown model '{id}'.");
+        return null;
+    }
+
     private static void WriteProgress(CliContext context, ModelInstallProgress progress)
     {
         var percent = progress.Fraction is { } f
             ? string.Create(CultureInfo.InvariantCulture, $"{f * 100:0.0}%")
             : "  ?";
-        var speed = progress.BytesPerSecond is { } bps ? $"{Bytes((long)bps)}/s" : string.Empty;
+        var speed = progress.BytesPerSecond is { } bps ? $"{ByteSize.Describe((long)bps)}/s" : string.Empty;
 
         var line = string.Create(
             CultureInfo.InvariantCulture,
-            $"\r{progress.Phase,-12} {percent,6} {Bytes(progress.BytesCompleted),10} {speed,12}");
+            $"\r{progress.Phase,-12} {percent,6} {ByteSize.Describe(progress.BytesCompleted),10} {speed,12}");
 
         context.Error.Write(line.PadRight(78));
     }
-
-    /// <summary>
-    /// The shared formatter, kept as a name this file's many call sites already use.
-    /// </summary>
-    /// <remarks>
-    /// The implementation moved to <see cref="ByteSize"/> on 2026-08-23, when the Models tab needed
-    /// the same sizes: two copies of it would have been two answers to one question.
-    /// </remarks>
-    internal static string Bytes(long value) => ByteSize.Describe(value);
 }

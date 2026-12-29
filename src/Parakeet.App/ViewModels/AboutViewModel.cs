@@ -8,21 +8,7 @@ namespace Parakeet.App.ViewModels;
 /// What the About window says: which build this is, what it is, the machine it is running on, and
 /// the full notice package.
 /// </summary>
-/// <remarks>
-/// <para>
-/// A view model of its own rather than three properties on
-/// <see cref="MainWindowViewModel"/>, which is where they were until the Licences tab was retired
-/// on 2026-08-23. The reason is not tidiness: the notice, the environment line and the threading
-/// note are the whole content of a window that the main one opens and does not otherwise know
-/// about, and a window that binds to <c>MainWindowViewModel</c> to read three strings can reach
-/// the queue, the model session and the updater as well. This is the surface the About window is
-/// allowed to see.
-/// </para>
-/// <para>
-/// Every value here is a fact about this build or this machine, so nothing is settable and nothing
-/// raises a change except <see cref="SelectedTab"/>, which is which of the three panes is showing.
-/// </para>
-/// </remarks>
+/// <remarks>The modal About dialog has its own display data and selected pane.</remarks>
 public sealed partial class AboutViewModel : ObservableObject
 {
     /// <summary>Which pane is showing: 0 About, 1 Licences, 2 System.</summary>
@@ -57,11 +43,7 @@ public sealed partial class AboutViewModel : ObservableObject
     /// What this application is, in the two sentences somebody opening an About box will read.
     /// </summary>
     /// <remarks>
-    /// The network note also names setup downloads: the installed NVIDIA build can start its
-    /// acceleration download on launch. "No account to transcribe" rather than "no account", because the speaker-labelling
-    /// model is gated by its maker behind a free Hugging Face account (since 2026-08-27, when the
-    /// pyannote entry became the only diariser) — an absolute here would be found out at that
-    /// download.
+    /// Pyannote speaker labelling requires gated weights. Installed NVIDIA builds can download acceleration at launch.
     /// </remarks>
     public string Summary =>
         "Transcribe recordings on your computer. Audio is processed locally, and no account is needed for transcription.";

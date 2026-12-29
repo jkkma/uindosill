@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Parakeet.Core.Formatting;
-using Parakeet.Core.Models;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
 
@@ -13,31 +12,8 @@ namespace Parakeet.Cli.Tests;
 /// </summary>
 public class RetrieveCommandTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-retrieve")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-retrieve");
-            Out = new StringWriter();
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = Out,
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Out { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
         public string WriteTranscript(string name, TranscriptDocument document)
         {
             var path = Path.Combine(Directory, name);
@@ -45,20 +21,9 @@ public class RetrieveCommandTests
             return path;
         }
 
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-                // A straggling handle on Windows is not what any of these tests assert.
-            }
-        }
+        public Task<int> RunLexicalAsync(params string[] args) =>
+            RetrieveCommand.RunAsync(Context, CommandLineParser.Parse(Commands.Retrieve, args),
+                CancellationToken.None, readEnvironment: _ => null);
     }
 
     /// <summary>Three one-topic segments a minute apart, so each lands in a window of its own.</summary>
@@ -130,14 +95,16 @@ public class RetrieveCommandTests
             ],
         });
 
-        var exit = await h.RunAsync("retrieve", transcript, "-q", "What did they say about the budget?", "--json");
+        var exit = await h.RunLexicalAsync(transcript, "-q", "What did they say about the budget?", "--json");
 
         Assert.Equal(ExitCodes.Success, exit);
         using var parsed = JsonDocument.Parse(h.Out.ToString());
         var root = parsed.RootElement;
         Assert.Equal("ask", root.GetProperty("selection").GetString());
         Assert.Equal(8, root.GetProperty("top").GetInt32());
-        var hits = root.GetProperty("results")[0].GetProperty("hits").EnumerateArray().ToArray();
+        var result = root.GetProperty("results")[0];
+        Assert.Equal("lexical", result.GetProperty("retrieval").GetString());
+        var hits = result.GetProperty("hits").EnumerateArray().ToArray();
         Assert.Equal(["S1", "S2"], hits.Select(hit => hit.GetProperty("citation").GetString()));
         Assert.All(hits, hit => Assert.Equal(JsonValueKind.Null, hit.GetProperty("score").ValueKind));
     }
@@ -155,7 +122,7 @@ public class RetrieveCommandTests
             ],
         });
 
-        var exit = await h.RunAsync("retrieve", transcript, "-q", "What pilot was approved?", "--json");
+        var exit = await h.RunLexicalAsync(transcript, "-q", "What pilot was approved?", "--json");
         Assert.Equal(ExitCodes.Success, exit);
         using var parsed = JsonDocument.Parse(h.Out.ToString());
         var result = parsed.RootElement.GetProperty("results")[0];
@@ -387,10 +354,12 @@ public class RetrieveCommandTests
         {
             Segments = [new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Speaker = "Speaker 1", Text = "Welcome." }],
         });
-        Assert.Equal(ExitCodes.Success, await h.RunAsync("retrieve", transcript,
+        Assert.Equal(ExitCodes.Success, await h.RunLexicalAsync(transcript,
             "-q", "What did the speaker say about unicorns?", "--json"));
         using var parsed = JsonDocument.Parse(h.Out.ToString());
-        Assert.Empty(parsed.RootElement.GetProperty("results")[0].GetProperty("hits").EnumerateArray());
+        var result = parsed.RootElement.GetProperty("results")[0];
+        Assert.Equal("lexical", result.GetProperty("retrieval").GetString());
+        Assert.Empty(result.GetProperty("hits").EnumerateArray());
     }
 
     [Fact]
@@ -399,11 +368,13 @@ public class RetrieveCommandTests
         using var h = new Harness();
         var transcript = h.WriteTranscript("talk.json", ThreeTopics());
 
-        var exit = await h.RunAsync("retrieve", transcript, "-q", "zeppelin cartography", "--json");
+        var exit = await h.RunLexicalAsync(transcript, "-q", "zeppelin cartography", "--json");
 
         Assert.Equal(ExitCodes.Success, exit);
         using var parsed = JsonDocument.Parse(h.Out.ToString());
-        var hits = parsed.RootElement.GetProperty("results")[0].GetProperty("hits");
+        var result = parsed.RootElement.GetProperty("results")[0];
+        Assert.Equal("lexical", result.GetProperty("retrieval").GetString());
+        var hits = result.GetProperty("hits");
         Assert.Equal(0, hits.GetArrayLength());
     }
 
@@ -413,8 +384,8 @@ public class RetrieveCommandTests
         using var h = new Harness();
         var transcript = h.WriteTranscript("talk.json", ThreeTopics());
 
-        var exit = await h.RunAsync(
-            "retrieve", transcript,
+        var exit = await h.RunLexicalAsync(
+            transcript,
             "-q", "when do they meet again?",
             "-q", "what about the budget?",
             "--json");
@@ -425,7 +396,14 @@ public class RetrieveCommandTests
         Assert.Equal(2, results.GetArrayLength());
         Assert.Equal("when do they meet again?", results[0].GetProperty("question").GetString());
         Assert.Equal("what about the budget?", results[1].GetProperty("question").GetString());
+    }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BatchedDepthsMatchIndividualDepths(bool bm25)
+    {
+        using var h = new Harness();
         // Multi-depth requests (-k 4,6,8 and repeated -k flags) reuse transcript preparation while
         // evaluating each depth separately, matching individual single-depth invocations exactly.
         var multiWindow = h.WriteTranscript("multi-depth.json", new TranscriptDocument
@@ -450,54 +428,68 @@ public class RetrieveCommandTests
         });
 
         string[] multiQuestions = ["What was decided about the budget?", "What about contractor rates?"];
-        foreach (var extra in new[] { Array.Empty<string>(), ["--bm25"] })
-        {
-            h.Out.GetStringBuilder().Clear();
-            var multiExit = await h.RunAsync(
-                ["retrieve", multiWindow, "--json", "-k", "4,6,8", .. extra, .. multiQuestions.SelectMany(q => new[] { "-q", q })]);
-            Assert.Equal(ExitCodes.Success, multiExit);
-            using var batched = JsonDocument.Parse(h.Out.ToString());
-            Assert.Equal([4, 6, 8], batched.RootElement.GetProperty("tops").EnumerateArray().Select(e => e.GetInt32()));
-            var depths = batched.RootElement.GetProperty("depths").EnumerateArray().ToArray();
-            Assert.Equal(3, depths.Length);
+        string[] extra = bm25 ? ["--bm25"] : [];
+        var questionArgs = multiQuestions.SelectMany(q => new[] { "-q", q }).ToArray();
+        var multiExit = await h.RunLexicalAsync([multiWindow, "--json", "-k", "4,6,8", .. extra, .. questionArgs]);
+        Assert.Equal(ExitCodes.Success, multiExit);
+        using var batched = JsonDocument.Parse(h.Out.ToString());
+        Assert.Equal([4, 6, 8], batched.RootElement.GetProperty("tops").EnumerateArray().Select(e => e.GetInt32()));
+        var depths = batched.RootElement.GetProperty("depths").EnumerateArray().ToArray();
+        Assert.Equal(3, depths.Length);
 
-            // Repeated -k flags produce identical JSON to comma-separated -k.
-            h.Out.GetStringBuilder().Clear();
-            var repeatedExit = await h.RunAsync(
-                ["retrieve", multiWindow, "--json", "-k", "4", "-k", "6", "-k", "8", .. extra, .. multiQuestions.SelectMany(q => new[] { "-q", q })]);
-            Assert.Equal(ExitCodes.Success, repeatedExit);
-            Assert.Equal(batched.RootElement.GetRawText(), JsonDocument.Parse(h.Out.ToString()).RootElement.GetRawText());
-
-            for (var d = 0; d < depths.Length; d++)
-            {
-                var k = depths[d].GetProperty("top").GetInt32();
-                h.Out.GetStringBuilder().Clear();
-                var singleExit = await h.RunAsync(
-                    ["retrieve", multiWindow, "--json", "-k", k.ToString(), .. extra, .. multiQuestions.SelectMany(q => new[] { "-q", q })]);
-                Assert.Equal(ExitCodes.Success, singleExit);
-                using var single = JsonDocument.Parse(h.Out.ToString());
-                Assert.Equal(
-                    JsonSerializer.Serialize(single.RootElement.GetProperty("results")),
-                    JsonSerializer.Serialize(depths[d].GetProperty("results")));
-            }
-        }
-
-        // Duplicate single depth collapses to ordinary single-depth JSON schema.
         h.Out.GetStringBuilder().Clear();
-        Assert.Equal(ExitCodes.Success, await h.RunAsync("retrieve", multiWindow, "-q", "budget", "-k", "4,4", "--json"));
-        using (var deduped = JsonDocument.Parse(h.Out.ToString()))
-        {
-            Assert.Equal(4, deduped.RootElement.GetProperty("top").GetInt32());
-            Assert.False(deduped.RootElement.TryGetProperty("depths", out _));
-        }
+        var repeatedExit = await h.RunLexicalAsync(
+            [multiWindow, "--json", "-k", "4", "-k", "6", "-k", "8", .. extra, .. questionArgs]);
+        Assert.Equal(ExitCodes.Success, repeatedExit);
+        using var repeated = JsonDocument.Parse(h.Out.ToString());
+        Assert.Equal(batched.RootElement.GetRawText(), repeated.RootElement.GetRawText());
 
-        // Multi-depth text output labels each depth and invalid entries are rejected.
-        h.Out.GetStringBuilder().Clear();
-        Assert.Equal(ExitCodes.Success, await h.RunAsync("retrieve", multiWindow, "-q", "budget", "-k", "2,4"));
+        foreach (var depth in depths)
+        {
+            var k = depth.GetProperty("top").GetInt32();
+            h.Out.GetStringBuilder().Clear();
+            var singleExit = await h.RunLexicalAsync([multiWindow, "--json", "-k", k.ToString(), .. extra, .. questionArgs]);
+            Assert.Equal(ExitCodes.Success, singleExit);
+            using var single = JsonDocument.Parse(h.Out.ToString());
+            Assert.Equal(
+                JsonSerializer.Serialize(single.RootElement.GetProperty("results")),
+                JsonSerializer.Serialize(depth.GetProperty("results")));
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateDepthsUseTheSingleDepthJsonSchema()
+    {
+        using var h = new Harness();
+        var transcript = h.WriteTranscript("talk.json", ThreeTopics());
+
+        Assert.Equal(ExitCodes.Success, await h.RunLexicalAsync(transcript, "-q", "budget", "-k", "4,4", "--json"));
+        using var deduped = JsonDocument.Parse(h.Out.ToString());
+        Assert.Equal(4, deduped.RootElement.GetProperty("top").GetInt32());
+        Assert.False(deduped.RootElement.TryGetProperty("depths", out _));
+    }
+
+    [Fact]
+    public async Task MultiDepthTextLabelsEachDepth()
+    {
+        using var h = new Harness();
+        var transcript = h.WriteTranscript("talk.json", ThreeTopics());
+
+        Assert.Equal(ExitCodes.Success, await h.RunLexicalAsync(transcript, "-q", "budget", "-k", "2,4"));
         Assert.Contains("top 2:", h.Out.ToString(), StringComparison.Ordinal);
         Assert.Contains("top 4:", h.Out.ToString(), StringComparison.Ordinal);
-        Assert.Equal(ExitCodes.UsageError, await h.RunAsync("retrieve", multiWindow, "-q", "budget", "-k", "4,0", "--json"));
-        Assert.Equal(ExitCodes.UsageError, await h.RunAsync("retrieve", multiWindow, "-q", "budget", "-k", "4,,8", "--json"));
+    }
+
+    [Theory]
+    [InlineData("4,0")]
+    [InlineData("4,,8")]
+    public async Task InvalidDepthsAreRejected(string depths)
+    {
+        using var h = new Harness();
+        var transcript = h.WriteTranscript("talk.json", ThreeTopics());
+
+        Assert.Equal(ExitCodes.UsageError, await h.RunAsync("retrieve", transcript, "-q", "budget", "-k", depths, "--json"));
+        Assert.Contains("--top needs an integer", h.Error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -520,7 +512,7 @@ public class RetrieveCommandTests
         using var h = new Harness();
         var transcript = h.WriteTranscript("talk.json", ThreeTopics());
 
-        var exit = await h.RunAsync("retrieve", transcript, "-q", "axolotl conservation");
+        var exit = await h.RunLexicalAsync(transcript, "-q", "axolotl conservation");
 
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("S2", h.Out.ToString(), StringComparison.Ordinal);

@@ -74,8 +74,8 @@ public static class TranscriptSummaryBuilder
     /// <summary>
     /// Normalizes all claims of a section or reduction result. Every claim must have usable
     /// text and source citations, every id must have been shown to that pass (gaps included),
-    /// and explicit verbatim quotes must match an original cited span. A failed result aborts
-    /// the summary; dropping a failed section would misrepresent complete source coverage.
+    /// and explicit verbatim quotes must match an original cited span. A failure rejects the whole
+    /// note. The caller decides whether to continue with partial source coverage.
     /// </summary>
     /// <param name="raw">The model's intermediate output.</param>
     /// <param name="document">The transcript as shown to the model, including display names.</param>
@@ -101,8 +101,7 @@ public static class TranscriptSummaryBuilder
             throw new InvalidOperationException("A summary pass has no source evidence to anchor its notes.");
         }
 
-        var allowed = shownEvidence.OrderBy(w => w.FirstSegment).ThenBy(w => w.LastSegment).ToArray();
-        foreach (var window in allowed)
+        foreach (var window in shownEvidence)
         {
             if (window.FirstSegment < 1 || window.LastSegment < window.FirstSegment
                 || window.LastSegment > document.Segments.Count
@@ -120,10 +119,8 @@ public static class TranscriptSummaryBuilder
 
         ValidateReservedMarks(raw);
         var validation = CitationValidator.Validate(answer, citationTranscript ?? document,
-            shownEvidence: allowed, summaryNotesOnly: summaryNotesOnly, speakerNames: speakerNames);
-        var claims = validation.Lead is { } lead
-            ? validation.Bullets.Prepend(lead)
-            : validation.Bullets;
+            shownEvidence: shownEvidence, summaryNotesOnly: summaryNotesOnly, speakerNames: speakerNames);
+        var claims = Claims(validation);
         var lines = new List<string>();
         var sources = new List<TranscriptWindow>();
         var seen = new HashSet<(int First, int Last)>();
@@ -161,7 +158,7 @@ public static class TranscriptSummaryBuilder
                 {
                     // A raw section included this complete window. Keep its real label and
                     // provenance rather than promoting the model's unsupported narrower time.
-                    var containing = allowed.First(window => window.FirstSegment <= first && window.LastSegment >= last);
+                    var containing = shownEvidence.First(window => window.FirstSegment <= first && window.LastSegment >= last);
                     first = containing.FirstSegment;
                     last = containing.LastSegment;
                 }
@@ -219,6 +216,9 @@ public static class TranscriptSummaryBuilder
         return new TranscriptSummaryNote(text, sources.ToArray());
     }
 
+    private static IEnumerable<ResolvedBullet> Claims(AnswerValidation validation) =>
+        validation.Lead is { } lead ? validation.Bullets.Prepend(lead) : validation.Bullets;
+
     /// <summary>
     /// Checks a final synthesis against only the original source runs referenced by its input
     /// notes. Uncited prose and admitted-uncited markers remain for the UI to mark unverified;
@@ -236,9 +236,7 @@ public static class TranscriptSummaryBuilder
         ArgumentNullException.ThrowIfNull(shownEvidence);
         var validation = CitationValidator.Validate(answer, document, shownEvidence: shownEvidence,
             summaryNotesOnly: true, speakerNames: speakerNames);
-        var claims = validation.Lead is { } lead
-            ? validation.Bullets.Prepend(lead)
-            : validation.Bullets;
+        var claims = Claims(validation);
         foreach (var claim in claims)
         {
             if (claim.Citations.Where(c => !c.Citation.IsUncitedMarker).Any(c => !c.Check.CanAnchor))

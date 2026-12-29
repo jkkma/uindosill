@@ -139,9 +139,11 @@ public class SubtitleMuxTests
     [Fact]
     public void TheCommandLineCopiesEveryStreamAndNamesItsOwnContainer()
     {
-        Assert.True(SubtitleMux.TryPlan("/tmp/talk.mp4", "srt", out var plan, out _));
+        const string Video = "/tmp/talk recording.mp4";
+        const string Subtitles = "/tmp/talk subtitles.srt";
+        Assert.True(SubtitleMux.TryPlan(Video, "srt", out var plan, out _));
 
-        var arguments = SubtitleMux.Arguments(plan, "/tmp/talk.srt", plan.OutputPath);
+        var arguments = SubtitleMux.Arguments(plan, Subtitles, plan.OutputPath);
 
         // -map 0 rather than -map 0:a, so a podcast's cover art comes across with its sound.
         Assert.Equal(["-map", "0", "-map", "1:0"], Window(arguments, "-map", 4));
@@ -155,7 +157,8 @@ public class SubtitleMuxTests
         Assert.Equal(["-f", "mp4"], Window(arguments, "-f", 2));
 
         // Both inputs, in the order the maps refer to them, and the output last.
-        Assert.Equal("/tmp/talk.mp4", arguments[arguments.ToList().IndexOf("-i") + 1]);
+        var inputPaths = arguments.Zip(arguments.Skip(1)).Where(pair => pair.First == "-i").Select(pair => pair.Second);
+        Assert.Equal([Video, Subtitles], inputPaths);
         Assert.Equal(plan.OutputPath, arguments[^1]);
 
         // Never through a shell, so nothing here is quoted or escaped by us.

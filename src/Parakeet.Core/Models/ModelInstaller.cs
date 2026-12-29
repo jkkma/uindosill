@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -78,12 +77,7 @@ public sealed record ModelInstallResult
     /// <summary>
     /// The digest computed over each file, in manifest order.
     /// </summary>
-    /// <remarks>
-    /// A list rather than one string, and there is no single-file shortcut on purpose. The two
-    /// callers of this are both "here is what to pin in the catalogue" messages, and for an entry
-    /// of nine files the answer is nine lines. A convenience property returning the first would
-    /// have let both keep compiling while printing an eighth of the truth.
-    /// </remarks>
+    /// <remarks>Each file has its own digest, including members of multi-file installs.</remarks>
     public required IReadOnlyList<InstalledFileDigest> Files { get; init; }
 
     public bool Resumed { get; init; }
@@ -169,16 +163,12 @@ public sealed class ModelInstaller : IDisposable
         ArgumentNullException.ThrowIfNull(store);
         _store = store;
 
-        // <b>A callback rather than a string</b>, so that a token entered or cleared after this
-        // installer was constructed is the one used, and so that nothing here holds a credential
-        // alive for longer than the request that needs it.
+        // Read the latest user token for each request that needs it.
         _huggingFaceToken = huggingFaceToken;
 
         if (http is null)
         {
-            // Large files over slow links: the per-request timeout has to be off, because it
-            // covers the whole body, not the idle gap. Progress reporting is what tells a user
-            // the download is alive.
+            // Long-running downloads report progress and use the caller’s cancellation token.
             _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
             _ownsHttp = true;
         }
@@ -212,22 +202,7 @@ public sealed class ModelInstaller : IDisposable
         {
             if (await VerifyInstalledAsync(model, ct).ConfigureAwait(false) is { } existing)
             {
-                var bytes = existing.Sum(f => f.SizeBytes);
-                progress?.Report(new ModelInstallProgress
-                {
-                    Phase = ModelInstallPhase.Completed,
-                    BytesCompleted = bytes,
-                    TotalBytes = bytes,
-                    FilesCompleted = existing.Count,
-                    FileCount = model.Files.Count,
-                });
-
-                return new ModelInstallResult
-                {
-                    Model = Describe(model),
-                    Files = existing,
-                    AlreadyPresent = true,
-                };
+                return CompleteInstall(model, existing, existing.Sum(file => file.SizeBytes), progress, alreadyPresent: true);
             }
 
             // Anything on disk that does not match the pins is a corrupt or tampered install.
@@ -284,22 +259,7 @@ public sealed class ModelInstaller : IDisposable
         var fetched = await FetchAsync(model, file, finalPath, model.TotalSizeBytes, 0, 0, progress, ct)
             .ConfigureAwait(false);
 
-        progress?.Report(new ModelInstallProgress
-        {
-            Phase = ModelInstallPhase.Completed,
-            BytesCompleted = fetched.Digest.SizeBytes,
-            TotalBytes = fetched.Digest.SizeBytes,
-            Resumed = fetched.Resumed,
-            FilesCompleted = 1,
-            FileCount = 1,
-        });
-
-        return new ModelInstallResult
-        {
-            Model = Describe(model),
-            Files = [fetched.Digest],
-            Resumed = fetched.Resumed,
-        };
+        return CompleteInstall(model, [fetched.Digest], fetched.Digest.SizeBytes, progress, resumed: fetched.Resumed);
     }
 
     private async Task<ModelInstallResult> InstallDirectoryAsync(
@@ -318,11 +278,8 @@ public sealed class ModelInstaller : IDisposable
         {
             var file = model.Files[index];
 
-            // <b>A file name may be a relative path since 2026-08-27</b>, so the directory it lands
-            // in is not necessarily the staging root. Created here rather than assumed: the
-            // catalogue guarantees the path cannot climb out of the staging directory
-            // (<c>ModelCatalog.IsSafeRelativeFileName</c>), and the <see cref="Directory.Move"/>
-            // that promotes the staging tree at the end carries subdirectories with it unchanged.
+            // Create parent directories for safe relative filenames. Publishing the staging tree
+            // preserves its layout.
             var stagedPath = Path.Combine(
                 stagingDirectory,
                 file.FileName.Replace('/', Path.DirectorySeparatorChar));
@@ -345,8 +302,7 @@ public sealed class ModelInstaller : IDisposable
             FileCount = model.Files.Count,
         });
 
-        // The whole point of the staging directory, in two statements. Everything above this line
-        // can be interrupted and leaves nothing that looks installed; everything below is done.
+        // Publish after every staged member has passed verification.
         if (Directory.Exists(finalDirectory))
         {
             Directory.Delete(finalDirectory, recursive: true);
@@ -354,21 +310,29 @@ public sealed class ModelInstaller : IDisposable
 
         Directory.Move(stagingDirectory, finalDirectory);
 
+        return CompleteInstall(model, digests, completedBytes, progress, resumed: resumedAny);
+    }
+
+    private ModelInstallResult CompleteInstall(
+        ModelDescriptor model, IReadOnlyList<InstalledFileDigest> files, long bytes,
+        IProgress<ModelInstallProgress>? progress, bool resumed = false, bool alreadyPresent = false)
+    {
         progress?.Report(new ModelInstallProgress
         {
             Phase = ModelInstallPhase.Completed,
-            BytesCompleted = completedBytes,
-            TotalBytes = completedBytes,
-            Resumed = resumedAny,
-            FilesCompleted = model.Files.Count,
+            BytesCompleted = bytes,
+            TotalBytes = bytes,
+            Resumed = resumed,
+            FilesCompleted = files.Count,
             FileCount = model.Files.Count,
         });
 
         return new ModelInstallResult
         {
             Model = Describe(model),
-            Files = digests,
-            Resumed = resumedAny,
+            Files = files,
+            Resumed = resumed,
+            AlreadyPresent = alreadyPresent,
         };
     }
 
@@ -490,21 +454,8 @@ public sealed class ModelInstaller : IDisposable
             }
         }
 
-        // **A dropped connection is retried here, and until 2026-08-29 it took the process with
-        // it.** Hugging Face ended a response after 149 KB of a 6.3 GB file; `HttpIOException`
-        // came out of the read loop, matched neither of the window's two catch clauses, and
-        // terminated the application from inside an async command. Two things were wrong and this
-        // is the first: a transport failure is the *expected* case over hours of downloading, and
-        // everything needed to survive it — the `.part` file, the resume metadata, the range
-        // request — was already built and simply never used for this.
-        //
-        // **Retrying costs nothing because it resumes.** Each attempt re-reads the offset off
-        // disk, so a connection that died at 149 KB asks for `Range: bytes=149148-` rather than
-        // starting again. An attempt that makes progress resets the budget, which is what stops a
-        // slow, flaky link from exhausting the count while it is still moving forward.
-        // Carried out of the attempt so the verification below reads what the *successful*
-        // attempt saw: `resumed` is reported to the caller, `total` is what the length and digest
-        // checks are made against.
+        // Re-read the partial offset before each attempt. Progress resets the retry budget,
+        // and the successful attempt supplies the size and resume state for verification.
         long total = 0;
         var resumed = false;
         InstalledFileDigest? recovered = null;
@@ -528,17 +479,8 @@ public sealed class ModelInstaller : IDisposable
             }
             catch (Exception exception) when (IsTransient(exception))
             {
-                // **A cancel the caller asked for leaves here as a cancel, whatever shape it
-                // arrived in.** This used to be a second half of the `when` clause above —
-                // `&& !ct.IsCancellationRequested` — which is right about an `HttpClient` timeout,
-                // whose `OperationCanceledException` nobody asked for and which must stay
-                // retryable, and wrong about a cancel that lands while an attempt is in flight:
-                // the attempt dies of its own `IOException`, the filter then declines it because
-                // the token is set by the time it runs, and the caller gets a connection error
-                // where it asked for a stop. In the window that reads as a download that
-                // **failed** rather than one that was cancelled. Rethrowing the token's own
-                // cancellation costs one check per failed attempt and leaves the timeout path
-                // exactly as it was, because nobody cancelled that token.
+                // Caller cancellation wins even if the transport reported an I/O error.
+                // A timeout without caller cancellation is still retryable.
                 ct.ThrowIfCancellationRequested();
 
                 // Progress since the last attempt buys a fresh budget rather than counting against
@@ -560,12 +502,8 @@ public sealed class ModelInstaller : IDisposable
                         exception);
                 }
 
-                // Short, growing, and capped. **Starting at 500 ms rather than 2 s** because the
-                // failure being waited out is usually a single cut response rather than a service
-                // that is down: the first retry succeeding half a second later is invisible to
-                // somebody watching a progress bar, where two seconds reads as a stall. The cap is
-                // what covers the other case, and the attempt budget is what ends it.
-                var backoff = TimeSpan.FromMilliseconds(Math.Min(8000, 250 * (1 << attempt)));
+                // Start at 500 ms. The attempt budget bounds the exponential delay.
+                var backoff = TimeSpan.FromMilliseconds(250 * (1 << attempt));
                 await Task.Delay(backoff, ct).ConfigureAwait(false);
             }
         }
@@ -582,11 +520,8 @@ public sealed class ModelInstaller : IDisposable
                 request.Headers.Range = new RangeHeaderValue(resumeOffset, null);
             }
 
-            // <b>Gated entries need the user's own token, and only Hugging Face ever sees it.</b>
-            // Everything in the catalogue downloads anonymously except the pyannote pipeline, whose
-            // repository requires an accepted user agreement — an unauthenticated fetch of it returns
-            // 401 rather than the file. See <see cref="HuggingFaceHost"/> for why the host is checked
-            // here rather than trusted from the entry.
+            // Send the user token only to the recognized Hugging Face host, for gated downloads
+            // whose account must have accepted the model terms.
             if (IsHuggingFace(file.Url) && _huggingFaceToken?.Invoke() is { Length: > 0 } token)
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -605,13 +540,11 @@ public sealed class ModelInstaller : IDisposable
                 if (remoteLength == resumeOffset
                     && await VerifyCompletePartialAsync(resumeOffset).ConfigureAwait(false) is { } digest)
                 {
-                    total = resumeOffset;
                     recovered = digest;
                     return true;
                 }
 
                 DiscardPartial();
-                resumed = false;
                 return false;
             }
 
@@ -638,7 +571,7 @@ public sealed class ModelInstaller : IDisposable
                 total = expectedSize;
             }
 
-            WriteResumeMetadata(metaPath, file.Url, response.Headers.ETag?.ToString(), total);
+            WriteResumeMetadata(metaPath, file.Url);
 
             await DownloadAsync(response, partPath, resumeOffset, resumed, Shape, progress, total, ct)
                 .ConfigureAwait(false);
@@ -657,14 +590,7 @@ public sealed class ModelInstaller : IDisposable
 
         if (file.SizeBytes is { } pinnedSize && pinnedSize != actualSize)
         {
-            // Discarded, exactly as a digest mismatch below is, and for a reason the digest branch
-            // does not have to spell out. A complete `.part` whose length disagrees with the pin is
-            // a file the resume path will treat as finished: the next attempt reads its length from
-            // the metadata, asks for `Range: bytes=<length>-`, and any server honouring Range
-            // answers 416. The user then gets "returned 416 RequestedRangeNotSatisfiable" — which
-            // names nothing about the real cause — on this attempt and on every attempt after it,
-            // including from the application's Download button, with no way out but deleting a file
-            // in a directory they were never told about.
+            // Discard the wrong-sized part so the next attempt can download it from zero.
             File.Delete(partPath);
             DeleteIfExists(metaPath);
             throw new ModelInstallException(
@@ -690,12 +616,7 @@ public sealed class ModelInstaller : IDisposable
         return (new InstalledFileDigest { FileName = file.FileName, Sha256 = actualSha, SizeBytes = actualSize }, resumed);
     }
 
-    /// <summary>
-    /// The clause that says which file an error is about, and nothing at all when there is only
-    /// one. A single-file entry's messages read exactly as they always did — naming "its file" when
-    /// the entry has exactly one would be words that carry no information — while a multi-file
-    /// entry never reports a failure that leaves the reader guessing which of nine it was.
-    /// </summary>
+    /// <summary>Identifies the failing member of a multi-file install in diagnostics.</summary>
     private static string Where(ModelDescriptor model, ModelFile file) =>
         model.Files.Count == 1 ? string.Empty : $" of '{file.FileName}'";
 
@@ -765,11 +686,8 @@ public sealed class ModelInstaller : IDisposable
                 "explains how) rather than retrying.");
         }
 
-        // <b>A gated repository answers 401 or 403, and a bare status code sends the reader looking
-        // in the wrong place.</b> Neither number means "this download is broken": they mean the user
-        // has not accepted the model's terms, or has no token, or has one without access. None of
-        // that is fixable by retrying, and the remedy is three steps on a website rather than
-        // anything in this application — so the message names them.
+        // Gated downloads return 401 or 403 for missing access. Explain the model terms and
+        // token requirements so the user can correct the cause before retrying.
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden && IsHuggingFace(file.Url))
         {
             var hasToken = _huggingFaceToken?.Invoke() is { Length: > 0 };
@@ -849,7 +767,7 @@ public sealed class ModelInstaller : IDisposable
                     ModelInstallPhase.Downloading,
                     completed,
                     total > 0 ? total : null,
-                    elapsed.TotalSeconds > 0 ? moved / elapsed.TotalSeconds : null,
+                    moved / elapsed.TotalSeconds,
                     resumed));
             }
         }
@@ -881,7 +799,6 @@ public sealed class ModelInstaller : IDisposable
     /// </remarks>
     private static bool IsTransient(Exception exception) => exception switch
     {
-        ModelInstallException => false,
         OperationCanceledException => true,
         HttpRequestException => true,
         _ => false,
@@ -926,17 +843,8 @@ public sealed class ModelInstaller : IDisposable
         return new FileInfo(partPath).Length;
     }
 
-    private static void WriteResumeMetadata(string metaPath, Uri url, string? etag, long total)
-    {
-        var json = JsonSerializer.Serialize(new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            ["url"] = url.ToString(),
-            ["etag"] = etag,
-            ["totalBytes"] = total > 0 ? total.ToString(CultureInfo.InvariantCulture) : null,
-        });
-
-        File.WriteAllText(metaPath, json);
-    }
+    private static void WriteResumeMetadata(string metaPath, Uri url) =>
+        File.WriteAllText(metaPath, JsonSerializer.Serialize(new { url = url.ToString() }));
 
     private static void DeleteIfExists(string path)
     {

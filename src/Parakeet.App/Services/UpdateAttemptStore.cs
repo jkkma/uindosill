@@ -100,10 +100,7 @@ internal sealed class UpdateAttemptStore
     {
         try
         {
-            if (File.Exists(AttemptPath))
-            {
-                File.Delete(AttemptPath);
-            }
+            File.Delete(AttemptPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -297,7 +294,6 @@ internal sealed class UpdateAttemptStore
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var text = reader.ReadToEnd();
 
-            var succeeded = text.Contains("Installation process succeeded.", StringComparison.OrdinalIgnoreCase);
             var rebootRequired = text.Contains("Need to restart Windows? Yes", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("Restarting the computer", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("Setup needs to restart", StringComparison.OrdinalIgnoreCase);
@@ -311,7 +307,7 @@ internal sealed class UpdateAttemptStore
             var unchanged = text.Contains("previous application files are unchanged.", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("installed version is unchanged.", StringComparison.OrdinalIgnoreCase);
 
-            return new LogInspection(succeeded, rebootRequired, failed, closed, unchanged);
+            return new LogInspection(rebootRequired, failed, closed, unchanged);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -363,7 +359,6 @@ internal sealed class UpdateAttemptStore
         DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
 
     private readonly record struct LogInspection(
-        bool Succeeded,
         bool RebootRequired,
         bool Failed,
         bool Closed,

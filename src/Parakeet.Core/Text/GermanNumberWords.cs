@@ -62,6 +62,14 @@ public static class GermanNumberWords
         ("sechs", 6), ("sieben", 7), ("acht", 8), ("neun", 9),
     ];
 
+    /// <summary>The tens a <c>X und Y</c> compound may end on.</summary>
+    private static readonly (string Word, int Value)[] Tens = Order(
+    [
+        ("zwanzig", 20), ("dreißig", 30), ("dreissig", 30), ("vierzig", 40),
+        ("fünfzig", 50), ("fuenfzig", 50), ("sechzig", 60), ("siebzig", 70),
+        ("achtzig", 80), ("neunzig", 90),
+    ]);
+
     /// <summary>
     /// Everything that can stand as a number below one hundred on its own, longest first so a
     /// prefix can never win: <c>dreizehn</c> before <c>drei</c>, <c>achtzig</c> before <c>acht</c>.
@@ -77,19 +85,7 @@ public static class GermanNumberWords
         ("zehn", 10), ("elf", 11), ("zwölf", 12), ("zwoelf", 12), ("dreizehn", 13),
         ("vierzehn", 14), ("fünfzehn", 15), ("fuenfzehn", 15), ("sechzehn", 16),
         ("siebzehn", 17), ("achtzehn", 18), ("neunzehn", 19),
-        ("zwanzig", 20), ("dreißig", 30), ("dreissig", 30), ("vierzig", 40),
-        ("fünfzig", 50), ("fuenfzig", 50), ("sechzig", 60), ("siebzig", 70),
-        ("achtzig", 80), ("neunzig", 90),
-        ("eins", 1), ("ein", 1), ("zwei", 2), ("drei", 3), ("vier", 4), ("fünf", 5), ("fuenf", 5),
-        ("sechs", 6), ("sieben", 7), ("acht", 8), ("neun", 9),
-    ]);
-
-    /// <summary>The tens a <c>X und Y</c> compound may end on.</summary>
-    private static readonly (string Word, int Value)[] Tens = Order(
-    [
-        ("zwanzig", 20), ("dreißig", 30), ("dreissig", 30), ("vierzig", 40),
-        ("fünfzig", 50), ("fuenfzig", 50), ("sechzig", 60), ("siebzig", 70),
-        ("achtzig", 80), ("neunzig", 90),
+        .. Tens, ("eins", 1), .. CompoundUnits,
     ]);
 
     private static (string Word, int Value)[] Order((string Word, int Value)[] words)
@@ -154,12 +150,6 @@ public static class GermanNumberWords
     /// True when <paramref name="token"/> is, in its entirety, a German cardinal built from two or
     /// more number words — and then <paramref name="value"/> is what it means.
     /// </summary>
-    /// <remarks>
-    /// The two-word floor is the difference between a repair and a rewrite. <c>zwei</c> is a number
-    /// the translator handles; <c>zweihundert</c> is a composition it may not have seen. Converting
-    /// the first would change text the gate was scored on for no measured benefit, and the whole
-    /// argument for running this in the shipping path is that on written text it does nothing.
-    /// </remarks>
     public static bool TryParseCompound(ReadOnlySpan<char> token, out long value)
     {
         value = 0;
@@ -179,7 +169,6 @@ public static class GermanNumberWords
         var position = 0;
         var words = 0;
         long total = 0;
-        var any = false;
 
         // Thousands: <below 1000> "tausend", or a bare "tausend".
         var mark = position;
@@ -190,7 +179,6 @@ public static class GermanNumberWords
             total += thousands * 1000L;
             position += Thousand.Length;
             words++;
-            any = true;
         }
         else
         {
@@ -201,7 +189,6 @@ public static class GermanNumberWords
                 total += 1000L;
                 position += Thousand.Length;
                 words++;
-                any = true;
             }
         }
 
@@ -209,10 +196,9 @@ public static class GermanNumberWords
         if (TryBelowThousand(lowered, ref position, ref words, out var remainder))
         {
             total += remainder;
-            any = true;
         }
 
-        if (!any || position != lowered.Length || words < 2)
+        if (position != lowered.Length || words < 2)
         {
             return false;
         }
@@ -225,7 +211,6 @@ public static class GermanNumberWords
     {
         value = 0;
         long total = 0;
-        var any = false;
 
         var mark = position;
         var marked = words;
@@ -235,7 +220,6 @@ public static class GermanNumberWords
             total += hundreds * 100L;
             position += Hundred.Length;
             words++;
-            any = true;
         }
         else
         {
@@ -246,25 +230,16 @@ public static class GermanNumberWords
                 total += 100L;
                 position += Hundred.Length;
                 words++;
-                any = true;
             }
         }
 
         if (TryBelowHundred(s, ref position, ref words, out var tail))
         {
             total += tail;
-            any = true;
-        }
-
-        if (!any)
-        {
-            position = mark;
-            words = marked;
-            return false;
         }
 
         value = total;
-        return true;
+        return words > marked;
     }
 
     private static bool TryBelowHundred(ReadOnlySpan<char> s, ref int position, ref int words, out long value)
@@ -312,7 +287,5 @@ public static class GermanNumberWords
     }
 
     private static bool StartsWith(ReadOnlySpan<char> s, int position, string word) =>
-        position >= 0
-        && position + word.Length <= s.Length
-        && s.Slice(position, word.Length).SequenceEqual(word);
+        s[position..].StartsWith(word, StringComparison.Ordinal);
 }

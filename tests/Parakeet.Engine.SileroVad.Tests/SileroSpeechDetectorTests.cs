@@ -1,3 +1,4 @@
+using Microsoft.ML.OnnxRuntime;
 using Parakeet.Core.Segmentation;
 
 namespace Parakeet.Engine.SileroVad.Tests;
@@ -74,7 +75,7 @@ public sealed class SileroSpeechDetectorTests
     }
 
     [Fact]
-    public void ProbabilitiesStayInsideTheUnitIntervalOnNoise()
+    public void NoiseMatchesDirectOnnxInferenceAndStaysInsideTheUnitInterval()
     {
         var path = Environment.GetEnvironmentVariable(ModelVariable);
         Assert.SkipWhen(
@@ -85,16 +86,41 @@ public sealed class SileroSpeechDetectorTests
         using var stream = detector.Open(SileroSpeechDetector.ModelSampleRate);
 
         var random = new Random(7);
+        var firstWindow = new float[512];
+        FillNoise(firstWindow);
+        var expected = InferFirstWindow(path!, firstWindow);
+        Assert.InRange(expected, 1e-5f, 1f);
+        Assert.Equal(expected, stream.Push(firstWindow), precision: 6);
+
         var block = new float[480];
         for (var fed = 0; fed < SileroSpeechDetector.ModelSampleRate * 2; fed += block.Length)
         {
-            for (var i = 0; i < block.Length; i++)
-            {
-                block[i] = (float)((random.NextDouble() * 2 - 1) * 0.3);
-            }
-
+            FillNoise(block);
             var probability = stream.Push(block);
             Assert.InRange(probability, 0f, 1f);
         }
+
+        void FillNoise(float[] samples)
+        {
+            for (var i = 0; i < samples.Length; i++)
+            {
+                samples[i] = (float)((random.NextDouble() * 2 - 1) * 0.3);
+            }
+        }
+    }
+
+    private static float InferFirstWindow(string path, float[] samples)
+    {
+        // The first window starts with 64 zero context samples and a zero recurrent state.
+        using var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1 };
+        using var model = new InferenceSession(path, options);
+        using var run = new RunOptions();
+        var input = new float[576];
+        samples.CopyTo(input, 64);
+        using var audio = OrtValue.CreateTensorValueFromMemory(input, [1, 576]);
+        using var state = OrtValue.CreateTensorValueFromMemory(new float[256], [2, 1, 128]);
+        using var rate = OrtValue.CreateTensorValueFromMemory(new long[] { 16_000 }, []);
+        using var result = model.Run(run, ["input", "state", "sr"], [audio, state, rate], ["output"]);
+        return result[0].GetTensorDataAsSpan<float>()[0];
     }
 }

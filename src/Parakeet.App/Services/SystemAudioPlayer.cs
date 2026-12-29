@@ -24,11 +24,6 @@ namespace Parakeet.App.Services;
 /// not decoded, not because it is not there.
 /// </para>
 /// <para>
-/// The platform check is at run time rather than compiled away, which is the lesson
-/// <c>Parakeet.Audio.csproj</c>'s own header records: a Windows path behind a compile-time switch
-/// on a target framework nothing references is a path that ships unreachable in every build.
-/// </para>
-/// <para>
 /// <b>Nothing in the suite exercises this class.</b> It needs a Windows audio endpoint, which CI
 /// has not got and a headless run has not got either, so the tests drive
 /// <see cref="FakeMediaPlayer"/> and this is covered by driving it against real files on a real
@@ -135,26 +130,8 @@ public sealed class SystemAudioPlayer : IMediaPlayer
             _output = null;
         }
 
-        // Wrapping round is what a play button does at the end of a recording. Without it the
-        // button is live, does nothing audible, and looks broken.
-        //
-        // Two things here were found on 2026-08-22 by driving this class against a real device,
-        // and neither was visible from the suite.
-        //
-        // It is outside the branch below. Inside it, the wrap only happened when there was no
-        // output to reuse — which is the case after a recording has run out on its own, so the
-        // common path looked right. Drag the bar to the end, or pause there, and the device is
-        // *paused* rather than stopped: play resumed a reader with nothing left to read and the
-        // button did nothing at all. The fake player had always wrapped on every play, so the
-        // suite was green over it.
-        //
-        // And the comparison has a tolerance, because an exact one is a coin toss at the boundary.
-        // Seeking to the very end lands on a frame boundary rather than on the duration: measured
-        // over three files, an mp3 and a WAVE landed exactly on it and an m4a landed 0.006 ms
-        // short, so `>=` wrapped two of the three and left the third playing a reader with nothing
-        // in it. The bound is one millisecond — 48 frames at 48 kHz, inaudible, an order of
-        // magnitude under a single frame's worth of slack at any rate this opens, and 160 times
-        // the largest gap seen.
+        // Wrap before reusing a paused output. Frame rounding can put the reader just short of EOF,
+        // so use EndOfStreamSlack to decide whether playback should restart.
         if (_reader.TotalTime - _reader.CurrentTime <= EndOfStreamSlack)
         {
             _reader.CurrentTime = TimeSpan.Zero;

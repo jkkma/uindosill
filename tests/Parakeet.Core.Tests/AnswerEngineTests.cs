@@ -1,31 +1,12 @@
 using Parakeet.Core.Answers;
 using Parakeet.Core.Retrieval;
 using Parakeet.Core.Transcription;
+using static Parakeet.Tests.TranscriptFixtures;
 
 namespace Parakeet.Core.Tests;
 
 public class AnswerEngineTests
 {
-    private static TranscriptDocument Transcript(params string[] texts)
-    {
-        var segments = new List<TranscriptSegment>();
-        for (var i = 0; i < texts.Length; i++)
-        {
-            segments.Add(new TranscriptSegment
-            {
-                Start = TimeSpan.FromSeconds(i * 10),
-                End = TimeSpan.FromSeconds((i * 10) + 10),
-                Text = texts[i],
-            });
-        }
-
-        return new TranscriptDocument
-        {
-            Segments = segments,
-            AudioDuration = TimeSpan.FromSeconds(texts.Length * 10),
-        };
-    }
-
     private static async Task<string> Collect(
         IAnswerEngine engine, AskRequest request, IProgress<AskProgress>? progress = null)
     {
@@ -176,18 +157,25 @@ public class AnswerEngineTests
         await engine.LoadAsync();
 
         var reports = new List<AskProgress>();
-        var progress = new SynchronousProgress(reports.Add);
-        await Collect(engine, new AskRequest
+        var progress = new ImmediateProgress<AskProgress>(reports.Add);
+        await using var stream = engine.AskAsync(new AskRequest
         {
             Question = "?",
             Transcript = transcript,
             Evidence = windows,
-        }, progress);
+        }, progress).GetAsyncEnumerator();
 
-        Assert.True(reports.Count >= 3);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.True(reports.Count >= 2);
         Assert.Equal(0, reports[0].PrefillTokens);
         Assert.Equal(1, reports[1].PrefillFraction);
         Assert.Equal(0, reports[1].GeneratedTokens);
+
+        while (await stream.MoveNextAsync())
+        {
+        }
+
+        Assert.True(reports.Count >= 3);
         Assert.True(reports[^1].GeneratedTokens > 0);
     }
 
@@ -234,12 +222,16 @@ public class AnswerEngineTests
         await using var dying = new FakeAnswerEngine(new FakeAnswerOptions { FailAfterChunks = 1 });
         await dying.LoadAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Collect(dying, new AskRequest
+        await using var stream = dying.AskAsync(new AskRequest
         {
             Question = "?",
             Transcript = transcript,
             Evidence = TranscriptWindowBuilder.Build(transcript),
-        }));
+        }).GetAsyncEnumerator();
+
+        Assert.True(await stream.MoveNextAsync());
+        Assert.False(string.IsNullOrEmpty(stream.Current));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await stream.MoveNextAsync());
     }
 
     [Fact]
@@ -274,12 +266,4 @@ public class AnswerEngineTests
         Assert.Equal(1, seen);
     }
 
-    /// <summary>
-    /// <see cref="Progress{T}"/> posts to a captured sync context and a test without one gets
-    /// its reports late or never; this delivers them on the spot, in order.
-    /// </summary>
-    private sealed class SynchronousProgress(Action<AskProgress> handler) : IProgress<AskProgress>
-    {
-        public void Report(AskProgress value) => handler(value);
-    }
 }

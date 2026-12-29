@@ -13,7 +13,10 @@ public sealed class VttFormatter : ITranscriptFormatter
 
     public string FileExtension => ".vtt";
 
-    public string Format(TranscriptDocument document, TranscriptFormatOptions? options = null)
+    public string Format(TranscriptDocument document, TranscriptFormatOptions? options = null) =>
+        Format(document, options, wordTimed: false);
+
+    internal static string Format(TranscriptDocument document, TranscriptFormatOptions? options, bool wordTimed)
     {
         ArgumentNullException.ThrowIfNull(document);
         options ??= TranscriptFormatOptions.Default;
@@ -36,17 +39,25 @@ public sealed class VttFormatter : ITranscriptFormatter
             // was considered and not used — see SubtitleOptions.SpeakerPrefixFormat. Empty when the
             // document carries no speakers.
             var prefix = EscapeText(options.Subtitles.SpeakerPrefix(cue.Speaker));
-            for (var line = 0; line < cue.Lines.Count; line++)
+            if (wordTimed && cue.LineWords.Count > 0)
             {
-                if (line == 0)
+                builder.Append(prefix);
+                WordTimedVttFormatter.AppendTimedLines(builder, cue, options.NewLine);
+            }
+            else
+            {
+                for (var line = 0; line < cue.Lines.Count; line++)
                 {
-                    builder.Append(prefix);
-                }
+                    if (line == 0)
+                    {
+                        builder.Append(prefix);
+                    }
 
-                // Escaping keeps literal markup and arrows in the text; a blank line ends the cue.
-                var text = cue.Lines[line];
-                var blank = text.Length == 0 && (line > 0 || prefix.Length == 0);
-                builder.Append(blank ? " " : EscapeText(text)).Append(options.NewLine);
+                    // Escaping keeps literal markup and arrows in the text; a blank line ends the cue.
+                    var text = cue.Lines[line];
+                    var blank = text.Length == 0 && (line > 0 || prefix.Length == 0);
+                    builder.Append(blank ? " " : EscapeText(text)).Append(options.NewLine);
+                }
             }
 
             builder.Append(options.NewLine);

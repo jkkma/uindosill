@@ -45,6 +45,13 @@ internal static class Program
             File.ReadAllText(scriptPath),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new Script();
 
+        var trafficPath = Path.Combine(root, "traffic.jsonl");
+        var recordTraffic = File.Exists(trafficPath);
+        if (recordTraffic)
+        {
+            File.AppendAllText(trafficPath, """{"started":true}""" + "\n");
+        }
+
         var output = Console.OpenStandardOutput();
         var writer = new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
         using var writtenFiles = new WrittenFiles();
@@ -66,6 +73,11 @@ internal static class Program
             if (request.Length == 0)
             {
                 continue;
+            }
+
+            if (recordTraffic)
+            {
+                File.AppendAllText(trafficPath, request + "\n");
             }
 
             var (id, op) = Parse(request);

@@ -47,10 +47,12 @@ public class UninstallPromptTests
         var weights = Write(root, "models/known.gguf", "verified");
         var settings = Write(root, "settings.json", "{\"backend\":\"cpu\"}");
         var plan = Inspect(root, Pin("models/known.gguf", "verified"));
+        var downloadsPrompts = 0;
         var choices = plan.Ask((caption, message) =>
         {
             if (caption.Contains("downloads", StringComparison.Ordinal))
             {
+                downloadsPrompts++;
                 Assert.Contains(root, message, StringComparison.Ordinal);
                 Assert.Contains("8 B", message, StringComparison.Ordinal);
                 Assert.Contains("command-line tool", message, StringComparison.Ordinal);
@@ -60,6 +62,7 @@ public class UninstallPromptTests
             return caption.Contains("preferences", StringComparison.OrdinalIgnoreCase);
         });
 
+        Assert.Equal(1, downloadsPrompts);
         Assert.Equal(Choice.Preferences, choices);
         Assert.True(plan.Apply(choices));
         Assert.True(File.Exists(weights));

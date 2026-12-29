@@ -3,12 +3,7 @@ using Parakeet.Core.Transcription;
 namespace Parakeet.Core.Translation;
 
 /// <summary>
-/// The one direction this product translates. A constant rather than a setting because it is a
-/// product decision and not a knob: into English is the best-resourced direction in every open
-/// translation family, which makes it the direction whose quality claims are cheapest to support,
-/// and this project ships no claim it cannot measure. English into anything else is out of scope,
-/// which is why the flag is <c>--translate</c> against a translate-to-English pass rather than a
-/// <c>translate</c> that would later have to grow a target.
+/// The supported translation target is English. Both transcript translation entry points use it.
 /// </summary>
 public static class TranslationTarget
 {
@@ -26,13 +21,8 @@ public sealed record TranslationOptions
     /// translated. Zero — the default — translates each segment on its own.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The caller's only lever over surrounding context, and deliberately the only lever at all.
-    /// Everything else is fixed by decision rather than offered: the target is English with no
-    /// picker, because this pipeline cannot detect what it has just transcribed and the
-    /// recommended many-to-one family never asks — a source-language control would be asking the
-    /// user to assert something no part of the pass needs.
-    /// </para>
+    /// <para>The surrounding context is configurable. The target remains English, and a checkpoint
+    /// can infer the source language or be configured for a particular source.</para>
     /// <para>
     /// Zero by default because nothing has measured what context buys. A 30-second segment
     /// measures at most about 190 tokens against a 512-token tokenizer limit, so one or two
@@ -98,8 +88,7 @@ public sealed record TranslatorCapabilities
     public required string? TargetToken { get; init; }
 
     /// <summary>
-    /// True when the model has to be told which language it is reading. False for the family this
-    /// product ships: it is many-to-one, the source is never declared, only the target.
+    /// True when the checkpoint requires an explicit source language.
     /// </summary>
     /// <remarks>
     /// The language field records the source selected by the user. The automatic ASR
@@ -193,10 +182,7 @@ public sealed record TranslatorCapabilities
 }
 
 /// <summary>
-/// Turns a finished transcript into an English one. The one abstraction the rest of the
-/// application knows about for translation: no detail of the checkpoint, the tokenizer or ONNX
-/// Runtime may leak through it, for the same reason <see cref="ITranscriptionEngine"/> hides
-/// transcribe.cpp and <c>ISpeakerLabeller</c> hides the diariser.
+/// Turns a finished transcript into an English transcript through the selected checkpoint.
 /// </summary>
 /// <remarks>
 /// <para>

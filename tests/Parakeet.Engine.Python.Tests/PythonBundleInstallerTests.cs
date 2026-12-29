@@ -24,23 +24,9 @@ namespace Parakeet.Engine.Python.Tests;
 [Collection("environment")]
 public sealed class PythonBundleInstallerTests : IDisposable
 {
-    private readonly string? _interpreter = Environment.GetEnvironmentVariable(PythonRuntime.InterpreterVariable);
-    private readonly string? _packages = Environment.GetEnvironmentVariable(PythonRuntime.PackagesVariable);
-    private readonly string? _cudaPack = Environment.GetEnvironmentVariable(PythonRuntime.CudaPackVariable);
+    private readonly PythonRuntimeEnvironment _environment = new();
 
-    public PythonBundleInstallerTests()
-    {
-        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, null);
-        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, null);
-        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, null);
-    }
-
-    public void Dispose()
-    {
-        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, _interpreter);
-        Environment.SetEnvironmentVariable(PythonRuntime.PackagesVariable, _packages);
-        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, _cudaPack);
-    }
+    public void Dispose() => _environment.Dispose();
 
     /// <summary>
     /// An application directory carrying the archive and its manifest, the way a publish does.
@@ -227,14 +213,7 @@ public sealed class PythonBundleInstallerTests : IDisposable
         Assert.True(Directory.Exists(Path.Combine(expected, "uindosill_engines")));
     }
 
-    /// <summary>
-    /// The test the whole change exists for: the second call must not unpack anything again.
-    /// </summary>
-    /// <remarks>
-    /// An update that leaves the bundle alone — which is most of them, rc.15 included — ships an
-    /// archive with the same digest, so the directory is already there. Asserted by write time
-    /// rather than by counting calls, because what a user would feel is the tree being rewritten.
-    /// </remarks>
+    /// <summary>A caller-owned marker survives preparing the same shipped bundle twice.</summary>
     [Fact]
     public void AnAlreadyUnpackedBundleIsNotUnpackedAgain()
     {
@@ -422,10 +401,8 @@ public sealed class PythonBundleInstallerTests : IDisposable
         // sentence; the name went when the sentence became something a user reads rather than
         // something a developer greps, and TheNotYetUnpackedMessageIsWrittenForAReader holds that.
         Assert.DoesNotContain("unpack the separate bundle download", thrown.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(InterpreterVariableName, thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(PythonRuntime.InterpreterVariable, thrown.Message, StringComparison.Ordinal);
     }
-
-    private static string InterpreterVariableName => PythonRuntime.InterpreterVariable;
 
     /// <summary>
     /// The manifest the packaging script actually wrote on 2026-09-07, byte for byte.
@@ -554,6 +531,8 @@ public sealed class PythonBundleInstallerTests : IDisposable
         Assert.Contains("has not been unpacked yet", thrown.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(nameof(PythonBundleInstaller), thrown.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(":\\", thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(appRoot, thrown.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(userData, thrown.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(PythonRuntime.ArchiveFileName, thrown.Message, StringComparison.Ordinal);
     }
 
@@ -618,18 +597,44 @@ public sealed class PythonBundleInstallerTests : IDisposable
     {
         var (appRoot, id) = StageArchive();
         var userData = TestTemp.NewDirectory("uindosill-data");
+        var limit = TimeSpan.FromSeconds(10);
+        var firstVerifying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var extractions = 0;
         var progress = new InlineBundleProgress(value =>
         {
-            if (value.Phase == PythonBundlePhase.Verifying)
+            if (value.Phase == PythonBundlePhase.Verifying && Interlocked.Increment(ref extractions) == 1)
             {
-                Interlocked.Increment(ref extractions);
+                firstVerifying.SetResult();
+                finishFirst.Task.WaitAsync(limit).GetAwaiter().GetResult();
             }
         });
         var first = PythonBundleInstaller.EnsureUnpackedAsync(progress, baseDirectory: appRoot, userDataDirectory: userData);
-        var second = PythonBundleInstaller.EnsureUnpackedAsync(progress, baseDirectory: appRoot, userDataDirectory: userData);
+        await firstVerifying.Task.WaitAsync(limit);
 
-        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+        // The second caller has a dedicated thread so we can observe it waiting inside EnsureUnpacked
+        // while the first still holds the gate. Without the gate it fails to acquire the staging lease.
+        var entering = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = Task.Factory.StartNew(() =>
+        {
+            entering.SetResult(Thread.CurrentThread);
+            return PythonBundleInstaller.EnsureUnpacked(progress, baseDirectory: appRoot, userDataDirectory: userData);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        try
+        {
+            var caller = await entering.Task.WaitAsync(limit);
+            Assert.True(SpinWait.SpinUntil(
+                () => second.IsCompleted || (caller.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                limit), "The second caller never waited for the first extraction.");
+            Assert.False(second.IsCompleted, "The second caller finished before the first extraction was released.");
+        }
+        finally
+        {
+            finishFirst.TrySetResult();
+        }
+
+        var results = await Task.WhenAll(first, second).WaitAsync(limit);
         Assert.Equal(1, extractions);
         Assert.All(results, result => Assert.Equal(Path.Combine(userData, "python", id), result.PackageRoot));
     }

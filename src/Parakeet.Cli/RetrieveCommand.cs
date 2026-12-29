@@ -50,19 +50,7 @@ internal static class RetrieveCommand
             return ExitCodes.UsageError;
         }
 
-        Core.Transcription.TranscriptDocument document;
-        try
-        {
-            document = JsonTranscriptReader.Read(File.ReadAllText(transcriptPath));
-        }
-        catch (FormatException ex)
-        {
-            throw new CliUsageException($"{transcriptPath}: {ex.Message}", ex);
-        }
-        catch (JsonException ex)
-        {
-            throw new CliUsageException($"{transcriptPath}: {ex.Message}", ex);
-        }
+        var document = CliInputs.ReadTranscript(transcriptPath);
 
         var options = wide ? TranscriptWindowOptions.Wide
             : baseline ? TranscriptWindowOptions.Default : TranscriptWindowOptions.Cover;

@@ -183,13 +183,6 @@ public class AskSearchTests
         Document = document,
     };
 
-    private static TranscriptDocument Transcript(params string[] lines) => new()
-    {
-        Segments = lines.Select((text, index) => new TranscriptSegment
-        {
-            Start = TimeSpan.FromSeconds(index * 10),
-            End = TimeSpan.FromSeconds((index + 1) * 10),
-            Text = text,
-        }).ToArray(),
-    };
+    private static TranscriptDocument Transcript(params string[] lines) =>
+        TranscriptFixtures.WithoutDuration(lines);
 }

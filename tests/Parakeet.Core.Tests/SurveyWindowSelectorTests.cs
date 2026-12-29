@@ -68,8 +68,12 @@ public class SurveyWindowSelectorTests
         var cover = Cover(180);
         var picked = SurveyWindowSelector.Select(cover, 32_000);
 
+        Assert.Equal(32, picked.Count);
+        Assert.Equal(cover[0], picked[0]);
+        Assert.Equal(cover[^1], picked[^1]);
+
         var gaps = picked.Zip(picked.Skip(1), (a, b) => b.FirstSegment - a.FirstSegment).ToList();
-        Assert.All(gaps, gap => Assert.True(gap > 0, "the sample runs forward through the recording"));
+        Assert.All(gaps, gap => Assert.True(gap > 1, "the sample must skip intervals throughout the recording"));
 
         // Evenly spread means the gaps agree with each other; rounding lets them differ by one.
         Assert.True(gaps.Max() - gaps.Min() <= 1, $"gaps ranged {gaps.Min()}..{gaps.Max()}");

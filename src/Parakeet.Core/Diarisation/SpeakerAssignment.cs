@@ -13,11 +13,7 @@ namespace Parakeet.Core.Diarisation;
 /// <para>
 /// <b>Attribution.</b> A word goes to the turn that overlaps it most; when no turn overlaps it at
 /// all, to the nearest turn within <see cref="SpeakerLabellingOptions.AttributionTolerance"/>;
-/// otherwise it stays unattributed. That is one speaker per word even inside crosstalk, and not
-/// two: the transcript is a single line of text with one name in front of it, and a word said by
-/// two people at once is still one word in that text. The word-level choice the study left open is
-/// taken here, and it is the simpler one; dual attribution needs a transcript shape that does not
-/// exist yet.
+/// otherwise it stays unattributed. Each word has at most one speaker, including during crosstalk.
 /// </para>
 /// <para>
 /// <b>Crosstalk ties, and why the tie-break is the turn that ends later.</b> "Overlaps it most"
@@ -29,22 +25,12 @@ namespace Parakeet.Core.Diarisation;
 /// Ending later separates them, because the container of a back-channel also outlasts it: the
 /// interrupted speaker keeps their words, and at a handoff the incoming speaker takes the
 /// overlapped ones, so the name changes where the crosstalk starts rather than where it ends.
-/// Preferring the turn that <i>started</i> earlier — what this did until 2026-08-20 — is right for
-/// the first shape and wrong for the second, and it holds the outgoing name across the whole
-/// overlap: measured on a 2 h 37 m two-host podcast, 465 of 26,105 attributed words (1.78%),
-/// touching 138 of 1,874 segments. What no measurement here settles is whether the new name is the
-/// <i>correct</i> one — both people really are talking, this repository holds no
-/// speaker-attributed reference transcript, and diarisation error rate scores turns rather than
-/// attribution. See <c>docs/UNPROVEN.md</c>.
+/// Turn-level diarisation scores cannot establish word-level attribution accuracy.
 /// </para>
 /// <para>
-/// <b>Splitting.</b> A segment is cut between two consecutive words of different speakers when the
-/// segment's words, joined by single spaces, reproduce its text — the case for every segment the
-/// real engine has ever produced here (1,378 of 1,378 in one three-hour transcript) and for the
-/// fake. When they do not, the segment is left whole and carries the speaker of most of its words
-/// by duration, because cutting text at a guessed position would print words under the wrong name
-/// to fix a bookkeeping mismatch. A segment with no word timings cannot be cut and takes the
-/// speaker who talks most during it. Splitting never merges: it only ever makes segments smaller.
+/// <b>Splitting.</b> Cut at speaker changes only when the timed words reproduce the segment text.
+/// Otherwise keep the segment whole, using the dominant speaker by duration. With no word timings,
+/// determine dominance from speaker turns over the segment.
 /// </para>
 /// </remarks>
 public static class SpeakerAssignment
@@ -79,7 +65,7 @@ public static class SpeakerAssignment
                 .Select(w => w with { Speaker = Dominant(sorted, w.Start, w.End, options) })
                 .ToList();
 
-            if (!JoinReproducesText(words, segment.Text))
+            if (!TranscriptSegment.WordsReproduceText(words, segment.Text))
             {
                 result.Add(segment with { Words = words, Speaker = MostByDuration(words) });
                 continue;
@@ -130,10 +116,7 @@ public static class SpeakerAssignment
 
             // A zero-length word — the decoder's end-before-start collapse — overlaps nothing, so it
             // is judged by containment: inside a turn it is that turn's, and inside two it takes the
-            // tie-break every other word in the crosstalk takes. Until 2026-08-22 it fell to the gap
-            // rule below with a negative gap, which the nearest-turn rule read as "closest", and went
-            // to the turn that started earlier — the opposite of the tie-break, cutting B | A | B
-            // around one word under the other name.
+            // tie-break every other word in the crosstalk takes.
             var contained = start == end && overlap == TimeSpan.Zero;
             if (overlap > TimeSpan.Zero || contained)
             {
@@ -185,9 +168,7 @@ public static class SpeakerAssignment
             totals[turn.Speaker] = total + overlap;
         }
 
-        return totals.Count == 0
-            ? null
-            : totals.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).First().Key;
+        return DurationWinner(totals);
     }
 
     private static string? MostByDuration(List<TranscriptWord> words)
@@ -204,15 +185,11 @@ public static class SpeakerAssignment
             totals[word.Speaker] = total + (word.End > word.Start ? word.End - word.Start : TimeSpan.Zero);
         }
 
-        return totals.Count == 0
-            ? null
-            : totals.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).First().Key;
+        return DurationWinner(totals);
     }
 
-    // The definition lives on the segment, shared with SentenceSplitter, so the two cutters cannot
-    // disagree about which segments may be cut.
-    private static bool JoinReproducesText(List<TranscriptWord> words, string text) =>
-        TranscriptSegment.WordsReproduceText(words, text);
+    private static string? DurationWinner(Dictionary<string, TimeSpan> totals) =>
+        totals.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault().Key;
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
@@ -230,13 +207,6 @@ public static class SpeakerLabelling
     /// <paramref name="audio"/> — a fresh source, because the one the transcript came from has been
     /// read to its end.
     /// </summary>
-    /// <remarks>
-    /// The folds come back on the returned document rather than through a collection the caller
-    /// passes in, which is what this took until 2026-08-22. A caller that wanted to print them and
-    /// a transcript that had to record them were two channels carrying one fact, and the transcript
-    /// was the one that went unfilled — an archived run showed no trace of its own fold. One
-    /// channel now, and every surface reads it off the document.
-    /// </remarks>
     public static async Task<TranscriptDocument> LabelAsync(
         TranscriptDocument document,
         ISpeakerLabeller labeller,
@@ -270,15 +240,10 @@ public static class SpeakerLabelling
             SpeakerTurns = turns,
             SpeakerModelId = labeller.Capabilities.ModelId,
 
-            // Read off the loaded labeller, which is the only thing that knows: since the diariser
-            // moved out of process the provider is resolved inside the sidecar, so this is not a
-            // value any caller could have supplied.
+            // Read provenance after the labeller has loaded.
             SpeakerBackend = labeller.Capabilities.Backend,
 
-            // The runtime beside the provider, because for the second diariser the provider alone is
-            // ambiguous: torch and ONNX Runtime's CPU provider both report `cpu` and they do not
-            // produce the same labels. Null-ed rather than stored when the labeller has one runtime,
-            // so nothing is written into a transcript that has no question to answer.
+            // The embedding runtime can differ from the segmentation provider.
             SpeakerEmbeddingBackend = labeller.Capabilities.EmbeddingBackend is { Length: > 0 } embedding
                 ? embedding
                 : null,
@@ -317,22 +282,7 @@ public static class SpeakerLabelling
     /// labeller's output has been established on. Null when there is no such bound, the length is
     /// unknown, or the file is inside it.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The third of these sentences, and the one measured last. <see cref="DescribeUnreachableCount"/>
-    /// is about a limit in the model's geometry; this is about where the evidence stops, which is a
-    /// property of what has been scored rather than of what the model is. On 2026-08-20 the
-    /// diariser's speaker count was measured across growing windows of this project's own podcast
-    /// material and came out right up to an hour and wrong on every file past two — while the corpus
-    /// its gate was passed on, AMI, has meetings averaging about half an hour. The gate could not
-    /// have caught it, so the honest thing is to say so where somebody transcribing a three-hour
-    /// recording will read it.
-    /// </para>
-    /// <para>
-    /// It warns and continues, for the same reason the cap does: a long recording still transcribes
-    /// correctly, and it is only the speaker labels that are unestablished.
-    /// </para>
-    /// </remarks>
+    /// <remarks>A recording past the measured limit still transcribes, with speaker labels of unestablished reliability.</remarks>
     public static string? DescribeDurationRisk(SpeakerLabellerCapabilities capabilities, TimeSpan? duration)
     {
         ArgumentNullException.ThrowIfNull(capabilities);
@@ -342,11 +292,6 @@ public static class SpeakerLabelling
     /// <summary>
     /// The same sentence, from what is known before anything is loaded.
     /// </summary>
-    /// <remarks>
-    /// Two overloads and one body, because the window has to say this while the weights are still on
-    /// disk and the command line says it off a loaded labeller. Two bodies would be two sentences,
-    /// and the one beside the field would drift from the one that stops the batch.
-    /// </remarks>
     public static string? DescribeDurationRisk(SpeakerLabellerLimits limits, TimeSpan? duration)
     {
         ArgumentNullException.ThrowIfNull(limits);
@@ -367,23 +312,7 @@ public static class SpeakerLabelling
     /// speakers than the labeller can ever produce. Null when there is no cap, no count was asked
     /// for, or the count is within the cap.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The other half of <see cref="DescribeLimit"/>, and the half that was missing. That one fires
-    /// afterwards and reports what happened; this one fires before any audio is read and reports
-    /// what cannot happen. The difference matters because the two sentences send a reader in
-    /// opposite directions: <i>"4 speakers were labelled"</i> after a seven-voice recording reads as
-    /// a fact about the recording, and only <i>"seven was never reachable"</i> reads as a fact about
-    /// the tool. Someone who does not know the cap will believe the transcript.
-    /// </para>
-    /// <para>
-    /// It warns and does not refuse, which was decided with the maintainer on 2026-08-20. Somebody
-    /// with six speakers who knows they will get four still has a good transcript — the words are
-    /// unaffected, only the labels are capped — and blocking that run would cost them something
-    /// real to protect them from something they have just been told. It is also the house pattern:
-    /// a count that cannot be honoured is reported as ignored rather than applied.
-    /// </para>
-    /// </remarks>
+    /// <remarks>The architectural cap limits speaker labels. Transcription continues after the warning.</remarks>
     public static string? DescribeUnreachableCount(SpeakerLabellerCapabilities capabilities, int? requested)
     {
         ArgumentNullException.ThrowIfNull(capabilities);
@@ -406,18 +335,4 @@ public static class SpeakerLabelling
             + "speaker labels will look complete when they are not. Continuing rather than refusing: everything "
             + "but the speaker labels is unaffected.";
     }
-
-    // **Five helpers stood here and went with the diariser on 2026-08-27.** DescribeBackend named
-    // what cuda and DirectML cost against the published figure; DescribeEmbeddingBackend named what
-    // an ONNX speaker embedder cost against torch; DescribeParityFailure, its string overload and
-    // DescribeParityNotRun said what a failed or unrun parity check meant.
-    //
-    // All five spoke about the ONNX diariser, and every number in them — 16.33%, 16.10%, 53.15% on
-    // AMI test — was measured on it. It is in `attic/sortformer/`. The pipeline that ships now is
-    // torch on both stages with no execution provider to choose and no second path to compare
-    // against, so there is no parity check to report and no backend that has been shown to move the
-    // answer. **That is a smaller claim than the old silence made.** These helpers returned null for
-    // cpu and webgpu because those two had been *measured* to agree; nothing here has been measured
-    // at all, and saying nothing now means nothing is known rather than that nothing is wrong.
-    // `docs/UNPROVEN.md` is where that distinction is kept.
 }

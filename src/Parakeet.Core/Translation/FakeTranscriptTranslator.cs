@@ -69,13 +69,6 @@ public sealed record FakeTranslatorOptions
 /// </summary>
 /// <remarks>
 /// <para>
-/// Mandatory rather than convenient. The whole suite runs with no weights on disk, so without a
-/// canned translator nothing downstream of this seam — the request marking, the contract the driver
-/// enforces, the <c>.en</c> output naming, the refusal of the word-timed format, the CLI flag —
-/// is testable until an ONNX export and a decode loop exist. That is how a feature ships having
-/// never been run end to end.
-/// </para>
-/// <para>
 /// It exercises the real invariants rather than standing beside them: sources are built through
 /// <see cref="TranslationRequest.Build"/>, so every one of them carries the target token and a test
 /// can assert it; the context the options ask for is really assembled; word timings really are
@@ -98,11 +91,6 @@ public sealed class FakeTranscriptTranslator : ITranscriptTranslator
             ModelId = "fake-translator",
             Backend = _options.Backend,
             DecodeDescription = _options.DecodeDescription,
-
-            // The token the many-to-one family reads, unless a test says otherwise. The fake
-            // carries the real one so that everything built on top of it — the marking, the
-            // assertions, the CLI — is exercised against the string a real translator will use
-            // rather than a placeholder.
             TargetToken = _options.TargetToken,
             RequiresSourceLanguage = false,
             PreservesWordTimings = false,
@@ -194,10 +182,6 @@ public sealed class FakeTranscriptTranslator : ITranscriptTranslator
                 // Empty in, empty out: the counts have to line up, and a prefix on nothing would
                 // turn a silent segment into a line of text.
                 Text = text.Length == 0 ? string.Empty : _options.Prefix + text,
-
-                // Not the source's words with new text over them. Translation reorders and
-                // rewrites, so no alignment survives, and handing back the old list would be a lie
-                // with timestamps on it.
                 Words = [],
             };
 

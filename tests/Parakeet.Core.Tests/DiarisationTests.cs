@@ -147,10 +147,15 @@ public class DiarisationErrorRateTests
 
         var score = DiarisationErrorRate.Score(reference, hypothesis, Collar(0.25));
 
+        // After collars, the overlaps last 4.75, 1.75 and 4.75 seconds. The reference
+        // has two speakers throughout those intervals and the hypothesis has one.
+        Assert.Equal(22.5, score.OverlapRegions.ReferenceSpeech, 9);
+        Assert.Equal(11.25, score.OverlapRegions.Missed, 9);
+        Assert.Equal(11.25, score.OverlapRegions.Correct, 9);
+        Assert.Equal(0, score.OverlapRegions.Confusion, 9);
+        Assert.Equal(0, score.OverlapRegions.FalseAlarm, 9);
         Assert.True(score.OverlapRegions.ReferenceSpeech < score.Overall.ReferenceSpeech);
-        Assert.True(score.OverlapRegions.Missed <= score.Overall.Missed + 1e-9);
-        Assert.True(score.OverlapRegions.Confusion <= score.Overall.Confusion + 1e-9);
-        Assert.True(score.OverlapRegions.FalseAlarm <= score.Overall.FalseAlarm + 1e-9);
+        Assert.True(score.OverlapRegions.Missed <= score.Overall.Missed);
     }
 
     [Fact]
@@ -563,7 +568,9 @@ public class SpeakerAssignmentTests
         Assert.Equal(TimeSpan.FromSeconds(3.1), result[1].Start);
         Assert.Equal(TimeSpan.FromSeconds(6), result[1].End);      // the last piece keeps the segment's end
         Assert.All(result, s => Assert.Equal(3, s.SourceSegmentIndex));
-        Assert.All(result.SelectMany(s => s.Words), w => Assert.NotNull(w.Speaker));
+        Assert.Equal(
+            [("hello", "Speaker 1"), ("there", "Speaker 1"), ("yes", "Speaker 2"), ("indeed", "Speaker 2")],
+            result.SelectMany(s => s.Words).Select(w => (w.Text, w.Speaker)));
     }
 
     [Fact]
@@ -652,7 +659,7 @@ public class SpeakerAssignmentTests
         var piece = Assert.Single(result);
         Assert.Equal("B", piece.Speaker);
         Assert.Equal("also uh you", piece.Text);
-        Assert.All(piece.Words, w => Assert.Equal("B", w.Speaker));
+        Assert.Equal([("also", "B"), ("uh", "B"), ("you", "B")], piece.Words.Select(w => (w.Text, w.Speaker)));
     }
 
     [Fact]
@@ -672,7 +679,7 @@ public class SpeakerAssignmentTests
 
         Assert.Single(result);
         Assert.Equal("A", result[0].Speaker);
-        Assert.All(result[0].Words, w => Assert.Equal("A", w.Speaker));
+        Assert.Equal([("one", "A"), ("two", "A"), ("three", "A")], result[0].Words.Select(w => (w.Text, w.Speaker)));
     }
 
     [Fact]
@@ -1085,11 +1092,12 @@ public class SpeakerLabellingPipelineTests
             T(0, 10, "a"), T(20, 30, "b"), T(40, 50, "c"), T(60, 70, "d"),
         ];
 
-        var first = SpeakerTurns.Speakers(SpeakerTurns.FoldDownTo(turns, 2));
-        var second = SpeakerTurns.Speakers(SpeakerTurns.FoldDownTo(turns, 2));
+        var first = SpeakerTurns.FoldDownTo(turns, 2, out var firstMerges);
+        var second = SpeakerTurns.FoldDownTo(turns, 2, out var secondMerges);
 
-        Assert.Equal(first, second);
-        Assert.Equal(2, first.Count);
+        Assert.Equal(first.AsEnumerable(), second);
+        Assert.Equal(firstMerges.AsEnumerable(), secondMerges);
+        Assert.Equal(2, SpeakerTurns.Speakers(first).Count);
     }
 
     [Fact]
@@ -1125,27 +1133,22 @@ public class SpeakerLabellingPipelineTests
         // rather than the message pretending the merge was clean.
         SpeakerTurn[] conversing =
         [
-            T(0, 10, "a"), T(5, 15, "b"), T(20, 30, "a"), T(25, 35, "b"), T(50, 55, "c"),
+            T(0, 10, "a"), T(6, 16, "b"), T(8, 18, "c"),
         ];
 
         SpeakerTurns.FoldDownTo(conversing, 2, out var loud);
-        Assert.NotEmpty(loud);
-        Assert.All(loud, m => Assert.Contains("talked over each other for", m.Describe(), StringComparison.Ordinal));
+        var conversation = Assert.Single(loud);
+        Assert.Equal("a", conversation.Kept);
+        Assert.Equal("c", conversation.Dropped);
+        Assert.Equal(2, conversation.OverlapSeconds);
+        Assert.Equal(4, conversation.RunnerUpSeconds);
+        Assert.Contains("talked over each other for", conversation.Describe(), StringComparison.Ordinal);
 
         // No fold, nothing reported.
         SpeakerTurns.FoldDownTo(drifted, 3, out var none);
         Assert.Empty(none);
     }
 
-    /// <summary>
-    /// The margin is rendered from the two seconds figures, including when there is no runner-up.
-    /// </summary>
-    /// <remarks>
-    /// Folding two labels into one leaves nothing to compare the merge with, and the sentence has
-    /// to say that rather than divide by a number it does not have. The ratio is not stored beside
-    /// the seconds for the same reason no derived figure is: it is recomputable from both, and a
-    /// stored copy is a second version of one fact.
-    /// </remarks>
     [Fact]
     public void AfterAFoldTheSurvivorsOverlapIsCountedOnceRatherThanOncePerTurn()
     {
@@ -1542,9 +1545,7 @@ public class SpeakerFormattingTests
     [Fact]
     public void TheWidowRuleStillAppliesWithinEachSpeakersRun()
     {
-        // A long run by A, then one short word by B, then a long run by A with a widow at its end.
-        // The last run's widow is rebalanced even though it is not the segment's last cue, and
-        // nothing is traded across either speaker change.
+        // A, B, then A. The final run can rebalance its widow using only words in that run.
         var words = new List<TranscriptWord>();
         var t = 0.0;
 
@@ -1558,7 +1559,8 @@ public class SpeakerFormattingTests
         }
 
         Say("A", 20);
-        words.Add(Word("ok", t, t + 0.2, "B"));
+        var middleWord = Word("ok", t, t + 0.2, "B");
+        words.Add(middleWord);
         t += 0.25;
         Say("A", 12);
 
@@ -1572,14 +1574,21 @@ public class SpeakerFormattingTests
 
         var cues = SubtitleCueBuilder.Build([segment]);
 
-        Assert.All(cues, c => Assert.Single(c.Lines.Count == 0 ? [string.Empty] : new[] { c.Speaker! }));
-        Assert.Equal("B", cues.Single(c => c.Speaker == "B").Speaker);
+        var middleCue = Assert.Single(cues, cue => cue.Speaker == "B");
+        Assert.Equal("ok", Assert.Single(middleCue.Lines));
+        Assert.Equal(middleWord, Assert.Single(middleCue.Words));
+
         // Every A cue after the B one carries more than a stranded word.
-        var trailing = cues.SkipWhile(c => c.Speaker != "B").Skip(1).ToList();
+        var trailing = cues.SkipWhile(cue => cue != middleCue).Skip(1).ToList();
         Assert.NotEmpty(trailing);
-        Assert.All(trailing, c => Assert.True(
-            c.Words.Sum(w => w.Text.Trim().Length + 1) - 1 >= SubtitleOptions.Default.MinTailCharacters,
-            $"cue '{c.Text}' is a widow the rebalance should have absorbed"));
+        Assert.Equal(words.TakeLast(12), trailing.SelectMany(cue => cue.Words));
+        Assert.All(trailing, cue =>
+        {
+            Assert.Equal("A", cue.Speaker);
+            Assert.True(
+                cue.Words.Sum(word => word.Text.Trim().Length + 1) - 1 >= SubtitleOptions.Default.MinTailCharacters,
+                $"cue '{cue.Text}' is a widow the rebalance should have absorbed");
+        });
     }
 
     [Fact]

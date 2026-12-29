@@ -62,18 +62,6 @@ public sealed class ProtocolVersionTests
     private static string Source { get; } = File.ReadAllText(
         Path.Combine(RepositoryRoot, "python", "uindosill_engines", "protocol.py"));
 
-    private static string RepositoryRoot
-    {
-        get
-        {
-            var directory = AppContext.BaseDirectory;
-            while (directory is not null && !File.Exists(Path.Combine(directory, "Uindosill.slnx")))
-            {
-                directory = Path.GetDirectoryName(directory);
-            }
-
-            return directory ?? throw new InvalidOperationException(
-                "The repository root was not found above the test binary.");
-        }
-    }
+    private static string RepositoryRoot => TestPaths.FindRepositoryRoot()
+        ?? throw new InvalidOperationException("The repository root was not found above the test binary.");
 }

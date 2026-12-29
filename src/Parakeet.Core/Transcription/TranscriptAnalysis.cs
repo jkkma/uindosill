@@ -65,9 +65,7 @@ public static class TranscriptAnalysis
             return TextScript.None;
         }
 
-        // Cyrillic and Greek are tested before the Latin range because the Latin test is an
-        // upper bound, not an interval: every letter below U+0250 that is not Greek or Cyrillic
-        // is Latin, which covers ASCII, Latin-1 Supplement and Latin Extended-A/B in one line.
+        // The Latin range covers ASCII, Latin-1 Supplement and Latin Extended-A/B letters.
         return value switch
         {
             >= 'Ѐ' and <= 'ԯ' => TextScript.Cyrillic,

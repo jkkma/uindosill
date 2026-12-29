@@ -17,62 +17,6 @@ namespace Parakeet.App.Tests;
 /// </remarks>
 public class SpeakerGraphPreparationTests
 {
-    /// <summary>A provider with a model directory, which <see cref="FakeEngineProvider"/> has not.</summary>
-    private sealed class ProviderWithModelDirectory : IEngineProvider
-    {
-        private readonly FakeEngineProvider _inner = new();
-
-        public ProviderWithModelDirectory(string? directory) => DiarisationModelDirectory = directory;
-
-        public string? DiarisationModelDirectory { get; }
-
-        public bool IsModelAvailable(EngineSelection selection) => _inner.IsModelAvailable(selection);
-
-        public Parakeet.Core.Transcription.ITranscriptionEngine Create(EngineSelection selection) =>
-            _inner.Create(selection);
-
-        public bool SupportsSpeakerLabelling => _inner.SupportsSpeakerLabelling;
-
-        public Parakeet.Core.Diarisation.ISpeakerLabeller? CreateSpeakerLabeller() => _inner.CreateSpeakerLabeller();
-
-        public Parakeet.Core.Diarisation.SpeakerLabellerLimits? SpeakerLimits => _inner.SpeakerLimits;
-
-        public bool SupportsDiariserBatchSize => _inner.SupportsDiariserBatchSize;
-
-        public bool DiariserRunsInTorch => _inner.DiariserRunsInTorch;
-
-        public Task<IReadOnlyList<string>?> AvailableDiariserProvidersAsync(CancellationToken ct = default) =>
-            _inner.AvailableDiariserProvidersAsync(ct);
-
-        public string? DescribeLabeller(Parakeet.Core.Diarisation.ISpeakerLabeller labeller) =>
-            _inner.DescribeLabeller(labeller);
-
-        public string? DescribeUnavailable(Parakeet.Core.Models.ModelTask task) =>
-            _inner.DescribeUnavailable(task);
-
-        public string? DescribeTranslator(Parakeet.Core.Translation.ITranscriptTranslator translator) =>
-            _inner.DescribeTranslator(translator);
-
-        public bool SupportsTranslation(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.SupportsTranslation(recogniser);
-
-        public string? DescribeUnavailableTranslation(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.DescribeUnavailableTranslation(recogniser);
-
-        public Parakeet.Core.Translation.ITranscriptTranslator? CreateTranslator(Parakeet.Core.Models.ModelDescriptor? recogniser) =>
-            _inner.CreateTranslator(recogniser);
-
-        public bool SupportsTidying => _inner.SupportsTidying;
-
-        public Parakeet.Core.Tidying.ITranscriptTidier? CreateTidier() => _inner.CreateTidier();
-
-        public bool SupportsNeuralSpeechDetection => _inner.SupportsNeuralSpeechDetection;
-
-        public Parakeet.Core.Segmentation.ISpeechDetector? CreateSpeechDetector() => _inner.CreateSpeechDetector();
-
-        public void ReleaseBackend() => _inner.ReleaseBackend();
-    }
-
     private sealed class StubExporter : IDiariserGraphExporter
     {
         private readonly Exception? _throws;
@@ -134,7 +78,7 @@ public class SpeakerGraphPreparationTests
     {
         var model = TestTemp.NewDirectory("uindosill-speaker-model");
         var exporter = new StubExporter();
-        var viewModel = NewViewModel(new ProviderWithModelDirectory(model), exporter);
+        var viewModel = NewViewModel(new FakeEngineProvider { DiarisationModelDirectory = model }, exporter);
 
         Assert.False(viewModel.SpeakerGraphsInstalled);
 
@@ -162,7 +106,7 @@ public class SpeakerGraphPreparationTests
         // has to take the setting with it rather than leave a choice that breaks the next run.
         var model = TestTemp.NewDirectory("uindosill-speaker-model");
         var exporter = new StubExporter(new InvalidOperationException("the graphics driver said no"));
-        var viewModel = NewViewModel(new ProviderWithModelDirectory(model), exporter);
+        var viewModel = NewViewModel(new FakeEngineProvider { DiarisationModelDirectory = model }, exporter);
 
         viewModel.DiarisationProvider = "webgpu";
         await WaitForPreparationAsync(viewModel);
@@ -181,7 +125,7 @@ public class SpeakerGraphPreparationTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var model = TestTemp.NewDirectory("uindosill-speaker-model");
         var exporter = new StubExporter(new InvalidOperationException("graphics failed")) { Gate = gate.Task };
-        var viewModel = NewViewModel(new ProviderWithModelDirectory(model), exporter);
+        var viewModel = NewViewModel(new FakeEngineProvider { DiarisationModelDirectory = model }, exporter);
 
         viewModel.DiarisationProvider = "webgpu";
         Assert.True(viewModel.IsPreparingSpeakerGraphs);
@@ -197,7 +141,7 @@ public class SpeakerGraphPreparationTests
     public async Task WithNoSpeakerModelInstalledNothingIsExportedAndTheChoiceGoesBack()
     {
         var exporter = new StubExporter();
-        var viewModel = NewViewModel(new ProviderWithModelDirectory(null), exporter);
+        var viewModel = NewViewModel(new FakeEngineProvider(), exporter);
 
         viewModel.DiarisationProvider = "webgpu";
         await WaitForPreparationAsync(viewModel);
@@ -208,21 +152,26 @@ public class SpeakerGraphPreparationTests
     }
 
     [Fact]
-    public void TheGraphNamesAgreeAcrossTheProcessBoundary()
+    public void GraphNamesMatchIndependentPythonExportAndLoadDeclarations()
     {
-        // Three places name these files: the sidecar's `onnx_export`, the CLI's `LabellerFactory`,
-        // and `DiariserGraphs` here. A shared constant across a language boundary is not available;
-        // this is what stands in for it, and it is why the Python is read rather than trusted.
-        var python = Path.Combine(
-            RepositoryRoot(), "python", "uindosill_engines", "diariser", "onnx_export.py");
-        var source = File.ReadAllText(python);
+        var diariser = Path.Combine(RepositoryRoot(), "python", "uindosill_engines", "diariser");
+        var exporter = File.ReadAllLines(Path.Combine(diariser, "onnx_export.py"));
+        var loader = File.ReadAllLines(Path.Combine(diariser, "pyannote_engine.py"));
+        var names = DiariserGraphs.FileNames;
+        var directory = DiariserGraphs.Subdirectory;
 
-        foreach (var name in DiariserGraphs.FileNames)
+        Assert.Equal(2, names.Count);
+        AssertDeclaration(exporter, "SEGMENTATION_FILE", $"\"{names[0]}\"");
+        AssertDeclaration(exporter, "EMBEDDING_FILE", $"\"{names[1]}\"");
+        Assert.Contains($"        out_dir = os.path.join(model_dir, \"{directory}\")", exporter);
+        AssertDeclaration(loader, "ONNX_SUBDIR", $"\"{directory}\"");
+        AssertDeclaration(loader, "ONNX_FILES", $"(\"{names[0]}\", \"{names[1]}\")");
+
+        static void AssertDeclaration(string[] source, string name, string value)
         {
-            Assert.Contains($"\"{name}\"", source, StringComparison.Ordinal);
+            var declaration = Assert.Single(source, line => line.StartsWith(name + " =", StringComparison.Ordinal));
+            Assert.Equal($"{name} = {value}", declaration);
         }
-
-        Assert.Contains($"\"{DiariserGraphs.Subdirectory}\"", source, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -242,13 +191,8 @@ public class SpeakerGraphPreparationTests
 
     private static string RepositoryRoot()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Uindosill.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
+        var directory = TestPaths.FindRepositoryRoot();
         Assert.NotNull(directory);
-        return directory!.FullName;
+        return directory;
     }
 }

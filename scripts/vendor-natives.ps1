@@ -59,83 +59,11 @@ $cudart = New-Archive "$redist/cuda_cudart/windows-x86_64/cuda_cudart-windows-x8
 $cublas = New-Archive "$redist/libcublas/windows-x86_64/libcublas-windows-x86_64-12.9.1.4-archive.zip" 549755186 `
     'd534d98b0b453a98914dbf3adf47d7e84b55037abf02f87466439e1dcef581ed'
 
-function Get-Sha256 {
-    param([string] $Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-}
+. (Join-Path $PSScriptRoot 'vendor-download.ps1')
 
-# Byte count first, then digest. Returns nothing; throws with both values on a mismatch, because
-# the caller has nothing useful to do with a wrong archive except show the reader what it got.
-function Assert-ArchiveMatches {
-    param([PSCustomObject] $Archive, [string] $Path, [string] $Origin)
-
-    $item = Get-Item -LiteralPath $Path
-    if ($item.Length -ne $Archive.Length) {
-        throw ("{0} ({1}) is {2:N0} bytes; the pinned archive is {3:N0}. Not unpacking it. " +
-               "A few KB is usually an error page saved under the archive's name.") -f `
-               $Archive.Name, $Origin, $item.Length, $Archive.Length
-    }
-
-    $actual = Get-Sha256 -Path $Path
-    if ($actual -ne $Archive.Sha256) {
-        throw ("{0} ({1}) hashes to`n  {2}`nbut the pin is`n  {3}`nNot unpacking it. If the file " +
-               "was placed by hand, delete it and let this script download the archive; if it was " +
-               "downloaded by this script, the release asset has changed under the tag and " +
-               "docs/NATIVE-BINARIES.md needs a new row before anything else happens.") -f `
-               $Archive.Name, $Origin, $actual, $Archive.Sha256
-    }
-}
-
-# Finds the archive on disk or downloads it, verifies either way, and fills in .Path.
-function Resolve-Archive {
-    param([PSCustomObject] $Archive)
-
-    $target = Join-Path $ArchiveDirectory $Archive.Name
-    Write-Host ("{0,-14} {1}" -f 'archive', $Archive.Name)
-
-    if (Test-Path -LiteralPath $target) {
-        Assert-ArchiveMatches -Archive $Archive -Path $target -Origin 'already on disk'
-        Write-Host ("{0,-14} already in {1}" -f 'source', $ArchiveDirectory)
-    }
-    else {
-        New-Item -ItemType Directory -Path $ArchiveDirectory -Force | Out-Null
-        $url = $Archive.Url
-        $partial = "$target.partial"
-
-        Write-Host ("{0,-14} {1}" -f 'source', $url)
-        Write-Host ("{0,-14} {1:N1} MB" -f 'downloading', ($Archive.Length / 1MB))
-
-        # Three attempts, because a release-asset redirect that times out once is the most common
-        # way a CI job fails for a reason that has nothing to do with the code. Anything still
-        # failing after three is reported with the last error.
-        $attempt = 0
-        $started = Get-Date
-        while ($true) {
-            $attempt++
-            try {
-                if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
-                Invoke-WebRequest -Uri $url -OutFile $partial -MaximumRedirection 5
-                break
-            }
-            catch {
-                if ($attempt -ge 3) { throw "Download of $url failed on attempt ${attempt}: $_" }
-                Write-Host ("{0,-14} attempt {1} failed ({2}); retrying" -f 'download', $attempt, $_.Exception.Message) -ForegroundColor Yellow
-                Start-Sleep -Seconds (5 * $attempt)
-            }
-        }
-        $elapsed = (Get-Date) - $started
-        Write-Host ("{0,-14} {1:N1} s" -f 'took', $elapsed.TotalSeconds)
-
-        # Verify under the temporary name, so a file with the real name has always been checked.
-        Assert-ArchiveMatches -Archive $Archive -Path $partial -Origin 'just downloaded'
-        Move-Item -LiteralPath $partial -Destination $target -Force
-    }
-
-    $item = Get-Item -LiteralPath $target
-    Write-Host ("{0,-14} {1:N0} bytes" -f 'size', $item.Length)
-    Write-Host ("{0,-14} {1}  matches the pin" -f 'sha-256', $Archive.Sha256) -ForegroundColor Green
-
-    $Archive.Path = $item.FullName
+function Resolve-Archive([PSCustomObject] $Archive) {
+    $Archive.Path = Get-PinnedVendorFile -Directory $ArchiveDirectory -Name $Archive.Name -Length $Archive.Length `
+        -Sha256 $Archive.Sha256 -Url $Archive.Url -SpeechArchive
 }
 
 function Expand-CudaRuntime {

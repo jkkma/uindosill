@@ -76,11 +76,6 @@ Thumbs.db
 # files live here. Everything under this directory is generated.
 /packaging/
 
-# Python bytecode. scripts/ holds the Python tools — the DER validator, the test-count guard, the
-# diariser election guard, the TAL reference builder, the cascade and translation measures, the
-# bundled-Python notice collector and the diariser and translation ONNX exporters — and importing
-# one from another by hand leaves __pycache__ behind. No count here on purpose: the list is the
-# thing worth keeping current, and a number beside it goes stale on its own. (The diariser fixture
-# generator was one of them until 2026-08-27; it is in `attic/sortformer/scripts/` now.)
+# Python bytecode.
 __pycache__/
 *.pyc

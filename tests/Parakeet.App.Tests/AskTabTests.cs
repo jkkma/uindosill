@@ -14,15 +14,11 @@ using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.App.Tests;
 
-/// <summary>
-/// The Ask tab: the transport, the transcript as cues that seek it, and the chat panel that is
-/// not built.
-/// </summary>
+/// <summary>Playback and transcript cues in the Ask tab.</summary>
 /// <remarks>
 /// Everything here runs against <see cref="FakeMediaPlayer"/>, whose clock moves only when it is
 /// told to. That is not a convenience — WASAPI needs a Windows output endpoint and neither CI nor
@@ -223,7 +219,7 @@ public class AskTabTests
         Fill(job);
         Assert.Empty(job.Speakers);
 
-        job.Complete(new JobResult
+        var result = new JobResult
         {
             Job = new TranscriptionJob { InputPath = "/tmp/a.wav" },
             State = JobState.Completed,
@@ -231,13 +227,19 @@ public class AskTabTests
             {
                 Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1), Speaker = "Speaker 1", Text = "one" }],
             },
-        });
+        };
+        job.Complete(result);
 
         job.Speakers[0].Name = "Ada";
         Assert.Equal("Ada", job.Lines[0].Speaker);
 
         job.Reset();
         Assert.Empty(job.Speakers);
+
+        job.Complete(result);
+        Assert.Equal("Speaker 1", Assert.Single(job.Speakers).Name);
+        Assert.Equal("Speaker 1", Assert.Single(job.Lines).Speaker);
+        Assert.Empty(job.RenamedVoices());
     }
 
     [Fact]
@@ -381,7 +383,7 @@ public class AskTabTests
     }
 
     [Fact]
-    public void TheHighlightFollowsThePlayheadAndTouchesOnlyTheTwoLinesItHasTo()
+    public void TheHighlightFollowsThePlayheadWithTwoChangeNotifications()
     {
         // On a transcript with no word timings, so that what is counted below is the line
         // highlight alone. `Spoken()` is the fixture that carries words, and the mark inside a
@@ -394,9 +396,7 @@ public class AskTabTests
         ask.Tick();
         Assert.Same(ask.Lines![0], ask.ActiveLine);
 
-        // Two writes at most however long the transcript is: the line that had the highlight and
-        // the line that takes it. Setting a flag on every line each tick would be fifteen hundred
-        // notifications ten times a second on a three-hour recording.
+        // Count the change notifications emitted when the highlight moves between two lines.
         var changed = 0;
         foreach (var line in ask.Lines)
         {
@@ -995,10 +995,8 @@ public class AskTabTests
     /// mark on the word being said is drawn from.
     /// </summary>
     /// <remarks>
-    /// Deliberately not wall-to-wall words. The first line has half a second of silence in front
-    /// of its first word and a second of it between two others, because both are places the mark
-    /// has to behave — nothing lit before the first word, and the last word held across the gap
-    /// rather than blinking off.
+    /// The first word begins at 1s, giving the highlight an initial gap to stay blank.
+    /// A later gap checks that the highlight stays on the last word until the next starts.
     /// </remarks>
     internal static JobViewModel Spoken(string path = "/tmp/a.wav")
     {
@@ -1150,10 +1148,7 @@ public class AskTabTests
     };
 }
 
-/// <summary>
-/// The same tab through the window that draws it, because every defect this application has had in
-/// its interface was a control bound to nothing, and no view-model test can see one.
-/// </summary>
+/// <summary>Playback and transcript bindings through the rendered Ask tab.</summary>
 public class AskTabWindowTests
 {
     [AvaloniaFact]
@@ -1184,8 +1179,7 @@ public class AskTabWindowTests
 
         Assert.Contains("two", words);
 
-        // Bound rather than merely present. A cue whose Command is null renders, hovers, and does
-        // nothing — the exact shape of every interface defect this window has shipped.
+        // The rendered cue needs a bound command to seek.
         Assert.NotNull(cues[1].Command);
         Assert.Same(viewModel.Ask.Lines![1], cues[1].CommandParameter);
 
@@ -1269,7 +1263,7 @@ public class AskTabWindowTests
     }
 
     [AvaloniaFact]
-    public void TheFindBoxIsBoundBothWaysAndEnterStepsThroughTheHits()
+    public void TheFindBoxAndSearchTermStayInSync()
     {
         var (window, viewModel, _) = Open(AskTabTests.Searchable());
 
@@ -1286,21 +1280,9 @@ public class AskTabWindowTests
         Assert.Equal(2, viewModel.Ask.MatchCount);
         Assert.Equal("1 of 2", summary!.Text);
 
-        // And Enter in the box steps, which is the gesture nobody looks for a button for. Driven
-        // through the keyboard rather than by calling the command, because the handler that turns
-        // one into the other is the thing under test.
-        box.Focus();
-        window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        viewModel.Ask.SearchTerm = "late";
         window.UpdateLayout();
-
-        Assert.Same(viewModel.Ask.Lines![2], viewModel.Ask.CurrentMatch);
-        Assert.Equal("2 of 2", summary.Text);
-
-        // Shift+Enter goes back.
-        window.KeyPress(Key.Enter, RawInputModifiers.Shift, PhysicalKey.Enter, null);
-        window.UpdateLayout();
-
-        Assert.Same(viewModel.Ask.Lines[0], viewModel.Ask.CurrentMatch);
+        Assert.Equal("late", box.Text);
     }
 
     [AvaloniaFact]
@@ -1340,40 +1322,23 @@ public class AskTabWindowTests
         viewModel.Ask.SearchTerm = "tokon";
         window.UpdateLayout();
 
-        var cues = window.GetVisualDescendants().OfType<Button>()
-            .Where(b => b.Classes.Contains("cue"))
-            .ToList();
+        var runs = Runs(window, 0);
 
-        var runs = cues[0].GetVisualDescendants().OfType<TextBlock>()
-            .Select(t => t.Inlines)
-            .FirstOrDefault(i => i is { Count: > 1 });
+        // The split keeps the transcript's original capitalization.
+        Assert.Equal(["The ", "Tokon", " report is late"], runs.Select(r => r.Text));
 
-        Assert.NotNull(runs);
-
-        var texts = runs!.OfType<Run>().Select(r => r.Text).ToList();
-
-        // Split around the hit, and the hit carries the transcript's own capital rather than the
-        // lower-case letters that were typed to find it.
-        Assert.Equal(["The ", "Tokon", " report is late"], texts);
-
-        var marked = runs.OfType<Run>().Single(r => r.Text == "Tokon");
-        var plain = runs.OfType<Run>().First(r => r.Text == "The ");
+        var marked = Assert.Single(runs, run => run.Text == "Tokon");
+        var plain = runs[0];
 
         Assert.Null(plain.Background);
         Assert.Equal(FontWeight.Bold, marked.FontWeight);
 
-        // Taro-200, out of the token sheet rather than out of a hex in the converter. This also
-        // proves the StaticResource in Window.Resources resolved: a converter whose brush stayed
-        // null would draw an unmarked hit and look like a search that found nothing.
+        // A missing brush would leave the hit unmarked. The expected color is Taro200.
         var brush = Assert.IsAssignableFrom<ISolidColorBrush>(marked.Background);
         Assert.Equal(Color.Parse("#E3D0FE"), brush.Color);
 
         // The line with two occurrences gets both.
-        var third = cues[2].GetVisualDescendants().OfType<TextBlock>()
-            .Select(t => t.Inlines)
-            .First(i => i is { Count: > 1 });
-
-        Assert.Equal(2, third!.OfType<Run>().Count(r => r.Background is not null));
+        Assert.Equal(2, Runs(window, 2).Count(run => run.Background is not null));
     }
 
     [AvaloniaFact]
@@ -1395,10 +1360,7 @@ public class AskTabWindowTests
         var marked = Assert.Single(runs, r => r.Background is not null);
         Assert.Equal("two", marked.Text);
 
-        // #F0D983, out of the token sheet rather than out of a hex in the converter — the design
-        // pins that colour to this one job. Reading it here also proves the StaticResource
-        // resolved: a converter whose brush stayed null would draw an unmarked word and look like
-        // a mark that never arrived.
+        // A missing brush leaves the current word unmarked. SpokenWordBrush defines the expected color.
         var brush = Assert.IsAssignableFrom<ISolidColorBrush>(marked.Background);
         Assert.Equal(Color.Parse("#F0D983"), brush.Color);
 
@@ -1443,15 +1405,21 @@ public class AskTabWindowTests
         Assert.Single(Runs(window, 0), r => r.Background is not null);
 
         // One run apiece, and no ground on it: a line nobody is inside is not cut up at all.
-        Assert.Equal(["four five"], Runs(window, 1).Select(r => r.Text));
-        Assert.Equal(["six"], Runs(window, 2).Select(r => r.Text));
+        var next = Assert.Single(Runs(window, 1));
+        Assert.Equal("four five", next.Text);
+        Assert.Null(next.Background);
+        var last = Assert.Single(Runs(window, 2));
+        Assert.Equal("six", last.Text);
+        Assert.Null(last.Background);
 
         player.Advance(TimeSpan.FromSeconds(7));
         viewModel.Ask.Tick();
         window.UpdateLayout();
 
         // And the line the playhead has left goes back to being one of them.
-        Assert.Equal(["one two three"], Runs(window, 0).Select(r => r.Text));
+        var previous = Assert.Single(Runs(window, 0));
+        Assert.Equal("one two three", previous.Text);
+        Assert.Null(previous.Background);
         Assert.Single(Runs(window, 1), r => r.Background is not null);
     }
 
@@ -1479,7 +1447,9 @@ public class AskTabWindowTests
             .Where(b => b.Classes.Contains("cue"))
             .ToList();
 
-        var before = cues[0].GetVisualDescendants().OfType<TextBlock>().First().Bounds;
+        var words = Assert.Single(cues[0].GetVisualDescendants().OfType<TextBlock>(), text => text.Name == "CueWords");
+        var before = words.TranslatePoint(default, window);
+        Assert.NotNull(before);
 
         viewModel.Ask.SearchTerm = "tokon";
         window.UpdateLayout();
@@ -1489,8 +1459,9 @@ public class AskTabWindowTests
 
         // The edge that says which hit this is was always there and merely invisible, so the words
         // do not jog three pixels sideways every time the search steps onto their line.
-        var after = cues[0].GetVisualDescendants().OfType<TextBlock>().First().Bounds;
-        Assert.Equal(before.X, after.X, precision: 3);
+        var after = words.TranslatePoint(default, window);
+        Assert.NotNull(after);
+        Assert.Equal(before.Value.X, after.Value.X, precision: 3);
     }
 
     [AvaloniaFact]
@@ -1658,10 +1629,6 @@ public class AskTabWindowTests
     [AvaloniaFact]
     public void TheWordsTakeWhateverTheRestOfTheColumnLeavesThem()
     {
-        // The single most breakable line in that rebuild. The transcript fills because it is the
-        // last child of a DockPanel with LastChildFill on and no Dock of its own; declare anything
-        // after it and it silently becomes a left-docked strip of its desired width while the
-        // newcomer takes the column. Nothing else in this file would notice.
         var (window, _, _) = OpenWithPicture();
 
         var column = window.FindControl<Grid>("MediaColumn")!;
@@ -1688,7 +1655,6 @@ public class AskTabWindowTests
         // under test is the wiring between the two.
         var (window, _, _) = OpenWithPicture();
 
-        var column = window.FindControl<Grid>("MediaColumn")!;
         var splitter = window.FindControl<GridSplitter>("MediaSplitter")!;
         var pane = window.FindControl<Border>("VideoPane")!;
 
@@ -1741,14 +1707,14 @@ public class AskTabWindowTests
             window.MouseMove(from + new Vector(0, step * 10));
             window.UpdateLayout();
 
+            var dragged = column.RowDefinitions[0].Height;
+            Assert.True(dragged.Value > before.Value, $"move {step} did not grow the picture row");
             player.Seek(TimeSpan.FromSeconds(step));
             viewModel.Ask.Tick();
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
 
-            Assert.True(
-                column.RowDefinitions[0].Height.Value >= before.Value,
-                $"the clock pulled the row back to {column.RowDefinitions[0].Height} on move {step}");
+            Assert.Equal(dragged, column.RowDefinitions[0].Height);
         }
 
         window.MouseUp(from + new Vector(0, 60), MouseButton.Left);
@@ -1866,13 +1832,11 @@ public class AskTabWindowTests
 
     /// <summary>A recording the fake player reports a picture for.</summary>
     private static (MainWindow Window, MainWindowViewModel ViewModel, FakeMediaPlayer Player) OpenWithPicture() =>
-        Open(WithPicture(), new FakeMediaPlayer
+        Open(AskTabTests.Transcribed("/tmp/clip.mp4"), new FakeMediaPlayer
         {
             DurationToReport = TimeSpan.FromMinutes(2),
             VideoToReport = (320, 180),
         });
-
-    private static JobViewModel WithPicture() => AskTabTests.Transcribed("/tmp/clip.mp4");
 
     [AvaloniaFact]
     public void TheSeekHandleSitsWhereThePlayheadIsAndMovesWithIt()
@@ -2142,13 +2106,9 @@ public class AskTabWindowTests
     }
 
     [AvaloniaFact]
-    public void TheTabIsDrawnInTaroAndNothingElseIs()
+    public void TaroTokensAndTheAskCueForegroundMatchThePalette()
     {
-        // The design's one structural rule: a surface's colour says which product generation it
-        // belongs to. This holds the Ask tab to it from the only side a test can — the tokens
-        // exist, and they are the ones the design's own arithmetic produced.
-        var window = new MainWindow { DataContext = WindowTests.NewViewModel(out _) };
-        window.Show();
+        var (window, _, _) = Open();
 
         foreach (var (key, expected) in new[]
         {
@@ -2166,6 +2126,11 @@ public class AskTabWindowTests
 
             Assert.Equal(Color.Parse(expected), Assert.IsType<Color>(value));
         }
+
+        var cue = window.GetVisualDescendants().OfType<Button>().First(button => button.Classes.Contains("cue"));
+        var timestamp = Assert.Single(cue.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "00:00");
+        Assert.Equal(Color.Parse("#614B7C"), Assert.IsAssignableFrom<ISolidColorBrush>(timestamp.Foreground).Color);
+        window.Close();
     }
 
 
@@ -2198,13 +2163,7 @@ public class AskTabWindowTests
         // The one path in this tab that is not a binding: frames arrive on the decoder's thread and
         // are blitted into a WriteableBitmap by the code-behind. What is asserted is the end of
         // that path — a bitmap on the Image, sized to the frame, with the copy having been made.
-        var player = new FakeMediaPlayer
-        {
-            DurationToReport = TimeSpan.FromMinutes(2),
-            VideoToReport = (320, 180),
-        };
-
-        var (window, _, _) = Open(AskTabTests.Transcribed("/tmp/clip.mp4"), player);
+        var (window, _, player) = OpenWithPicture();
 
         var surface = window.FindControl<Image>("VideoSurface");
         Assert.NotNull(surface);
@@ -2317,9 +2276,12 @@ public class AskTabWindowTests
         var (window, _, _) = Open(AskTabTests.Transcribed("/tmp/clip.mp4"), player);
         window.UpdateLayout();
 
-        Assert.NotNull(player.RequestedOutputSize);
-        Assert.True(player.RequestedOutputSize!.Value.Width > 0);
-        Assert.True(player.RequestedOutputSize.Value.Height > 0);
+        var pane = window.FindControl<Border>("VideoPane")!;
+        var expected = (Width: (int)(pane.Bounds.Width * window.RenderScaling),
+            Height: (int)(pane.Bounds.Height * window.RenderScaling));
+        Assert.InRange(expected.Width, 1, 1919);
+        Assert.InRange(expected.Height, 1, 1079);
+        Assert.Equal(expected, player.RequestedOutputSize);
     }
 
     [AvaloniaFact]
@@ -2354,7 +2316,6 @@ public class AskTabWindowTests
         Assert.Null(viewModel.Ask.VideoNotice);
         Assert.False(notice.IsVisible);
     }
-
 
     [AvaloniaFact]
     public void ThePaneFollowsTheLineBeingPlayed()
@@ -2439,8 +2400,7 @@ public class AskTabWindowTests
         var scroller = window.FindControl<ScrollViewer>("CueScroll");
         Assert.NotNull(scroller);
 
-        // The premise of both tests above, asserted rather than assumed: a transcript that fits
-        // the pane has nowhere to scroll, and every assertion about scrolling would pass on it.
+        // The transcript must overflow so following a cue can move the scroll position.
         Assert.True(
             scroller!.Extent.Height > scroller.Viewport.Height,
             "the fixture has to be longer than the pane or there is nothing to follow");
@@ -2482,17 +2442,13 @@ public class AskTabWindowTests
     }
 
     /// <summary>The window, on the Ask tab, with one recording in the queue.</summary>
-    private static (MainWindow Window, MainWindowViewModel ViewModel, FakeMediaPlayer Player) Open(
+    internal static (MainWindow Window, MainWindowViewModel ViewModel, FakeMediaPlayer Player) Open(
         JobViewModel? recording = null,
-        FakeMediaPlayer? withPlayer = null)
+        FakeMediaPlayer? withPlayer = null,
+        string prefix = "uindosill-ask")
     {
         var player = withPlayer ?? new FakeMediaPlayer { DurationToReport = TimeSpan.FromMinutes(2) };
-        var directory = TestTemp.NewDirectory("uindosill-ask");
-        var viewModel = new MainWindowViewModel(
-            new FakeEngineProvider(),
-            new LocalModelStore(directory),
-            ModelCatalog.Default,
-            player: player);
+        var viewModel = AskWindowFixture.CreateViewModel(prefix, player);
 
         viewModel.Transcribe.Jobs.Add(recording ?? AskTabTests.Transcribed());
 

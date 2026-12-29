@@ -60,18 +60,8 @@ public sealed record LlamaServerOptions
     /// server's own 2048 and 512 because prefill is where an answer's time goes.
     /// </summary>
     /// <remarks>
-    /// <b>Measured 2026-08-27/28 on the second machine</b>, the 26B-A4B at UD-IQ4_XS with its
-    /// drafting head. On retrieval-shaped questions the physical batch at 1,024 took prefill
-    /// from ~89 to 112 tok/s and the median answer from 39.8 s to 28.0 s — more than cutting
-    /// the evidence from eight windows to six bought, and unlike the evidence it changes no
-    /// token the model sees. On the survey tier's larger prompt, 2,048 took the first answer
-    /// about a three-hour recording from 135.9 s to 120.8 s.
-    /// </remarks>
-    /// <remarks>
-    /// <b>It is not a memory setting on the evidence available.</b> Free system RAM after
-    /// load was 0.24 GiB at 1,024 and 0.27 GiB at 2,048 with the same model — the server's
-    /// footprint dominates and the batch is lost in it. That is one machine and one model;
-    /// a machine that cannot afford the compute buffer sets these lower.
+    /// Larger batches improved measured prefill without changing model input. Compute-buffer cost
+    /// still depends on the machine and model (docs/UNPROVEN.md).
     /// </remarks>
     public int BatchSize { get; init; } = 4_096;
 
@@ -88,26 +78,9 @@ public sealed record LlamaServerOptions
     /// models folder — and <see cref="DraftModelLocator"/> is what pairs the two.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Measured 2026-08-27 on the second machine</b>, the 26B-A4B at UD-IQ4_XS over thirteen
-    /// retrieval questions: decode 7.66 -&gt; 10.11 tok/s and median wall 42.3 -&gt; 37.8 s, at
-    /// <b>71.7% draft acceptance</b>, with every citation resolving either way and three of three
-    /// adversarial questions abstained from — and not with the same answer: the head arm verified
-    /// 16 quotes against 17 and cited 47 spans against 52, in a session whose own noise floor says
-    /// a changed quote count is a real change in what the model wrote. Greedy decoding is not
-    /// byte-identical under drafting or slot batching (docs/GOTCHAS.md, 41); what a head is
-    /// measured to keep is the checks, never the bytes. Unsloth claims 1.4–2.2x for the same head;
-    /// 1.32x is what this laptop gets, where decode is bounded by reading the experts out of system
-    /// memory rather than by arithmetic.
-    /// </para>
-    /// <para>
-    /// <b>Prompt-lookup drafting was measured and rejected in the same session</b>, which is why
-    /// this is a model path and not a `--spec-type` string: `ngram-simple`, `ngram-map-k` and
-    /// `ngram-mod` accepted 11.5%, 15.3% and 3.0% of their drafts and bought nothing
-    /// (7.32, 7.87, 7.78 tok/s against 7.66 for no drafting at all). An answer that cites a
-    /// transcript is mostly the model's own prose around a short quote, so there is little
-    /// verbatim span for a lookup to find — the trained head predicts the model instead.
-    /// </para>
+    /// <para>The measured head accepted 71.7% of draft tokens. Prompt-lookup drafting gave no useful
+    /// speedup. Drafting and slot batching can change output even under greedy decoding
+    /// (docs/UNPROVEN.md and docs/GOTCHAS.md section 41).</para>
     /// <para>
     /// <b>It costs memory.</b> The head is ~0.5 GB resident, and on the second machine it took
     /// free system RAM from ~1.4 to ~0.89 GiB with the 26B loaded — still the fastest arm
@@ -172,29 +145,9 @@ public sealed record LlamaServerOptions
     private readonly int _maxSummaryTokens = 2_048;
 
     /// <summary>
-    /// Let the model think before answering, and — since 2026-08-25 — actually decide it: the
-    /// child is started with <c>--reasoning on|off</c> from this flag. On, the child's reasoning
-    /// parser keeps the thinking in <c>reasoning_content</c> where the answer stream never sees
-    /// it, and the engine sends no grammar: an eager grammar was measured shaping the think
-    /// block itself and filing the whole answer as reasoning (2026-08-16, re-measured
-    /// 2026-08-24), so in this mode citation trust is the parser's and validator's, post-hoc.
+    /// Explicitly sets reasoning on or off. Thinking streams separately and cannot use an eager grammar.
     /// </summary>
-    /// <remarks>
-    /// Off used to mean only "file the thinking elsewhere", which is not the same thing and was
-    /// a shipped defect: <c>--reasoning</c> defaults to <c>auto</c>, so a thinking model's
-    /// template thought anyway, the default parse filed it under <c>reasoning_content</c>, the
-    /// engine dropped it, and <see cref="MaxAnswerTokens"/> could be spent before one content
-    /// token existed — the 26B-A4B answered a twelve-segment overview with nothing at all in
-    /// 79.4 s, and with the same prompt under <c>off</c> produced a lead and four cited bullets
-    /// in 45.5 s (docs/UNPROVEN.md).
-    /// </remarks>
-    /// <remarks>
-    /// Off by default — the maintainer's decision, 2026-08-24, taken on the measured cost:
-    /// thinking runs at decode speed, and on the second machine the 26B-A4B spent ~6 minutes
-    /// thinking before a two-bullet answer (415.6 s wall) whose grammar-mode sibling was
-    /// ~20–40 s — with the grammar-mode answer measured no worse. The dial exists for the
-    /// desktop tier, where decode is an order of magnitude faster.
-    /// </remarks>
+    /// <remarks>The server's automatic mode can spend the answer token budget on reasoning.</remarks>
     public bool ThinkBeforeAnswer { get; init; }
 
     /// <summary>

@@ -20,40 +20,13 @@ internal static class DerCommand
 {
     public static int Run(CliContext context, ParsedCommandLine parsed)
     {
-        var referencePath = parsed.Value("reference");
-        var referenceDirectory = parsed.Value("reference-dir");
-        if (string.IsNullOrEmpty(referencePath) == string.IsNullOrEmpty(referenceDirectory))
+        if (!CliInputs.TryResolveScoringReferences(context, parsed,
+                "der needs exactly one of --reference <file.rttm> (one reference, scored against every " +
+                "hypothesis) or --reference-dir <dir> (a <stem>.rttm per hypothesis, matched by file stem).",
+                "der needs at least one hypothesis: an RTTM file of speaker turns.",
+                out var referencePath, out var referenceDirectory))
         {
-            context.WriteError("der needs exactly one of --reference <file.rttm> (one reference, scored against every " +
-                               "hypothesis) or --reference-dir <dir> (a <stem>.rttm per hypothesis, matched by file stem).");
             return ExitCodes.UsageError;
-        }
-
-        if (referencePath is { Length: > 0 } && !File.Exists(referencePath))
-        {
-            context.WriteError($"Reference not found: {referencePath}");
-            return ExitCodes.UsageError;
-        }
-
-        if (referenceDirectory is { Length: > 0 } && !Directory.Exists(referenceDirectory))
-        {
-            context.WriteError($"Reference directory not found: {referenceDirectory}");
-            return ExitCodes.UsageError;
-        }
-
-        if (parsed.Positionals.Count == 0)
-        {
-            context.WriteError("der needs at least one hypothesis: an RTTM file of speaker turns.");
-            return ExitCodes.UsageError;
-        }
-
-        foreach (var hypothesisPath in parsed.Positionals)
-        {
-            if (!File.Exists(hypothesisPath))
-            {
-                context.WriteError($"Hypothesis not found: {hypothesisPath}");
-                return ExitCodes.UsageError;
-            }
         }
 
         var collar = DiarisationScoringOptions.Default.Collar;
@@ -115,7 +88,7 @@ internal static class DerCommand
             try
             {
                 score = DiarisationErrorRate.Score(reference.Document.Turns, hypothesis.Turns, headline);
-                strictScore = DiarisationErrorRate.Score(reference.Document.Turns, hypothesis.Turns, strict);
+                strictScore = strict == headline ? score : DiarisationErrorRate.Score(reference.Document.Turns, hypothesis.Turns, strict);
             }
             catch (InvalidOperationException ex)
             {
@@ -312,21 +285,9 @@ internal static class DerCommand
                 WriteComponents(writer, "overlapRegions", scored.Headline.OverlapRegions);
                 writer.WriteNumber("scoredSeconds", Round(scored.Headline.ScoredSeconds));
 
-                writer.WriteStartArray("referenceSpeakers");
-                foreach (var speaker in scored.Headline.ReferenceSpeakers)
-                {
-                    writer.WriteStringValue(speaker);
-                }
+                WriteStrings(writer, "referenceSpeakers", scored.Headline.ReferenceSpeakers);
 
-                writer.WriteEndArray();
-
-                writer.WriteStartArray("hypothesisSpeakers");
-                foreach (var speaker in scored.Headline.HypothesisSpeakers)
-                {
-                    writer.WriteStringValue(speaker);
-                }
-
-                writer.WriteEndArray();
+                WriteStrings(writer, "hypothesisSpeakers", scored.Headline.HypothesisSpeakers);
 
                 writer.WriteStartObject("mapping");
                 foreach (var pair in scored.Headline.Mapping.OrderBy(kv => kv.Key, StringComparer.Ordinal))
@@ -336,13 +297,7 @@ internal static class DerCommand
 
                 writer.WriteEndObject();
 
-                writer.WriteStartArray("warnings");
-                foreach (var warning in scored.Warnings)
-                {
-                    writer.WriteStringValue(warning);
-                }
-
-                writer.WriteEndArray();
+                WriteStrings(writer, "warnings", scored.Warnings);
                 writer.WriteEndObject();
             }
 
@@ -358,6 +313,17 @@ internal static class DerCommand
         }
 
         context.WriteLine(Encoding.UTF8.GetString(buffer.ToArray()));
+    }
+
+    private static void WriteStrings(Utf8JsonWriter writer, string name, IEnumerable<string> values)
+    {
+        writer.WriteStartArray(name);
+        foreach (var value in values)
+        {
+            writer.WriteStringValue(value);
+        }
+
+        writer.WriteEndArray();
     }
 
     private static void WriteComponents(Utf8JsonWriter writer, string name, DiarisationErrorComponents components)

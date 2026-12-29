@@ -87,7 +87,7 @@ public static class QuestionRouter
     private static readonly string[] GlobalPhrases =
     [
         "main topic", "main topics", "main point", "main points",
-        "key point", "key points", "key takeaway", "key takeaways",
+        "key point", "key points",
         "big picture", "high level", "tl dr", "overall", "in general",
         "what is this about", "what s this about", "what was this about",
         "what is this recording about", "what is it about",
@@ -104,13 +104,13 @@ public static class QuestionRouter
     // unambiguous nouns and use request phrases for forms that have another common meaning.
     private static readonly string[] SummaryPhrases =
     [
-        "dame un resumen", "haz un resumen", "un resumen", "resume la grabación", "resume el audio",
+        "un resumen", "resume la grabación", "resume el audio",
         "resume el vídeo", "resume el video", "resume la reunión", "resúmeme",
-        "faça um resumo", "resuma", "résume", "fais un résumé", "un résumé",
+        "faça um resumo", "resuma", "résume", "un résumé",
         "zusammenfassung", "fass zusammen", "fasse zusammen", "riassumi", "riassunto",
         "краткое содержание", "подведи итоги", "ملخص", "لخص", "özetle",
         "samenvatting", "vat samen", "vat het samen",
-        "περίληψη", "κάνε μια περίληψη", "συνόψισε",
+        "περίληψη", "συνόψισε",
         "podsumowanie", "podsumuj", "streść",
         "tóm tắt", "tổng quan",
     ];
@@ -254,7 +254,7 @@ public static class QuestionRouter
         var tokens = SearchTokenizer.Tokenize(question);
         var subject = SpeechSubject(tokens)?.Subject ?? ScopedSummarySubject(tokens);
         if (subject is null
-            || subject is "i" or "you" or "he" or "she" or "it" or "we" or "they" or "the speaker" or "the speakers"
+            || IsSubjectPronoun(subject) || subject is "the speaker" or "the speakers"
             || IsPossessiveSubject(subject))
         {
             return null;
@@ -479,8 +479,7 @@ public static class QuestionRouter
             return true;
         }
 
-        return GlobalPhrases.Any(ContainsPhrase)
-            || tokens.Any(token => GlobalStems.Any(stem => token.StartsWith(stem, StringComparison.Ordinal)));
+        return GlobalPhrases.Any(ContainsPhrase) || ContainsSummaryStem(tokens);
 
         bool ContainsPhrase(string phrase) => padded.Contains(" " + phrase + " ", StringComparison.Ordinal);
     }

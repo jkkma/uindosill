@@ -362,10 +362,7 @@ foreach ($channel in $Channels) {
         # checked against docs/NATIVE-BINARIES.md before anything is unpacked.
         & (Join-Path $PSScriptRoot 'vendor-natives.ps1') -Backends $backends
 
-        # The other two, which nothing used to call from here. That was half of why rc.3 shipped
-        # without links, video or muxing: CI ran this script and this script vendored the decoder
-        # alone, so the release path had no way to produce a drop it then went on to prune anyway.
-        # They are cheap when the binaries are already on disk — each verifies a digest and returns.
+        # Link, playback and muxing binaries come from these vendors.
         & (Join-Path $PSScriptRoot 'vendor-tools.ps1')
         & (Join-Path $PSScriptRoot 'vendor-mpv.ps1')
 
@@ -567,23 +564,13 @@ foreach ($channel in $Channels) {
 
     # The notices that must be on disk before anything is packed. ONNX Runtime is MIT and has to
     # travel with its notice; Silero VAD is MIT with a notice of its own; and the LGPL written offer
-    # discharges what libsndfile leaves. They arrive through the build (Licences.targets and the
+    # covers libsndfile (see docs/LICENSING.md). They arrive through the build (Licences.targets and the
     # NuGet package's own RID assets), which is exactly why they are checked here: a build that
     # silently stopped copying them would produce a package that looks complete.
-    #
-    # The NVIDIA Open Model License copy was a fourth entry until 2026-08-27 and left with the
-    # speaker weights it covered; nothing in this product is under that Agreement now.
     foreach ($required in @(
-        # The NVIDIA Open Model License copy left this list on 2026-08-27 with the Sortformer
-        # weights it covered — §3.1 wanted a copy rather than a link, and there is no longer a model
-        # under that Agreement to want one. `attic/sortformer/` holds the text.
         'licences/onnxruntime-LICENSE.txt',
         'licences/onnxruntime-ThirdPartyNotices.txt',
         'licences/silero-vad-LICENSE.txt',
-        # The LGPL written offer, added 2026-08-26. Two libraries inside the bundled Python are
-        # LGPL-2.1 and one of them -- libsoxr, inside `soxr/soxr_ext.pyd` -- is statically linked,
-        # which closes section 6(b) and leaves the 6(c) offer as what discharges it. A publish
-        # without this file is a distribution of LGPL binaries with none of 6(a)-(e) done.
         'licences/LGPL-WRITTEN-OFFER.txt')) {
         $path = Join-Path $publishDir $required
         if ((-not (Test-Path -LiteralPath $path)) -or ((Get-Item -LiteralPath $path).Length -eq 0)) {
@@ -607,20 +594,10 @@ foreach ($channel in $Channels) {
     if (-not $SkipPython) {
         foreach ($required in @(
             'python.exe',
-            'uindosill_engines/serve.py',
-            # No diariser reference: the engine that had one is in `attic/sortformer/`, and the
-            # pipeline that replaced it is torch on both stages with no ONNX path to check against.
-            # See bundle-python.ps1's list, where the same three names left together.
-            'uindosill_engines/translator/parity-reference.json',
-            # And the Japanese translator's, since 2026-09-04: one fixture per checkpoint, each the
-            # only thing that says a provider reproduces the CPU on that checkpoint.
-            'uindosill_engines/translator/parity-reference.fugumt-ja-en.json',
             'Lib/site-packages/onnxruntime')) {
             $path = Join-Path $bundleDir $required
             if (-not (Test-Path -LiteralPath $path)) {
-                throw "python/$required is missing from the assembled bundle. Two of this product's models run in " +
-                      "that bundle, and the translator's parity reference is what stands between a user and a " +
-                      "silently wrong execution provider."
+                throw "python/$required is missing from the assembled bundle."
             }
         }
 
@@ -660,6 +637,7 @@ foreach ($channel in $Channels) {
                 # not by reading this code.
                 $unpackedBytes = [long](($files | Measure-Object -Property Length -Sum).Sum)
                 $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+                $bundleZipEntries = $names.Count
             }
             finally { $zip.Dispose() }
 
@@ -678,13 +656,13 @@ foreach ($channel in $Channels) {
             }
 
             $archiveBytes = (Get-Item -LiteralPath $bundleArchive).Length
-            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundleArchive).Hash.ToLowerInvariant()
+            $bundleDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundleArchive).Hash.ToLowerInvariant()
 
             # What `PythonRuntime.TryReadArchiveManifest` reads. The digest names the directory the
             # archive unpacks to, and that is the whole mechanism by which an update which does not
             # change the bundle costs nothing: the directory is already there, and nothing runs.
             [ordered]@{
-                id            = $digest
+                id            = $bundleDigest
                 archiveBytes  = $archiveBytes
                 unpackedBytes = $unpackedBytes
                 entries       = $entryCount
@@ -706,7 +684,7 @@ foreach ($channel in $Channels) {
             }
 
             Write-Note ("python archive: {0:N0} bytes, {1:N0} files, id {2}…" -f `
-                $archiveBytes, $entryCount, $digest.Substring(0, 12))
+                $archiveBytes, $entryCount, $bundleDigest.Substring(0, 12))
             $bundleAssembled = $true
         }
 
@@ -825,31 +803,15 @@ if (-not $bundleAssembled) {
 else {
     Copy-Item -LiteralPath $bundleArchive -Destination $bundleZip -Force
 
-    # Read back for the same reason every other artefact here is: a zip that assembles is not a zip
-    # that carries what it promises, and the failure mode this catches — an interpreter with no
-    # engines beside it — is exactly what `PythonRuntime` calls half a bundle.
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($bundleZip)
-    try {
-        $names = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-
-        if ('python/python.exe' -notin $names) {
-            $failures += 'the bundle download has no python/python.exe at its root, so unpacking it ' +
-                         'into the user data directory would not produce a bundle anything can find.'
-        }
-
-        if (-not ($names | Where-Object { $_.StartsWith('python/uindosill_engines/', [StringComparison]::Ordinal) })) {
-            $failures += 'the bundle download carries no uindosill_engines package — half a bundle, ' +
-                         'which fails on a user machine rather than here.'
-        }
-
-        $size = (Get-Item -LiteralPath $bundleZip).Length
-        if ($size -eq 0 -or $size -ge 2GB) {
-            $failures += "The Python zip is $size bytes. Release assets must be nonempty and under 2 GiB."
-        }
-        Write-Host ("     {0,-54} {1,13:N0} bytes" -f 'uindosill-python-win-x64.zip', $size)
-        Write-Host "     $($names.Count) entries, the same archive the installer carries"
+    $size = (Get-Item -LiteralPath $bundleZip).Length
+    if ($size -eq 0 -or $size -ge 2GB) {
+        $failures += "The Python zip is $size bytes. Release assets must be nonempty and under 2 GiB."
     }
-    finally { $zip.Dispose() }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $bundleZip).Hash -ne $bundleDigest) {
+        $failures += 'The Python download differs from the archive verified for the installer.'
+    }
+    Write-Host ("     {0,-54} {1,13:N0} bytes" -f 'uindosill-python-win-x64.zip', $size)
+    Write-Host "     $bundleZipEntries entries, the same archive the installer carries"
 }
 
 # ---- The CUDA pack, when asked for. -------------------------------------------------------------

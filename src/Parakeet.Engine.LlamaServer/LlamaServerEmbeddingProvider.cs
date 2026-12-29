@@ -17,7 +17,7 @@ public sealed class LlamaServerEmbeddingProvider : IEmbeddingProvider, IAsyncDis
     public static async Task<LlamaServerEmbeddingProvider> StartAsync(
         string modelPath, string? serverPath, CancellationToken ct)
     {
-        RequireLocalFile(modelPath);
+        RequireLocalFile(modelPath, File.Exists);
         if (!string.Equals(Path.GetExtension(modelPath), ".gguf", StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException("Expected a local embedding GGUF.", nameof(modelPath));
@@ -31,7 +31,7 @@ public sealed class LlamaServerEmbeddingProvider : IEmbeddingProvider, IAsyncDis
         }
         else
         {
-            RequireLocalFile(serverPath);
+            RequireLocalFile(serverPath, File.Exists);
             install = new LlamaServerInstall
             {
                 ExecutablePath = serverPath,
@@ -74,11 +74,11 @@ public sealed class LlamaServerEmbeddingProvider : IEmbeddingProvider, IAsyncDis
             : throw new InvalidDataException("Expected exactly one embedding.");
     }
 
-    private static void RequireLocalFile(string path)
+    internal static void RequireLocalFile(string path, Func<string, bool> exists)
     {
         // Reject UNC and URI paths before invoking any filesystem APIs.
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
-            || path.StartsWith("//", StringComparison.Ordinal) || !File.Exists(path))
+            || path.StartsWith("//", StringComparison.Ordinal) || !exists(path))
         {
             throw new FileNotFoundException("An absolute local file path is required.");
         }

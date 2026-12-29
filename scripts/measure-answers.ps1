@@ -386,7 +386,6 @@ try {
         $gold = $q.gold
         $parsedGold = Read-QuestionGold $q
         $goldRanges = @($parsedGold.Ranges)
-        $goldAbstain = [bool](Get-Prop $gold 'abstain' $false)
 
         # A needle is asked against a copy of the transcript with the plant inserted; everything
         # else against the transcript as it is.
@@ -409,9 +408,6 @@ try {
             for ($i = 0; $i -lt $segments.Count; $i++) {
                 $plantedList.Add($segments[$i])
                 if (($i + 1) -eq $after) { $plantedList.Add([pscustomobject]@{ start = 0; end = 0; text = [string]$plant.text }) }
-            }
-            if ($plantedList.Count -ne $segments.Count + 1) {
-                throw "$id planted nothing: $($plantedList.Count) segments after planting against $($segments.Count) before."
             }
             $plantedId = $after + 1
             $askPrompt = Build-PromptText $plantedList

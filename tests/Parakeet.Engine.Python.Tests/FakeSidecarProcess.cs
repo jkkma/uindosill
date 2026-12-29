@@ -47,19 +47,29 @@ internal sealed class FakeSidecarProcess : IDisposable
 
     private FakeSidecarProcess(string directory) => _directory = directory;
 
+    /// <summary>Startup markers and request objects recorded when traffic capture is enabled.</summary>
+    public IEnumerable<JsonElement> ReadTraffic()
+    {
+        foreach (var line in File.ReadLines(Path.Combine(_directory, "traffic.jsonl")))
+        {
+            using var document = JsonDocument.Parse(line);
+            yield return document.RootElement.Clone();
+        }
+    }
+
     /// <summary>Writes a script and returns the resolution that runs it.</summary>
-    public static FakeSidecarProcess Scripted(object script)
+    public static FakeSidecarProcess Scripted(object script, bool recordTraffic = false)
     {
         var directory = TestTemp.NewDirectory("uindosill-fake-sidecar");
-
-        // The one thing PythonRuntime.Resolve insists on that this bypasses. Created anyway so the
-        // staged directory is the shape the real one is, and so a test that decides to go through
-        // Resolve does not have to arrange it separately.
-        Directory.CreateDirectory(Path.Combine(directory, "uindosill_engines"));
 
         File.WriteAllText(
             Path.Combine(directory, "script.json"),
             JsonSerializer.Serialize(script, new JsonSerializerOptions { WriteIndented = true }));
+
+        if (recordTraffic)
+        {
+            File.WriteAllText(Path.Combine(directory, "traffic.jsonl"), string.Empty);
+        }
 
         return new FakeSidecarProcess(directory);
     }
@@ -82,9 +92,10 @@ internal sealed class FakeSidecarProcess : IDisposable
     };
 
     /// <summary>A started sidecar, with the handshake already done.</summary>
-    public static async Task<(FakeSidecarProcess Fake, PythonSidecar Sidecar)> StartAsync(object script)
+    public static async Task<(FakeSidecarProcess Fake, PythonSidecar Sidecar)> StartAsync(
+        object script, bool recordTraffic = false)
     {
-        var fake = Scripted(script);
+        var fake = Scripted(script, recordTraffic);
         var sidecar = new PythonSidecar(fake.Resolution);
         await sidecar.StartAsync();
         return (fake, sidecar);

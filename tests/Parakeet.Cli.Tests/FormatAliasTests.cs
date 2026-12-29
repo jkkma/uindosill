@@ -1,5 +1,3 @@
-using Parakeet.Audio;
-using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
 
@@ -17,67 +15,14 @@ namespace Parakeet.Cli.Tests;
 /// </remarks>
 public class FormatAliasTests
 {
-    private sealed class Harness : IDisposable
+    private sealed class Harness() : CliHarness("uindosill-alias")
     {
-        public Harness()
-        {
-            Directory = TestTemp.NewDirectory("uindosill-alias");
-            Error = new StringWriter();
-            Context = new CliContext
-            {
-                Out = new StringWriter(),
-                Error = Error,
-                Store = new LocalModelStore(Path.Combine(Directory, "models")),
-                Catalog = ModelCatalog.Default,
-                Interactive = false,
-            };
-        }
-
-        public string Directory { get; }
-
-        public StringWriter Error { get; }
-
-        public CliContext Context { get; }
-
-        public string WriteWav(string name)
-        {
-            var path = Path.Combine(Directory, name);
-            var rate = 16_000;
-            var samples = new float[rate * 4];
-            var random = new Random(11);
-
-            for (var i = 0; i < samples.Length; i++)
-            {
-                var second = i / (double)rate;
-                samples[i] = second is > 0.5 and < 3.2
-                    ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / rate))
-                    : (float)(random.NextDouble() * 0.001 - 0.0005);
-            }
-
-            WavWriter.WriteFile(path, samples, rate);
-            return path;
-        }
-
-        public Task<int> RunAsync(params string[] args) =>
-            CliEntryPoint.RunAsync(args, Context, CancellationToken.None);
-
         public IReadOnlyList<string> Outputs(string stem) =>
             System.IO.Directory.GetFiles(Directory, stem + "*")
                 .Select(Path.GetFileName)
                 .Where(name => !name!.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToList()!;
-
-        public void Dispose()
-        {
-            try
-            {
-                System.IO.Directory.Delete(Directory, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-        }
     }
 
     [Theory]
@@ -88,7 +33,7 @@ public class FormatAliasTests
     public async Task TheWordTimedRefusalUnderTranslateCatchesEverySpellingOfTheFormat(string spelling)
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         var exit = await harness.RunAsync("transcribe", "--fake", "--translate", "-f", "txt," + spelling, input);
 
@@ -103,7 +48,7 @@ public class FormatAliasTests
     public async Task TheTurnsFormatWithoutSpeakersIsRefusedHoweverItIsSpelled(string spelling)
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         var exit = await harness.RunAsync("transcribe", "--fake", "-f", spelling, input);
 
@@ -116,7 +61,7 @@ public class FormatAliasTests
     public async Task TwoSpellingsOfOneFormatWriteItOnce()
     {
         using var harness = new Harness();
-        var input = harness.WriteWav("call.wav");
+        var input = CliWavFixture.WriteSeededSpeech(harness.Directory, "call.wav");
 
         var exit = await harness.RunAsync("transcribe", "--fake", "-f", "vtt,webvtt,txt,text,plain", input);
 

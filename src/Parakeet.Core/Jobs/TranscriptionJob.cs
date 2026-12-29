@@ -61,9 +61,7 @@ public sealed record TranscriptionJob
     public TranscriptionJob ForTidiedVersion() => this with
     {
         StemSuffix = Tidying.TranscriptTidy.FileInfix,
-        Formats = Formats
-            .Where(id => !TranscriptFormats.TryGet(id, out var format) || !ReferenceEquals(format, TranscriptFormats.Rttm))
-            .ToList(),
+        Formats = FormatsWithoutRttm(),
     };
 
     /// <summary>
@@ -86,16 +84,15 @@ public sealed record TranscriptionJob
 
         if (failed.Any(failure => failure.Pass == OptInPass.Speakers))
         {
-            job = job with
-            {
-                Formats = Formats
-                    .Where(id => !TranscriptFormats.TryGet(id, out var format) || !ReferenceEquals(format, TranscriptFormats.Rttm))
-                    .ToList(),
-            };
+            job = job with { Formats = FormatsWithoutRttm() };
         }
 
         return job;
     }
+
+    private IReadOnlyList<string> FormatsWithoutRttm() =>
+        Formats.Where(id => !TranscriptFormats.TryGet(id, out var format) || !ReferenceEquals(format, TranscriptFormats.Rttm))
+            .ToList();
 }
 
 public sealed record JobResult
@@ -141,14 +138,6 @@ public sealed record JobResult
 /// </summary>
 /// <remarks>
 /// <para>
-/// The transcript is the product and the pass is a decoration of it, so a pass that fails for one
-/// file costs that file its decoration and nothing else. Until 2026-08-22 it cost the file: the
-/// labeller or the translator threw after the ASR pass had finished, the batch runner recorded the
-/// job as failed, and minutes of decode went unwritten — for a source the sidecar could not read,
-/// a segment refused for its length, or a sidecar that had died, in which case every remaining
-/// file paid its own decode before failing the same way. The words were unaffected by any of it.
-/// </para>
-/// <para>
 /// The failure is not swallowed. It comes back as a <see cref="PassFailure"/> whose sentence names
 /// the pass and the reason; the job carries it in <see cref="JobResult.FailedPasses"/>; and both
 /// surfaces say it where they say everything else — the command line on stderr and in its exit
@@ -157,18 +146,11 @@ public sealed record JobResult
 /// </remarks>
 public sealed record OptInPass(string Name, string Product)
 {
-    /// <summary>The speaker pass: <see cref="Product"/> is "speaker labels".</summary>
     public static OptInPass Speakers { get; } = new("Speaker labelling", "speaker labels");
 
-    /// <summary>The English pass: <see cref="Product"/> is "the English version".</summary>
     public static OptInPass Translation { get; } = new("Translation", "the English version");
 
-    /// <summary>
-    /// The tidy: <see cref="Product"/> is "the tidied version". A stage beside the recogniser
-    /// rather than a pass after it, but the policy is the same — a tidy that dies mid-file leaves
-    /// the transcript whole, on these terms, which is what the tandem decision (2026-09-01) named
-    /// as the construction's cost.
-    /// </summary>
+    /// <summary>Preserves the spoken transcript if the tidy stage fails.</summary>
     public static OptInPass Tidy { get; } = new("Tidying", "the tidied version");
 
     /// <summary>
@@ -220,11 +202,7 @@ public sealed record BatchProgress
 /// <summary>
 /// Runs a list of files one after another and keeps going when one of them fails.
 /// </summary>
-/// <remarks>
-/// Continue-on-error is the whole point: a queue of forty recordings that stops on the one
-/// corrupt mp3 has thrown away the other thirty-nine, and the user finds out an hour later.
-/// Failures are collected and reported per file.
-/// </remarks>
+/// <remarks>Failures are collected and reported per file while the queue continues.</remarks>
 public sealed class BatchTranscriptionRunner
 {
     private readonly Func<TranscriptionJob, IProgress<TranscriptionProgress>?, CancellationToken, Task<JobResult>> _run;

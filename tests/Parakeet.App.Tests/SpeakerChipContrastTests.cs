@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Avalonia.Media;
 
 namespace Parakeet.App.Tests;
 
@@ -45,8 +46,8 @@ public class SpeakerChipContrastTests
 
         foreach (var (index, background, _, foreground) in chips)
         {
-            var bg = tokens[background];
-            var fg = tokens[foreground];
+            var bg = ResolveBrush(background, tokens);
+            var fg = ResolveBrush(foreground, tokens);
             var ratio = Contrast(bg, fg);
 
             Assert.True(
@@ -66,10 +67,14 @@ public class SpeakerChipContrastTests
         // drawn straight onto the page, so they share a background and are separated by their border
         // alone — asserting on backgrounds alone reports that as a collision, which it is not. What
         // has to be unique is the pair.
-        var chips = ReadChips();
-        var appearances = chips.Select(chip => $"{chip.Background}/{chip.Border ?? "none"}").ToList();
+        var tokens = ReadTokens();
+        var appearances = ReadChips().Select(chip =>
+        {
+            (int R, int G, int B)? border = chip.Border is null ? null : ResolveBrush(chip.Border, tokens);
+            return (Fill: ResolveBrush(chip.Background, tokens), Border: border);
+        }).ToArray();
 
-        Assert.Equal(appearances.Count, appearances.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(appearances.Length, appearances.Distinct().Count());
     }
 
     /// <summary>
@@ -109,31 +114,33 @@ public class SpeakerChipContrastTests
     /// </remarks>
     private static List<(int Index, string Background, string? Border, string Foreground)> ReadChips()
     {
-        var xaml = File.ReadAllText(Path.Combine(ThemeDirectory, "Controls.axaml"));
+        var document = XDocument.Load(Path.Combine(ThemeDirectory, "Controls.axaml"));
 
         var backgrounds = new Dictionary<int, string>();
         var borders = new Dictionary<int, string?>();
         var foregrounds = new Dictionary<int, string>();
 
-        var blocks = Regex.Matches(
-            xaml,
-            """<Style Selector="Border\.speaker\.chip(?<n>\d+)(?<text>\s+TextBlock)?">(?<body>.*?)</Style>""",
-            RegexOptions.Singleline);
-
-        foreach (Match block in blocks)
+        foreach (var style in document.Descendants().Where(element => element.Name.LocalName == "Style"))
         {
+            var block = Regex.Match((string?)style.Attribute("Selector") ?? "",
+                @"^Border\.speaker\.chip(?<n>\d+)(?<text>\s+TextBlock)?$");
+            if (!block.Success)
+            {
+                continue;
+            }
+
             var index = int.Parse(block.Groups["n"].Value, CultureInfo.InvariantCulture);
-            var body = block.Groups["body"].Value;
 
             if (block.Groups["text"].Success)
             {
-                foregrounds[index] = Resource(body, "Foreground");
+                foregrounds.Add(index, ReadSetter(style, "Foreground")
+                    ?? throw new InvalidOperationException($"chip{index} does not set Foreground"));
                 continue;
             }
 
             // No Background setter means an outline chip, whose text sits on the page itself.
-            backgrounds[index] = TryResource(body, "Background") ?? "Ground";
-            borders[index] = TryResource(body, "BorderBrush");
+            backgrounds.Add(index, ReadSetter(style, "Background") ?? "{DynamicResource GroundBrush}");
+            borders.Add(index, ReadSetter(style, "BorderBrush"));
         }
 
         Assert.NotEmpty(backgrounds);
@@ -145,18 +152,24 @@ public class SpeakerChipContrastTests
             .ToList();
     }
 
-    private static string Resource(string body, string property) =>
-        TryResource(body, property)
-        ?? throw new InvalidOperationException($"no {property} setter found in a chip style block");
-
-    /// <summary>The token name behind <c>Value="{DynamicResource FooBrush}"</c>, without the suffix.</summary>
-    private static string? TryResource(string body, string property)
+    private static string? ReadSetter(XElement style, string property)
     {
-        var match = Regex.Match(
-            body,
-            $$"""<Setter\s+Property="{{property}}"\s+Value="\{DynamicResource\s+(?<brush>\w+)Brush\}"\s*/>""");
+        var setter = style.Elements(style.Name.Namespace + "Setter")
+            .SingleOrDefault(element => (string?)element.Attribute("Property") == property);
+        return setter is null ? null : (string?)setter.Attribute("Value")
+            ?? throw new InvalidOperationException($"Unsupported {property} setter at '{style.Attribute("Selector")}'");
+    }
 
-        return match.Success ? match.Groups["brush"].Value : null;
+    private static (int R, int G, int B) ResolveBrush(string value, Dictionary<string, (int R, int G, int B)> tokens)
+    {
+        var match = Regex.Match(value.Trim(), @"^\{(?:Dynamic|Static)Resource\s+(?<token>\w+)Brush\s*\}$");
+        if (match.Success)
+        {
+            return tokens[match.Groups["token"].Value];
+        }
+
+        Assert.True(Color.TryParse(value, out var color) && color.A == byte.MaxValue, $"Unsupported chip brush '{value}'");
+        return (color.R, color.G, color.B);
     }
 
     /// <summary>WCAG 2.1's contrast ratio, which is a ratio of relative luminances and not of hexes.</summary>
@@ -189,12 +202,7 @@ public class SpeakerChipContrastTests
     {
         get
         {
-            var directory = AppContext.BaseDirectory;
-            while (directory is not null && !File.Exists(Path.Combine(directory, "Uindosill.slnx")))
-            {
-                directory = Path.GetDirectoryName(directory);
-            }
-
+            var directory = TestPaths.FindRepositoryRoot();
             Assert.NotNull(directory);
             return Path.Combine(directory, "src", "Parakeet.App", "Theme");
         }

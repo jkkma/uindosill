@@ -24,9 +24,6 @@ internal static class MpvNativeLibrary
     /// <summary>Overrides the search, for a developer with the library somewhere else.</summary>
     internal const string DirectoryEnvironmentVariable = "UINDOSILL_MPV_NATIVE_DIR";
 
-    private static readonly object Gate = new();
-    private static bool _registered;
-
     /// <summary>The file the resolver loaded, for diagnostics; null until the first load.</summary>
     internal static string? LoadedPath { get; private set; }
 
@@ -65,19 +62,8 @@ internal static class MpvNativeLibrary
     /// Parakeet.App — transcribe.cpp's is on its own engine assembly. If a second native ever
     /// arrives in this assembly, this resolver grows a case rather than a sibling.
     /// </remarks>
-    internal static void RegisterResolver()
-    {
-        lock (Gate)
-        {
-            if (_registered)
-            {
-                return;
-            }
-
-            NativeLibrary.SetDllImportResolver(typeof(MpvNativeLibrary).Assembly, Resolve);
-            _registered = true;
-        }
-    }
+    internal static void RegisterResolver() =>
+        NativeLibrary.SetDllImportResolver(typeof(MpvNativeLibrary).Assembly, Resolve);
 
     private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
     {

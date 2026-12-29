@@ -89,6 +89,70 @@ internal static class Commands
         Help = "CPU threads for speech recognition. Defaults to the recommended count for this machine.",
     };
 
+    private static readonly OptionSpec OutputDirectory = new()
+    {
+        Name = "out",
+        Short = 'o',
+        TakesValue = true,
+        ValueName = "dir",
+        Help = "Output directory. Default: beside each input file.",
+    };
+
+    private static readonly OptionSpec DiariserModel = new()
+    {
+        Name = "model",
+        Short = 'm',
+        TakesValue = true,
+        ValueName = "id",
+        Help = "Catalogue id of the diarisation model. Defaults to the only installed diarisation model.",
+    };
+
+    private static readonly OptionSpec DiariserModelPath = new()
+    {
+        Name = "model-path",
+        TakesValue = true,
+        ValueName = "path",
+        Help = "Use a Nemotron 3 Diarization GGUF or a pyannote model directory containing config.yaml.",
+    };
+
+    private static readonly OptionSpec DiariserThreads = new()
+    {
+        Name = "threads",
+        Short = 't',
+        TakesValue = true,
+        ValueName = "n",
+        Help = "Inference threads. Defaults to the diariser's own setting.",
+    };
+
+    private static readonly OptionSpec DiariserBackend = new()
+    {
+        Name = "backend",
+        TakesValue = true,
+        ValueName = "name",
+        Help = DiariserBackendHelp,
+    };
+
+    private static readonly OptionSpec TranslatorBackendUnverified = new()
+    {
+        Name = "backend-unverified",
+        Help = "Allow a translator backend this project has not measured as faithful. For measuring " +
+               "one, not for using one: a backend that rewrites the output produces English no " +
+               "figure in this project describes.",
+    };
+
+    private static OptionSpec TranslatorBackend(string name, string unverifiedOption) => new()
+    {
+        Name = name,
+        TakesValue = true,
+        ValueName = "name",
+        Help = "Execution provider for the translator: cpu, cuda, webgpu or dml. Default: webgpu " +
+               "where it loads, then cuda, then cpu. This changes the English, not only the speed, " +
+               "measured on 32 FLEURS sentences at beam 6, webgpu returned the cpu's own " +
+               "translations on 32 of 32 at 1.30x the speed and cuda on 240 of 240. dml is refused " +
+               $"unless {unverifiedOption} is given: it matched on 0 of 32, its decoder " +
+               "falling into a repetition loop, at 21.5x slower.",
+    };
+
     public static readonly CommandSpec Transcribe = new()
     {
         Name = "transcribe",
@@ -105,14 +169,7 @@ internal static class Commands
                 ValueName = "id",
                 Help = $"Output format(s), comma separated or repeated: {string.Join(", ", TranscriptFormats.Ids)}. Default txt.",
             },
-            new OptionSpec
-            {
-                Name = "out",
-                Short = 'o',
-                TakesValue = true,
-                ValueName = "dir",
-                Help = "Output directory. Default: beside each input file.",
-            },
+            OutputDirectory,
             Model,
             ModelPath,
             Backend,
@@ -172,34 +229,10 @@ internal static class Commands
                        "least. Nothing merges if it already found this many or fewer, and a count above what it " +
                        "can tell apart is warned about before the audio is read.",
             },
-            new OptionSpec
-            {
-                Name = "speaker-model",
-                TakesValue = true,
-                ValueName = "id",
-                Help = "Catalogue id of the diarisation model. Defaults to the only installed diarisation model.",
-            },
-            new OptionSpec
-            {
-                Name = "speaker-model-path",
-                TakesValue = true,
-                ValueName = "path",
-                Help = "Use a Nemotron 3 Diarization GGUF or a pyannote model directory containing config.yaml.",
-            },
-            new OptionSpec
-            {
-                Name = "speaker-threads",
-                TakesValue = true,
-                ValueName = "n",
-                Help = "Inference threads. Defaults to the diariser's own setting.",
-            },
-            new OptionSpec
-            {
-                Name = "speaker-backend",
-                TakesValue = true,
-                ValueName = "name",
-                Help = DiariserBackendHelp,
-            },
+            DiariserModel with { Name = "speaker-model", Short = null },
+            DiariserModelPath with { Name = "speaker-model-path" },
+            DiariserThreads with { Name = "speaker-threads", Short = null },
+            DiariserBackend with { Name = "speaker-backend" },
             new OptionSpec
             {
                 Name = "translate",
@@ -229,25 +262,8 @@ internal static class Commands
                 ValueName = "n",
                 Help = "Intra-op threads for the translator. Default: whatever ONNX Runtime chooses.",
             },
-            new OptionSpec
-            {
-                Name = "translate-backend",
-                TakesValue = true,
-                ValueName = "name",
-                Help = "Execution provider for the translator: cpu, cuda, webgpu or dml. Default: webgpu " +
-                       "where it loads, then cuda, then cpu. This changes the English, not only the speed, " +
-                       "measured on 32 FLEURS sentences at beam 6, webgpu returned the cpu's own " +
-                       "translations on 32 of 32 at 1.30x the speed and cuda on 240 of 240. dml is refused " +
-                       "unless --translate-backend-unverified is given: it matched on 0 of 32, its decoder " +
-                       "falling into a repetition loop, at 21.5x slower.",
-            },
-            new OptionSpec
-            {
-                Name = "translate-backend-unverified",
-                Help = "Allow a translator backend this project has not measured as faithful. For measuring " +
-                       "one, not for using one: a backend that rewrites the output produces English no " +
-                       "figure in this project describes.",
-            },
+            TranslatorBackend("translate-backend", "--translate-backend-unverified"),
+            TranslatorBackendUnverified with { Name = "translate-backend-unverified" },
             new OptionSpec
             {
                 Name = "context-segments",
@@ -357,14 +373,7 @@ internal static class Commands
         Positionals = "<file> [file...]",
         Options =
         [
-            new OptionSpec
-            {
-                Name = "out",
-                Short = 'o',
-                TakesValue = true,
-                ValueName = "dir",
-                Help = "Output directory. Default: beside each input file.",
-            },
+            OutputDirectory,
             new OptionSpec
             {
                 Name = "id",
@@ -373,36 +382,10 @@ internal static class Commands
                 Help = "Name the output <name>.rttm and put <name> in the RTTM's file-id column, instead of deriving " +
                        "both from the input's name. One input file only.",
             },
-            new OptionSpec
-            {
-                Name = "model",
-                Short = 'm',
-                TakesValue = true,
-                ValueName = "id",
-                Help = "Catalogue id of the diarisation model. Defaults to the only installed diarisation model.",
-            },
-            new OptionSpec
-            {
-                Name = "model-path",
-                TakesValue = true,
-                ValueName = "path",
-                Help = "Use a Nemotron 3 Diarization GGUF or a pyannote model directory containing config.yaml.",
-            },
-            new OptionSpec
-            {
-                Name = "threads",
-                Short = 't',
-                TakesValue = true,
-                ValueName = "n",
-                Help = "Inference threads. Defaults to the diariser's own setting.",
-            },
-            new OptionSpec
-            {
-                Name = "backend",
-                TakesValue = true,
-                ValueName = "name",
-                Help = DiariserBackendHelp,
-            },
+            DiariserModel,
+            DiariserModelPath,
+            DiariserThreads,
+            DiariserBackend,
             new OptionSpec
             {
                 Name = "speaker-count",
@@ -433,14 +416,7 @@ internal static class Commands
         Positionals = "<file> [file...]",
         Options =
         [
-            new OptionSpec
-            {
-                Name = "out",
-                Short = 'o',
-                TakesValue = true,
-                ValueName = "dir",
-                Help = "Output directory. Default: beside each input file.",
-            },
+            OutputDirectory,
             new OptionSpec
             {
                 Name = "id",
@@ -473,25 +449,8 @@ internal static class Commands
                 ValueName = "n",
                 Help = "Intra-op threads for the ONNX sessions. Default: whatever ONNX Runtime chooses.",
             },
-            new OptionSpec
-            {
-                Name = "backend",
-                TakesValue = true,
-                ValueName = "name",
-                Help = "Execution provider for the translator: cpu, cuda, webgpu or dml. Default: webgpu " +
-                       "where it loads, then cuda, then cpu. This changes the English, not only the speed, " +
-                       "measured on 32 FLEURS sentences at beam 6, webgpu returned the cpu's own " +
-                       "translations on 32 of 32 at 1.30x the speed and cuda on 240 of 240. dml is refused " +
-                       "unless --backend-unverified is given: it matched on 0 of 32, its decoder " +
-                       "falling into a repetition loop, at 21.5x slower.",
-            },
-            new OptionSpec
-            {
-                Name = "backend-unverified",
-                Help = "Allow a translator backend this project has not measured as faithful. For measuring " +
-                       "one, not for using one: a backend that rewrites the output produces English no " +
-                       "figure in this project describes.",
-            },
+            TranslatorBackend("backend", "--backend-unverified"),
+            TranslatorBackendUnverified,
             Fake,
             Help,
         ],

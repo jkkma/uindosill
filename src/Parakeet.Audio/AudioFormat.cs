@@ -89,10 +89,10 @@ public static class AudioFormatSniffer
             return AudioContainer.Unknown;
         }
 
-        if (Matches(header, "RIFF") || Matches(header, "RF64") || Matches(header, "BW64"))
+        if (header.StartsWith("RIFF"u8) || header.StartsWith("RF64"u8) || header.StartsWith("BW64"u8))
         {
             // RIFF also carries AVI and other payloads; the WAVE tag at offset 8 is the check.
-            if (header.Length >= 12 && Matches(header[8..], "WAVE"))
+            if (header.Length >= 12 && header[8..].StartsWith("WAVE"u8))
             {
                 return AudioContainer.Wav;
             }
@@ -100,23 +100,23 @@ public static class AudioFormatSniffer
             return header.Length >= 12 ? AudioContainer.Unknown : AudioContainer.Wav;
         }
 
-        if (Matches(header, "fLaC"))
+        if (header.StartsWith("fLaC"u8))
         {
             return AudioContainer.Flac;
         }
 
-        if (Matches(header, "OggS"))
+        if (header.StartsWith("OggS"u8))
         {
             return AudioContainer.Ogg;
         }
 
-        if (Matches(header, "FORM") && header.Length >= 12
-            && (Matches(header[8..], "AIFF") || Matches(header[8..], "AIFC")))
+        if (header.StartsWith("FORM"u8) && header.Length >= 12
+            && (header[8..].StartsWith("AIFF"u8) || header[8..].StartsWith("AIFC"u8)))
         {
             return AudioContainer.Aiff;
         }
 
-        if (header.Length >= 8 && Matches(header[4..], "ftyp"))
+        if (header.Length >= 8 && header[4..].StartsWith("ftyp"u8))
         {
             return AudioContainer.Mp4;
         }
@@ -131,17 +131,17 @@ public static class AudioFormatSniffer
             return AudioContainer.Asf;
         }
 
-        if (Matches(header, "ID3"))
+        if (header.StartsWith("ID3"u8))
         {
             return AudioContainer.Mp3;
         }
 
-        if (Matches(header, "ADIF"))
+        if (header.StartsWith("ADIF"u8))
         {
             return AudioContainer.Aac;
         }
 
-        if (header.Length >= 2 && header[0] == 0xFF)
+        if (header[0] == 0xFF)
         {
             // 12 sync bits then the layer field: MPEG audio layers I–III are mp3-ish, and layer
             // bits of zero under a full 0xFFF sync are ADTS AAC. That is four second bytes, not
@@ -149,11 +149,6 @@ public static class AudioFormatSniffer
             // of the 0xF1/0xF9 this read until 2026-08-29, and a protected stream classified by
             // the 0xE0 catch-all below was reported as a renamed mp3 that never was.
             var second = header[1];
-            if ((second & 0xF6) is 0xF0 or 0xF2 or 0xF4 or 0xF6 && (second & 0x06) != 0x00)
-            {
-                return AudioContainer.Mp3;
-            }
-
             if ((second & 0xF6) == 0xF0)
             {
                 return AudioContainer.Aac;
@@ -181,24 +176,6 @@ public static class AudioFormatSniffer
         ".wma" or ".asf" or ".wmv" => AudioContainer.Asf,
         _ => AudioContainer.Unknown,
     };
-
-    private static bool Matches(ReadOnlySpan<byte> header, string ascii)
-    {
-        if (header.Length < ascii.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < ascii.Length; i++)
-        {
-            if (header[i] != (byte)ascii[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 
     internal static string FourCc(ReadOnlySpan<byte> value) => Encoding.ASCII.GetString(value);
 }

@@ -13,6 +13,7 @@ namespace Parakeet.Cli.Tests;
 /// window's first-run default — <see cref="TranscribeNativeLibrary.PreferredBackend"/> — so an install
 /// cannot disagree with itself about which tier it runs.
 /// </remarks>
+[Collection("environment")]
 public class BackendDefaultTests
 {
     [Theory]
@@ -43,10 +44,25 @@ public class BackendDefaultTests
         Assert.Equal(EngineFactory.DefaultBackend(), EngineFactory.ParseBackend(value));
 
     [Fact]
-    public void TheDefaultIsTheSameRuleTheWindowUses() =>
-        // Not "both happen to say Vulkan on this machine" — the same function. Two copies of this
-        // rule is one install answering the question two ways depending on which front end asked.
-        Assert.Equal(TranscribeNativeLibrary.PreferredBackendOnDisk(), EngineFactory.DefaultBackend());
+    public void TheCliAndDiskDefaultsFollowTheAvailableBackend() =>
+        WithNativeDirectory(directory =>
+        {
+            CheckDefaults(ComputeBackend.Vulkan);
+            AddNativeFile(directory, "transcribe");
+            CheckDefaults(ComputeBackend.Cpu);
+            AddNativeFile(directory, "ggml-vulkan");
+            CheckDefaults(ComputeBackend.Vulkan);
+            AddNativeFile(directory, "ggml-cuda");
+            CheckDefaults(ComputeBackend.Cuda);
+
+            static void CheckDefaults(ComputeBackend expected)
+            {
+                Assert.Equal(expected, TranscribeNativeLibrary.PreferredBackendOnDisk());
+                Assert.Equal(expected, EngineFactory.DefaultBackend());
+                Assert.Equal(expected, EngineFactory.ParseBackend(null));
+                Assert.Equal(expected, new EngineRequest().Backend);
+            }
+        });
 
     [Fact]
     public void TheRequestRecordDefaultsToTheSameThingToo() =>
@@ -58,14 +74,12 @@ public class BackendDefaultTests
     public void AFlatNativeDirectoryDeterminesTheDefaultUnlessTheBackendWasNamed()
     {
         var directory = Directory.CreateTempSubdirectory("uindosill-native-override-");
-        var extension = OperatingSystem.IsWindows() ? ".dll" : OperatingSystem.IsMacOS() ? ".dylib" : ".so";
-        var prefix = OperatingSystem.IsWindows() ? "" : "lib";
         try
         {
-            File.WriteAllBytes(Path.Combine(directory.FullName, prefix + "transcribe" + extension), []);
+            AddNativeFile(directory, "transcribe");
             Assert.Equal(ComputeBackend.Cpu, EngineFactory.ParseBackend(value: null, directory.FullName));
 
-            File.WriteAllBytes(Path.Combine(directory.FullName, prefix + "ggml-cuda" + extension), []);
+            AddNativeFile(directory, "ggml-cuda");
             Assert.Equal(ComputeBackend.Cuda, EngineFactory.ParseBackend(value: null, directory.FullName));
             Assert.Equal(ComputeBackend.Cpu, EngineFactory.ParseBackend("cpu", directory.FullName));
         }
@@ -98,14 +112,42 @@ public class BackendDefaultTests
         Assert.Equal(ComputeBackend.Cpu, TranscribeNativeLibrary.PreferredBackend([ComputeBackend.Cpu]));
 
     [Fact]
-    public void TheProbeReportsOnlyWhatIsOnDisk()
-    {
-        // Whatever the test host has beside it, the answer has to be a subset of the three real
-        // tiers and never invent one. The suite runs with no natives vendored, so in CI this is
-        // empty; asserting the shape rather than the content is what keeps it true either way.
-        var present = TranscribeNativeLibrary.BackendsPresentOnDisk();
+    public void TheProbeReportsOnlyWhatIsOnDisk() =>
+        WithNativeDirectory(directory =>
+        {
+            Assert.Empty(TranscribeNativeLibrary.BackendsPresentOnDisk());
+            AddNativeFile(directory, "ggml-vulkan");
+            Assert.Empty(TranscribeNativeLibrary.BackendsPresentOnDisk());
+            AddNativeFile(directory, "transcribe");
+            Assert.Equal([ComputeBackend.Cpu, ComputeBackend.Vulkan], TranscribeNativeLibrary.BackendsPresentOnDisk());
+            AddNativeFile(directory, "ggml-cuda");
+            AddNativeFile(directory, "ggml-directml");
+            AddNativeFile(directory, "ggml-webgpu");
+            Assert.Equal([ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda],
+                TranscribeNativeLibrary.BackendsPresentOnDisk());
+        });
 
-        Assert.All(present, backend => Assert.Contains(backend, Enum.GetValues<ComputeBackend>()));
-        Assert.Equal(present.Distinct().Count(), present.Count);
+    private static void WithNativeDirectory(Action<DirectoryInfo> check)
+    {
+        const string variable = TranscribeNativeLibrary.DirectoryEnvironmentVariable;
+        var previous = Environment.GetEnvironmentVariable(variable);
+        var directory = Directory.CreateTempSubdirectory("uindosill-native-override-");
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, directory.FullName);
+            check(directory);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, previous);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static void AddNativeFile(DirectoryInfo directory, string name)
+    {
+        var filename = OperatingSystem.IsWindows() ? name + ".dll"
+            : OperatingSystem.IsMacOS() ? $"lib{name}.dylib" : $"lib{name}.so";
+        File.WriteAllBytes(Path.Combine(directory.FullName, filename), []);
     }
 }

@@ -80,11 +80,7 @@ public class LinkTests
     [Fact]
     public void ABuildWithNoDownloaderSaysSoRatherThanOfferingADeadBox()
     {
-        var (viewModel, fetcher, _) = Create();
-        fetcher.IsAvailable = false;
-
-        // Re-made, because availability is asked at construction the way every other opt-in in
-        // this window asks it.
+        var fetcher = new FakeMediaUrlFetcher { IsAvailable = false };
         var (unavailable, _, _) = Create(fetcher);
 
         Assert.False(unavailable.CanAddUrl);

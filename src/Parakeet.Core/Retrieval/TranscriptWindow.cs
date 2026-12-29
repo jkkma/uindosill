@@ -24,7 +24,7 @@ public sealed record TranscriptWindow
     /// <summary>The last segment's end.</summary>
     public required TimeSpan End { get; init; }
 
-    /// <summary>The run's non-empty segment texts, trimmed, one space between them.</summary>
+    /// <summary>Trimmed non-empty segment texts, with speaker labels where they change.</summary>
     public required string Text { get; init; }
 
     // Keep prompt/citation text exactly as rendered. Synthetic diarisation labels carry
@@ -112,9 +112,7 @@ public static class TranscriptWindowBuilder
             throw new ArgumentException("Stride must be positive and no longer than the window.", nameof(options));
         }
 
-        // A segment belongs to every window whose time span holds its midpoint, so at half
-        // overlap each one appears in two windows and a question landing near a window edge
-        // still finds its context whole in the neighbour.
+        // Midpoint ownership gives a segment context in overlapping windows when both contain its midpoint.
         var midpoints = new List<(int Id, TimeSpan Midpoint)>();
         var last = TimeSpan.Zero;
         var inTimeOrder = true;
@@ -253,10 +251,7 @@ public static class TranscriptWindowBuilder
     /// </summary>
     /// <remarks>
     /// A labelled segment opens with its speaker — <c>Speaker 1: …</c>, or the reader's name
-    /// where the document carries one — written once per turn, not once per segment. The
-    /// maintainer's decision of 2026-08-30, reversing 2026-08-24's: the model may now say who
-    /// said a thing, so the evidence has to say it first. An unlabelled transcript renders
-    /// byte-identically to what it always did. Rendering and quote checks use the same word
+    /// where the document carries one, once per turn. Rendering and quote checks use the same word
     /// boundaries when a segment contains different voices. Unattributed speech in a labelled
     /// run is marked so it cannot look like a continuation of the previous speaker.
     /// </remarks>

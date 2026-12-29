@@ -4,10 +4,9 @@ using Avalonia.VisualTree;
 using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
-using Parakeet.Audio;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Tidying;
+using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
 
@@ -17,38 +16,10 @@ namespace Parakeet.App.Tests;
 /// </summary>
 public class TidyTests
 {
-    private static (MainWindowViewModel Main, TranscribeViewModel ViewModel, string Directory) Create(FakeTidierOptions? tidier = null)
-    {
-        var directory = TestTemp.NewDirectory("uindosill-tidy");
-        var main = new MainWindowViewModel(
-            new FakeEngineProvider(tidier: tidier), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        main.Transcribe.OutputDirectory = directory;
+    private static (MainWindowViewModel Main, TranscribeViewModel ViewModel, string Directory) Create(FakeTidierOptions? tidier = null) =>
+        TranscribeTestFixture.Create("uindosill-tidy", () => new FakeEngineProvider(tidier: tidier));
 
-        main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor })
-            .GetAwaiter().GetResult();
-
-        return (main, main.Transcribe, directory);
-    }
-
-    private static string WriteWav(string directory, string name)
-    {
-        var path = Path.Combine(directory, name);
-        var samples = new float[16_000 * 4];
-        var random = new Random(5);
-
-        for (var i = 0; i < samples.Length; i++)
-        {
-            var second = i / 16_000.0;
-            samples[i] = second is > 0.5 and < 3.2
-                ? (float)(0.5 * Math.Sin(2 * Math.PI * 200 * i / 16_000.0))
-                : (float)(random.NextDouble() * 0.001 - 0.0005);
-        }
-
-        WavWriter.WriteFile(path, samples, 16_000);
-        return path;
-    }
-
-    private static void Select(TranscribeViewModel viewModel, params string[] ids)
+    internal static void Select(TranscribeViewModel viewModel, params string[] ids)
     {
         foreach (var format in viewModel.Formats)
         {
@@ -64,7 +35,7 @@ public class TidyTests
         Assert.True(viewModel.CanTidy);        // the fake provider has a tidier
         Assert.Null(viewModel.TidyHint);
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
 
         // Off: one transcript, nothing to switch to.
@@ -96,7 +67,11 @@ public class TidyTests
         // no line on a finished row is still waiting for its tidy.
         Assert.NotEmpty(job.Lines);
         Assert.Equal(job.Lines.Count, job.TidiedLines.Count);
-        Assert.Equal(job.Lines[0].HasWordTimings, job.TidiedLines[0].HasWordTimings);
+        Assert.All(job.Lines, line => Assert.True(line.HasWordTimings));
+        Assert.All(job.TidiedLines, line => Assert.True(line.HasWordTimings));
+        var spokenTimings = job.Document.Segments.SelectMany(segment => segment.Words).Select(word => (word.Start, word.End)).ToArray();
+        Assert.NotEmpty(spokenTimings);
+        Assert.Equal(spokenTimings, job.TidiedDocument.Segments.SelectMany(segment => segment.Words).Select(word => (word.Start, word.End)));
         Assert.All(job.Lines, line => Assert.False(line.IsProvisional));
         Assert.All(job.TidiedLines, line => Assert.False(line.IsProvisional));
 
@@ -112,7 +87,7 @@ public class TidyTests
     public async Task ATidiedExportWritesTheTidiedVersionBesideThePlainFilesNeverOverThem()
     {
         var (_, viewModel, directory) = Create();
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt", "vtt-words", "json");
 
         await viewModel.StartCommand.ExecuteAsync(null);
@@ -139,7 +114,9 @@ public class TidyTests
 
         // The word-timed file is written for the tidied version too — its words carry the
         // spoken words' times — and the JSON names the model that tidied it.
-        Assert.True(File.Exists(Path.Combine(directory, "a.tidy.words.vtt")));
+        var wordCues = await File.ReadAllTextAsync(Path.Combine(directory, "a.tidy.words.vtt"));
+        Assert.Contains("<c>The</c>", wordCues, StringComparison.Ordinal);
+        Assert.Matches(@"<\d\d:\d\d:\d\d\.\d{3}>", wordCues);
         Assert.Contains("\"tidyModel\": \"fake-tidier\"", await File.ReadAllTextAsync(Path.Combine(directory, "a.tidy.json")), StringComparison.Ordinal);
 
         // Untouched, rather than overwritten with the tidied text under its old name.
@@ -150,7 +127,7 @@ public class TidyTests
     public async Task ATidierThatCannotLoadStopsTheBatchBeforeAnyFileIsDecoded()
     {
         var (_, viewModel, directory) = Create(new FakeTidierOptions { FailOnLoad = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
         viewModel.TidyUpTranscript = true;
 
@@ -165,7 +142,7 @@ public class TidyTests
     public async Task ATidierThatFailsOnAFileLeavesTheTranscriptWholeWithNoTidiedPane()
     {
         var (_, viewModel, directory) = Create(new FakeTidierOptions { FailOnTidy = true });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
         viewModel.TidyUpTranscript = true;
 
@@ -200,7 +177,7 @@ public class TidyTests
         // kept as spoken, the tidied pane exists and reads as the spoken one, and the row counts
         // the refusals.
         var (_, viewModel, directory) = Create(new FakeTidierOptions { Insert = "Well," });
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
         viewModel.TidyUpTranscript = true;
 
@@ -208,7 +185,7 @@ public class TidyTests
 
         var row = viewModel.Jobs[0];
         Assert.Equal(JobState.Completed, row.State);
-        Assert.Empty(row.FailedPassesOrEmpty());
+        Assert.DoesNotContain("without", row.Status, StringComparison.Ordinal);
         Assert.True(row.HasTidy);
         Assert.Equal(row.Transcript, row.TidiedTranscript);
         Assert.DoesNotContain("Well,", row.TidiedTranscript, StringComparison.Ordinal);
@@ -222,11 +199,11 @@ public class TidyTests
         var (_, viewModel, directory) = Create();
         Select(viewModel, "txt");
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         viewModel.TidyUpTranscript = true;
         await viewModel.StartCommand.ExecuteAsync(null);
 
-        viewModel.AddFiles([WriteWav(directory, "b.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "b.wav")]);
         viewModel.TidyUpTranscript = false;
         await viewModel.StartCommand.ExecuteAsync(null);
 
@@ -258,18 +235,20 @@ public class TidyTests
         var (main, viewModel, directory) = Create();
         var window = new MainWindow { DataContext = main };
         window.Show();
+        window.UpdateLayout();
 
-        var optIn = window.FindControl<CheckBox>("TidyUpTranscript");
-        Assert.NotNull(optIn);
-        Assert.True(optIn!.IsEnabled);
+        var optIn = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(), box => box.Name == "TidyUpTranscript");
+        Assert.True(optIn.IsEffectivelyVisible && optIn.IsEffectivelyEnabled);
+        Assert.False(optIn.IsChecked);
 
         var switcher = window.FindControl<Border>("TranscriptPaneSwitcher")!;
         var tidiedPill = window.FindControl<RadioButton>("PaneTidied")!;
         Assert.False(switcher.IsVisible);
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         Select(viewModel, "txt");
-        viewModel.TidyUpTranscript = true;
+        optIn.IsChecked = true;
+        Assert.True(viewModel.TidyUpTranscript);
         await viewModel.StartCommand.ExecuteAsync(null);
         viewModel.SelectedJob = viewModel.Jobs[0];
 
@@ -278,10 +257,14 @@ public class TidyTests
         Assert.False(window.FindControl<RadioButton>("PaneEnglish")!.IsVisible);
 
         // And the Ask tab, which asks over the tidied pane, is put on it once.
+        main.SelectedTab = 4;
         main.Ask.SelectedRecording = viewModel.Jobs[0];
+        window.UpdateLayout();
         Assert.True(main.Ask.CanShowTidy);
         Assert.True(main.Ask.CanShowPanes);
-        Assert.NotNull(window.FindControl<RadioButton>("AskPaneTidied"));
+        var askPill = Assert.Single(window.GetVisualDescendants().OfType<RadioButton>(), pill => pill.Name == "AskPaneTidied");
+        Assert.True(askPill.IsEffectivelyVisible);
+        Assert.True(askPill.IsChecked);
 
         window.Close();
     }
@@ -303,7 +286,7 @@ public class TidyTests
         var window = new MainWindow { DataContext = main };
         window.Show();
 
-        viewModel.AddFiles([WriteWav(directory, "a.wav")]);
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
         viewModel.TidyUpTranscript = true;
         await viewModel.StartCommand.ExecuteAsync(null);
         window.UpdateLayout();
@@ -317,11 +300,4 @@ public class TidyTests
 
         window.Close();
     }
-}
-
-internal static class JobViewModelTestExtensions
-{
-    /// <summary>The passes the row says it is missing, read off its status: none when it does not say "without".</summary>
-    public static IEnumerable<string> FailedPassesOrEmpty(this JobViewModel row) =>
-        row.Status.Contains("without", StringComparison.Ordinal) ? [row.Status] : [];
 }

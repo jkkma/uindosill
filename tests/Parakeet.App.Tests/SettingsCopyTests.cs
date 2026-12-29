@@ -51,45 +51,32 @@ public class SettingsCopyTests
         // Both halves: the pill switcher swaps the pages, and a page that is not current has never
         // been measured, so an over-long line on Advanced would hide behind General.
         var offenders = new List<string>();
-        var examined = 0;
+        var pages = Assert.Single(window.GetVisualDescendants().OfType<TabControl>(),
+            control => control.Name == "SettingsSubTabs");
+        var panes = pages.Items.OfType<TabItem>().Select(item => Assert.IsType<ScrollViewer>(item.Content)).ToArray();
+        Assert.Equal(2, panes.Length);
 
         foreach (var index in new[] { 0, 1 })
         {
-            var pages = window.GetVisualDescendants().OfType<TabControl>()
-                .FirstOrDefault(control => control.Name == "SettingsSubTabs");
-            if (pages is null)
-            {
-                continue;
-            }
-
             pages.SelectedIndex = index;
             window.UpdateLayout();
+            var pane = Assert.Single(window.GetVisualDescendants().OfType<ScrollViewer>(), panes.Contains);
+            Assert.Same(panes[index], pane);
 
-            foreach (var block in window.GetVisualDescendants().OfType<TextBlock>())
+            var descriptions = pane.GetVisualDescendants().OfType<TextBlock>().Where(block =>
+                block.IsEffectivelyVisible && block.TextWrapping != TextWrapping.NoWrap
+                && !string.IsNullOrWhiteSpace(block.Text)).ToArray();
+            Assert.NotEmpty(descriptions);
+            foreach (var block in descriptions)
             {
-                // The explanations are the wrapped ones. A label, a heading or a value does not
-                // wrap and is not what this rule is about.
-                if (block.TextWrapping == TextWrapping.NoWrap || string.IsNullOrWhiteSpace(block.Text))
-                {
-                    continue;
-                }
-
-                examined++;
-
                 var drawn = block.TextLayout.TextLines.Count;
                 if (drawn > MostLines)
                 {
-                    offenders.Add($"{drawn} lines: {block.Text[..Math.Min(70, block.Text.Length)]}…");
+                    var text = block.Text!;
+                    offenders.Add($"{drawn} lines: {text[..Math.Min(70, text.Length)]}…");
                 }
             }
         }
-
-        // **A rule that inspects nothing passes.** If the page stops being reachable from here —
-        // a renamed TabControl, a switcher that no longer swaps these two — every description on
-        // it could grow to a page and this test would still be green, which is the failure mode it
-        // exists to prevent. The number only has to be low enough not to be brittle and high
-        // enough to prove the page was found.
-        Assert.True(examined >= 8, $"only {examined} wrapped descriptions were found on Settings");
 
         Assert.True(
             offenders.Count == 0,

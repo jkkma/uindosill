@@ -60,12 +60,7 @@ public sealed record WavFormat
 /// 32- and 64-bit float, and WAVE_FORMAT_EXTENSIBLE.
 /// </summary>
 /// <remarks>
-/// <para>
-/// No ASR library in this space reads audio files — sherpa-onnx exports over a hundred types
-/// and not one of them decodes audio — so the decoding layer is ours to own. This half of it
-/// is deliberately dependency-free and platform-free: it runs in CI on Linux, which is what
-/// makes the format edge cases testable at all.
-/// </para>
+/// <para>The managed reader runs on every supported platform.</para>
 /// <para>
 /// Multi-channel input is downmixed to mono by averaging. Averaging can cancel material that
 /// is out of phase between channels; the alternative — silently transcribing only the left
@@ -196,9 +191,6 @@ public sealed class WavAudioSource : IAudioSource
 
                     dataOffset = chunkStart;
                     dataLength = size;
-                    break;
-
-                default:
                     break;
             }
 

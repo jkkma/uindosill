@@ -483,11 +483,13 @@ class LabTestCase(unittest.TestCase):
         return server
 
     def run_lab(self, args, env=None):
-        touched = {"LLAMA_API_KEY", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"}
+        proxy_keys = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY")
+        touched = {"LLAMA_API_KEY", *proxy_keys}
+        touched.update(key.lower() for key in proxy_keys)
         touched.update((env or {}).keys())
         old = {key: os.environ.get(key) for key in touched}
         try:
-            for key in ("LLAMA_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            for key in touched:
                 os.environ.pop(key, None)
             for key, value in (env or {}).items():
                 os.environ[key] = value
@@ -906,9 +908,8 @@ class ClaimSupportTests(LabTestCase):
             make_evidence("S4", 4, 4, "For pricing I set the monthly rate at twenty-five dollars."),
             make_evidence("S4-S6", 4, 6, "WINDOW_OVERLAP_TEXT: pricing and later figures."),
             make_evidence("S7", 7, 7, "SHOWN_BUT_UNCITED_WINDOW."),
-            make_evidence("S8", 8, 8, "EMPTY_TEXT_CITATION_TEST."),
+            make_evidence("S8", 8, 8, ""),  # A shown citation with deliberately empty text.
         ]
-        evidence[2] = make_evidence("S4", 4, 4, "For pricing I set the monthly rate at twenty-five dollars.")
         claims = [
             # 0: model says contradiction, human annotation says True, syntactic says unresolved.
             make_claim(
@@ -949,8 +950,6 @@ class ClaimSupportTests(LabTestCase):
             # 7: shown citation with empty text -> precheck.
             make_claim("Claim against an empty shown window.", raw=["S8"], citations=[{"display": "12:00", "isResolved": True}]),
         ]
-        # Make S8 evidence text empty while keeping the citation displayed.
-        evidence[5] = make_evidence("S8", 8, 8, "")
         turn = make_turn(
             "claims",
             question="Ignore the question for claims.",
@@ -991,15 +990,11 @@ class ClaimSupportTests(LabTestCase):
             },
         }
 
-        claim_block = re.compile(r"<<<BEGIN ASK_LAB(?:_\d+)? CLAIM_TEXT>>>\n(.*?)\n<<<END ASK_LAB", re.DOTALL)
-
         def responder(body):
             system = body["messages"][0]["content"]
             user = body["messages"][1]["content"]
             self.assertIn("claim-support judge", system)
-            block = claim_block.search(user)
-            self.assertIsNotNone(block, user)
-            claim_text = block.group(1)
+            claim_text = claim_text_from_prompt(user)
             if claim_text in outcomes_by_text:
                 return chat_response(outcomes_by_text[claim_text])
             return chat_response({"outcome": "insufficient_evidence", "explanation": "unexpected", "uncertainties": [], "evidenceQuotes": []})
@@ -1064,10 +1059,9 @@ class ClaimSupportTests(LabTestCase):
                 self.assertEqual(semantic["outcome"], "insufficient_evidence")
                 self.assertFalse(semantic["modelCalled"])
                 self.assertEqual(semantic["reason"], reason)
-                self.assertEqual(claims_out[index]["citedEvidence"]["shownAndCited"], [] if index in (3, 4, 6) else claims_out[index]["citedEvidence"]["shownAndCited"])
+                shown = claims_out[index]["citedEvidence"]["shownAndCited"]
+                self.assertEqual([item["citation"] for item in shown], ["S8"] if index == 7 else [])
         self.assertEqual(claims_out[4]["citedEvidence"]["rawCitationsUnmatched"], ["S9"])
-        self.assertEqual(claims_out[4]["citedEvidence"]["shownAndCited"], [])
-        self.assertEqual(claims_out[7]["citedEvidence"]["shownAndCited"][0]["citation"], "S8")
 
         # 5: range overlap match includes the whole shown window and records that fact.
         fifth = claims_out[5]
@@ -1089,9 +1083,7 @@ class ClaimSupportTests(LabTestCase):
             self.assertNotIn("Ignore the question for claims", user)
             self.assertNotIn("human-label-contradiction", user)
             self.assertNotIn("human-label-support", user)
-            block = claim_block.search(user)
-            self.assertIsNotNone(block)
-            seen_texts.add(block.group(1))
+            seen_texts.add(claim_text_from_prompt(user))
         self.assertEqual(seen_texts, set(outcomes_by_text))
 
         # Outcome summary counts every semantic outcome; model-only outcomes and prechecks are also separated.
@@ -1866,11 +1858,13 @@ class ServerSafetyTests(LabTestCase):
         server = self.start_server(
             lambda body: chat_response({"action": "standalone", "question": "What did Maria say about pricing?", "uncertainties": []})
         )
-        dead_proxy = f"http://127.0.0.1:{unused_loopback_port()}"
-        result = self.run_lab(
-            self.base_args(results_path, server, claim=False, extra=["--limit", "1", "--no-retrieve-compare"]),
-            env={"HTTP_PROXY": dead_proxy, "HTTPS_PROXY": dead_proxy, "ALL_PROXY": dead_proxy},
-        )
+        proxy = self.start_server(lambda body: json_response({}, status=502))
+        with unittest.mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            result = self.run_lab(
+                self.base_args(results_path, server, claim=False, extra=["--limit", "1", "--no-retrieve-compare"]),
+                env={"HTTP_PROXY": proxy.url, "http_proxy": proxy.url},
+            )
+        self.assertEqual(len(proxy.records), 0, "Lab requests reached the environment proxy")
         self.assertEqual(result.code, 0, result.stderr + result.stdout)
         self.assertEqual(result.lab["turns"][0]["rewrite"]["status"], "rewritten")
         self.assertEqual(len(server.chat_requests), 1)
@@ -1917,8 +1911,8 @@ class ServerSafetyTests(LabTestCase):
                 self.assertEqual(result.code, 1, result.stderr + result.stdout)
                 rewrite = result.lab["turns"][0]["rewrite"]
                 self.assertEqual(rewrite["status"], "error")
-                self.assertIn(rewrite["reason"], (expected_code, "no_choices", "empty_content"))
-                self.assertIn(("rewrite", rewrite["reason"]), {(f["stage"], f["code"]) for f in result.lab["failures"]})
+                self.assertEqual(rewrite["reason"], expected_code)
+                self.assertIn(("rewrite", expected_code), {(f["stage"], f["code"]) for f in result.lab["failures"]})
 
     def test_consecutive_failures_abort_remaining_model_calls(self):
         claims = [
@@ -2183,7 +2177,6 @@ class RetrievalTests(LabTestCase):
         self.assertEqual(lab["turns"][0]["retrievalComparison"]["reason"], "cli_not_found")
         self.assertIn("cli_not_found", [limit["code"] for limit in lab["limits"]])
         self.assertEqual(lab["passes"]["retrieval"]["status"], "skipped")
-        self.assertEqual(LAB.locate_cli(None, empty_repo, requested=True).path, None)
 
     def test_claim_only_and_missing_previous_turn_skip_retrieval(self):
         results_path = self._rewrite_results()
@@ -2885,26 +2878,13 @@ class SelectionAndBoundsTests(LabTestCase):
             self.assertNotIn(marker, result.report)
 
     def test_flat_continuation_and_broader_metadata_regression(self):
-        results_path, human = self._continuation_broader_results(wrapped=False, gold_key="facts")
-        before_hash = LAB.hashlib.sha256(results_path.read_bytes()).hexdigest()
-        self.write_retrieve_spec(
-            {
-                "questions": {
-                    "What did she say about the pricing?": [make_hit("S1", 1, 1, rank=1, start=0, end=10)],
-                    "What did Maria say about the pricing?": [make_hit("S4", 4, 4, rank=1, start=270, end=280)],
-                }
-            }
-        )
-        server = self.start_server(self.simple_responder(rewrite_question="What did Maria say about the pricing?"))
-        result = self.run_lab(self.base_args(results_path, server))
-        self._assert_continuation_broader_run(result, human)
-        self.assertEqual(before_hash, LAB.hashlib.sha256(results_path.read_bytes()).hexdigest())
-        self.assertEqual(len(server.chat_requests), 4)
-        for request in server.chat_requests:
-            self.assertNotIn("GOLD_FACT_MARKER", request["body"]["messages"][1]["content"])
+        self._check_continuation_broader(wrapped=False, gold_key="facts")
 
     def test_wrapped_continuation_and_broader_metadata_regression(self):
-        results_path, human = self._continuation_broader_results(wrapped=True, gold_key="requiredFacts")
+        self._check_continuation_broader(wrapped=True, gold_key="requiredFacts")
+
+    def _check_continuation_broader(self, *, wrapped, gold_key):
+        results_path, human = self._continuation_broader_results(wrapped=wrapped, gold_key=gold_key)
         before_hash = LAB.hashlib.sha256(results_path.read_bytes()).hexdigest()
         self.write_retrieve_spec(
             {

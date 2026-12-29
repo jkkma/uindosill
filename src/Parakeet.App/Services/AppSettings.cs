@@ -24,35 +24,16 @@ public enum AskModePreference
 /// How many retrieved windows the retrieval tier hands the model — the dominant term in how long
 /// an answer takes, and the one dial where speed is bought with something other than precision.
 /// </summary>
-/// <remarks>
-/// <para>
-/// <b>Measured 2026-08-27 on the second machine</b>, the 26B-A4B at UD-IQ4_XS with its drafting
-/// head, thirteen retrieval questions: eight windows answered in a median 37.8 s, six in 31.7 s
-/// and four in <b>16.6 s</b>. Prefill is about 60% of that wall and scales with the evidence, so
-/// this is where the time is. The mechanical checks did not degrade as the evidence shrank —
-/// every citation resolved at all three depths, all three adversarial questions were abstained
-/// from at all three, and verified quotes did not fall.
-/// </para>
-/// <para>
-/// <b>Why the default is still the slowest one.</b> What that run did not measure is recall: with
-/// fewer windows the answer can simply not be in front of the model, and a question whose evidence
-/// ranks fifth is answered worse or not at all. Scoring that needs gold ranges — the labelled
-/// question set in <c>tests/fixtures/csb384/questions.json</c>, whose status is still
-/// <c>template</c> — so the faster settings are offered rather than chosen, and
-/// <c>docs/UNPROVEN.md</c> records which half of the trade has evidence behind it.
-/// </para>
-/// </remarks>
+/// <remarks>Fewer evidence windows can reduce latency at the cost of recall. See docs/UNPROVEN.md.</remarks>
 public enum AskEvidenceDepth
 {
-    /// <summary>Eight windows: what the panel has always used, and what every citation figure in
-    /// the record was measured at.</summary>
+    /// <summary>Eight evidence windows.</summary>
     Thorough = 0,
 
-    /// <summary>Six windows. A quarter off the wall in the measured run.</summary>
+    /// <summary>Six evidence windows.</summary>
     Balanced = 1,
 
-    /// <summary>Four windows, and roughly two and a half times faster — with the recall the
-    /// paragraph above describes unmeasured.</summary>
+    /// <summary>Four evidence windows.</summary>
     Fast = 2,
 }
 
@@ -60,9 +41,7 @@ public enum AskEvidenceDepth
 public sealed record AppSettings
 {
     /// <summary>
-    /// Whether the application asks GitHub Releases, once at launch, whether a newer version
-    /// exists. Default on, and the one thing this product does on the network unprompted —
-    /// <c>docs/PHASES.md</c> decision 4, and the README says so where a user will read it.
+    /// Whether to check GitHub Releases for updates on launch. Defaults to true.
     /// </summary>
     public bool CheckForUpdatesOnLaunch { get; init; } = true;
 
@@ -96,10 +75,7 @@ public sealed record AppSettings
     public AskModePreference AskMode { get; init; } = AskModePreference.Automatic;
 
     /// <summary>
-    /// How much evidence the retrieval tier shows the model. <see cref="AskEvidenceDepth.Thorough"/>
-    /// as shipped, which is the eight windows every measured citation figure in this project was
-    /// taken at; the faster settings trade an unmeasured amount of recall for a large and measured
-    /// amount of time. See <see cref="AskEvidenceDepth"/>.
+    /// How many windows retrieval includes. See <see cref="AskEvidenceDepth"/>.
     /// </summary>
     public AskEvidenceDepth AskEvidence { get; init; } = AskEvidenceDepth.Thorough;
 
@@ -183,25 +159,8 @@ public sealed record AppSettings
     /// tries best-first rather than a single name.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Separate from <see cref="Backend"/>, and it cannot be folded into it.</b> That one is the
-    /// recogniser's, whose backends are transcribe.cpp's — Vulkan, CUDA, CPU. The diariser is the
-    /// torch pyannote pipeline, whose providers are <c>cpu</c>, <c>cuda</c> and <c>webgpu</c> —
-    /// the last through two ONNX graphs the application derives for itself. The two sets overlap
-    /// only in the word "CPU" and mean different runtimes even there. One control offering the
-    /// union would offer Vulkan to a diariser that has no Vulkan path and WebGPU to a recogniser
-    /// that has none, which is why the window went without a diariser picker until this setting
-    /// existed.
-    /// </para>
-    /// <para>
-    /// <b>Null means auto, and auto is a shortlist.</b> Since 2026-08-28 the sidecar tries CUDA
-    /// where a torch with it is present (which is what the CUDA pack installs), then WebGPU where
-    /// the derived graphs exist, then the processor. Each promotion rests on a measured
-    /// equivalence — the same speakers and boundaries on what was tried — and none on accuracy:
-    /// no published figure exists for any route on this pipeline. Naming a provider is how
-    /// somebody refuses the shortlist knowingly, and a named provider refuses rather than
-    /// falling back.
-    /// </para>
+    /// Pyannote selects a provider independently of <see cref="Backend"/>. An absent provider uses
+    /// the automatic shortlist. A named provider fails if unavailable without trying another.
     /// </remarks>
     public string? DiarisationProvider { get; init; }
 
@@ -392,75 +351,45 @@ public sealed class AppSettingsStore
                 Directory.CreateDirectory(directory);
             }
 
+            // Persist stable enum names and omit absent options. A CUDA launch opt-out is written only when set.
             var values = new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 ["checkForUpdatesOnLaunch"] = settings.CheckForUpdatesOnLaunch,
                 ["askThinking"] = settings.AskThinking,
 
-                // The name, never the enum's number — same rule as the backend, and for the same
-                // reason: reordering the enum would silently turn one user's saved choice into
-                // another's.
                 ["askMode"] = settings.AskMode.ToString().ToLowerInvariant(),
                 ["askEvidence"] = settings.AskEvidence.ToString().ToLowerInvariant(),
 
-                // The name for the same reason again. Always written, never omitted: unlike the
-                // backend, "nobody has said" and the shipped default are the same behaviour here
-                // — automatic asks the loader either way — so there is no second shape to keep.
                 ["askExpertPlacement"] = settings.AskExpertPlacement.ToString().ToLowerInvariant(),
             };
 
-            // Omitted rather than written as null when nobody has chosen, so "never chosen" and
-            // "chosen and then unset" are the same file rather than two shapes Load has to agree
-            // about. Written as the name, never the enum's number: the numbers are an
-            // implementation detail, and reordering the enum would silently turn one user's saved
-            // CUDA into Vulkan.
             if (settings.Backend is { } backend)
             {
                 values["backend"] = backend.ToString().ToLowerInvariant();
             }
 
-            // Written only once somebody has stopped the self-started install: false and absent
-            // are the same state — the launch start remains on offer — so the key appears only in
-            // the file of a user who has said no, the same one-shape rule as the optionals below.
             if (settings.CudaPackAutoInstallDeclined)
             {
                 values["cudaPackAutoInstallDeclined"] = true;
             }
 
-            // Omitted when blank for the same reason as the backend: "never chosen" and "cleared"
-            // are one shape.
-            if (settings.OutputDirectory is { Length: > 0 } outputDirectory)
-            {
-                values["outputDirectory"] = outputDirectory;
-            }
+            AddString("outputDirectory", settings.OutputDirectory);
 
-            if (settings.AskModelFileName is { Length: > 0 } askModel)
-            {
-                values["askModelFileName"] = askModel;
-            }
+            AddString("askModelFileName", settings.AskModelFileName);
 
             // Absent means "not supplied", which is what `HuggingFaceToken.Resolve` treats as no
             // token at all rather than as an empty bearer credential. Written only when there is
             // something to write, like every other optional key here — so clearing the box removes
             // the key rather than leaving `""` behind for the next reader to puzzle over.
-            if (settings.HuggingFaceToken is { Length: > 0 } huggingFaceToken)
-            {
-                values["huggingFaceToken"] = huggingFaceToken;
-            }
+            AddString("huggingFaceToken", settings.HuggingFaceToken);
 
             // Same shape again: absent means nobody has chosen a diariser, which is not the
             // same as choosing none. EngineProvider reads it that way.
-            if (settings.DiarisationModelId is { Length: > 0 } diarisationModel)
-            {
-                values["diarisationModelId"] = diarisationModel;
-            }
+            AddString("diarisationModelId", settings.DiarisationModelId);
 
             // Absent means auto, and auto is a real choice rather than a missing one — so writing
             // "auto" here would be a second spelling of the same state for Load to reconcile.
-            if (settings.DiarisationProvider is { Length: > 0 } diarisationProvider)
-            {
-                values["diarisationProvider"] = diarisationProvider;
-            }
+            AddString("diarisationProvider", settings.DiarisationProvider);
 
             if (settings.NemotronBackend is (ComputeBackend.Cpu or ComputeBackend.Vulkan) and { } nemotronBackend)
             {
@@ -475,6 +404,14 @@ public sealed class AppSettingsStore
             }
 
             var json = JsonSerializer.Serialize(values);
+
+            void AddString(string name, string? value)
+            {
+                if (value is { Length: > 0 })
+                {
+                    values[name] = value;
+                }
+            }
 
             // Written beside the target and moved into place, rather than over it.
             // File.WriteAllText truncates first, so a process that dies between the truncate and the
@@ -504,14 +441,7 @@ public sealed class AppSettingsStore
     /// </remarks>
     private static ComputeBackend? ReadBackend(JsonElement root, string property = "backend", bool allowCuda = true)
     {
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty(property, out var value)
-            || value.ValueKind != JsonValueKind.String)
-        {
-            return null;
-        }
-
-        return value.GetString()?.Trim().ToLowerInvariant() switch
+        return ReadString(root, property)?.Trim().ToLowerInvariant() switch
         {
             "cpu" => ComputeBackend.Cpu,
             "vulkan" => ComputeBackend.Vulkan,
@@ -524,26 +454,8 @@ public sealed class AppSettingsStore
     /// The diariser provider names this window offers, lowercase, <c>auto</c> first.
     /// </summary>
     /// <remarks>
-    /// <b>A presentation subset, not the protocol's vocabulary.</b> The sidecar is the authority and
-    /// accepts <c>torch</c> as well, which is what <c>auto</c> already resolves to and would be a
-    /// second spelling of the same choice in a menu.
-    /// <para>
-    /// <b><c>webgpu</c> left this list on 2026-08-27 and came back on 2026-08-28.</b> It was here
-    /// for the ONNX diariser, which is now in <c>attic/sortformer/</c>; the torch pipeline that
-    /// replaced it refused the name, so a stored <c>webgpu</c> would have failed every
-    /// speaker-labelling run with no row in the picker to clear it from. What brings it back is
-    /// that the two neural stages now have an ONNX export, so the name selects something again.
-    /// <para>
-    /// <b>The hazard that removal was guarding against is still real and is handled elsewhere.</b>
-    /// The graphs are a derived artefact and a machine may not have them, so being in this list is
-    /// only permission to store the word — the Settings window offers the row against
-    /// <c>DiariserGraphs.AreInstalled</c>, and a stored <c>webgpu</c> whose graphs have since been
-    /// deleted shows the row with its one-time setup offered again rather than failing at load.
-    /// <c>dml</c> is deliberately still absent: it is reachable from the command line, where an
-    /// unmeasured provider belongs, and nothing has been run on it.
-    /// </para>
-    /// A name arriving here that is not in this list is refused by the sidecar rather than silently
-    /// accepted, so the cost of this list being short is a clear failure and never a wrong answer.
+    /// The UI offers a subset of sidecar providers. WebGPU needs the derived ONNX graphs;
+    /// Settings offers one-time preparation when they are missing.
     /// </remarks>
     public static IReadOnlyList<string> DiarisationProviders { get; } = ["auto", "cpu", "cuda", "webgpu"];
 
@@ -566,14 +478,7 @@ public sealed class AppSettingsStore
     /// </remarks>
     private static string? ReadDiarisationProvider(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("diarisationProvider", out var value)
-            || value.ValueKind != JsonValueKind.String)
-        {
-            return null;
-        }
-
-        var name = value.GetString()?.Trim().ToLowerInvariant();
+        var name = ReadString(root, "diarisationProvider")?.Trim().ToLowerInvariant();
         return name is not null && name is not "auto" && DiarisationProviders.Contains(name)
             ? name
             : null;
@@ -599,30 +504,13 @@ public sealed class AppSettingsStore
     }
 
     /// <summary>
-    /// The stored ask mode, falling back to the boolean this setting replaced.
-    /// </summary>
-    /// <remarks>
-    /// <c>askWholeTranscript</c> was the 2026-08-25 shipped shape and lived for one day. A stored
-    /// <c>true</c> was a deliberate choice and is honoured as the fixed whole-transcript setting;
-    /// a stored <c>false</c> carries no choice at all — it was the default nobody had to touch —
-    /// so it becomes <see cref="AskModePreference.Automatic"/> rather than pinning a user to
-    /// retrieval on the strength of a value they never set.
-    /// </remarks>
-    /// <summary>
     /// The evidence depth, or the shipped default when the file says nothing this build knows.
     /// An unreadable value becomes <see cref="AskEvidenceDepth.Thorough"/> rather than a faster
     /// one: the settings whose recall is unmeasured are chosen deliberately or not at all.
     /// </summary>
     private static AskEvidenceDepth ReadAskEvidence(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("askEvidence", out var value)
-            || value.ValueKind != JsonValueKind.String)
-        {
-            return AppSettings.Default.AskEvidence;
-        }
-
-        return value.GetString()?.ToLowerInvariant() switch
+        return ReadString(root, "askEvidence")?.ToLowerInvariant() switch
         {
             "thorough" => AskEvidenceDepth.Thorough,
             "balanced" => AskEvidenceDepth.Balanced,
@@ -631,6 +519,7 @@ public sealed class AppSettingsStore
         };
     }
 
+    // Legacy askWholeTranscript=true selects WholeTranscript. False or absent selects Automatic.
     private static AskModePreference ReadAskMode(JsonElement root)
     {
         if (root.ValueKind == JsonValueKind.Object
@@ -658,14 +547,7 @@ public sealed class AppSettingsStore
     /// </summary>
     private static MoeExpertPlacement ReadExpertPlacement(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("askExpertPlacement", out var value)
-            || value.ValueKind != JsonValueKind.String)
-        {
-            return AppSettings.Default.AskExpertPlacement;
-        }
-
-        return value.GetString()?.Trim().ToLowerInvariant() switch
+        return ReadString(root, "askExpertPlacement")?.Trim().ToLowerInvariant() switch
         {
             "automatic" => MoeExpertPlacement.Automatic,
             "device" => MoeExpertPlacement.Device,

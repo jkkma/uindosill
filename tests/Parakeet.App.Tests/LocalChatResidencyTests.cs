@@ -4,13 +4,9 @@ using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.Audio;
 using Parakeet.Core.Answers;
-using Parakeet.Core.Diarisation;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
-using Parakeet.Core.Segmentation;
-using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
-using Parakeet.Core.Translation;
 using Parakeet.Engine.LlamaServer;
 
 namespace Parakeet.App.Tests;
@@ -269,34 +265,15 @@ public class LocalChatResidencyTests
         }
     }
 
-    private sealed class CheckedTranscriptionProvider(Action beforeCreate) : IEngineProvider
+    private sealed class CheckedTranscriptionProvider(Action beforeCreate) : TestEngineProvider(new FakeEngineProvider())
     {
-        private readonly FakeEngineProvider _inner = new();
         public int Created { get; private set; }
-        public bool IsModelAvailable(EngineSelection selection) => _inner.IsModelAvailable(selection);
-        public ITranscriptionEngine Create(EngineSelection selection)
+
+        public override ITranscriptionEngine Create(EngineSelection selection)
         {
             beforeCreate();
             Created++;
-            return _inner.Create(selection);
+            return base.Create(selection);
         }
-        public bool SupportsSpeakerLabelling => _inner.SupportsSpeakerLabelling;
-        public ISpeakerLabeller? CreateSpeakerLabeller() => _inner.CreateSpeakerLabeller();
-        public SpeakerLabellerLimits? SpeakerLimits => _inner.SpeakerLimits;
-        public bool SupportsDiariserBatchSize => _inner.SupportsDiariserBatchSize;
-        public bool DiariserRunsInTorch => _inner.DiariserRunsInTorch;
-        public string? DiarisationModelDirectory => _inner.DiarisationModelDirectory;
-        public Task<IReadOnlyList<string>?> AvailableDiariserProvidersAsync(CancellationToken ct = default) => _inner.AvailableDiariserProvidersAsync(ct);
-        public string? DescribeLabeller(ISpeakerLabeller labeller) => _inner.DescribeLabeller(labeller);
-        public string? DescribeTranslator(ITranscriptTranslator translator) => _inner.DescribeTranslator(translator);
-        public string? DescribeUnavailable(ModelTask task) => _inner.DescribeUnavailable(task);
-        public bool SupportsTranslation(ModelDescriptor? recogniser) => _inner.SupportsTranslation(recogniser);
-        public string? DescribeUnavailableTranslation(ModelDescriptor? recogniser) => _inner.DescribeUnavailableTranslation(recogniser);
-        public ITranscriptTranslator? CreateTranslator(ModelDescriptor? recogniser) => _inner.CreateTranslator(recogniser);
-        public bool SupportsTidying => _inner.SupportsTidying;
-        public ITranscriptTidier? CreateTidier() => _inner.CreateTidier();
-        public bool SupportsNeuralSpeechDetection => _inner.SupportsNeuralSpeechDetection;
-        public ISpeechDetector? CreateSpeechDetector() => _inner.CreateSpeechDetector();
-        public void ReleaseBackend() => _inner.ReleaseBackend();
     }
 }

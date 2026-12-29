@@ -103,10 +103,10 @@ public static class WavWriter
         var byteRate = sampleRate * blockAlign;
 
         Span<byte> header = stackalloc byte[44];
-        WriteAscii(header[..4], "RIFF");
+        "RIFF"u8.CopyTo(header[..4]);
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..8], (uint)(36 + dataLength));
-        WriteAscii(header[8..12], "WAVE");
-        WriteAscii(header[12..16], "fmt ");
+        "WAVE"u8.CopyTo(header[8..12]);
+        "fmt "u8.CopyTo(header[12..16]);
         BinaryPrimitives.WriteUInt32LittleEndian(header[16..20], 16);
         BinaryPrimitives.WriteUInt16LittleEndian(header[20..22], (ushort)formatTag);
         BinaryPrimitives.WriteUInt16LittleEndian(header[22..24], (ushort)channels);
@@ -114,7 +114,7 @@ public static class WavWriter
         BinaryPrimitives.WriteUInt32LittleEndian(header[28..32], (uint)byteRate);
         BinaryPrimitives.WriteUInt16LittleEndian(header[32..34], (ushort)blockAlign);
         BinaryPrimitives.WriteUInt16LittleEndian(header[34..36], (ushort)bitsPerSample);
-        WriteAscii(header[36..40], "data");
+        "data"u8.CopyTo(header[36..40]);
         BinaryPrimitives.WriteUInt32LittleEndian(header[40..44], (uint)dataLength);
 
         stream.Write(header);
@@ -137,14 +137,6 @@ public static class WavWriter
                 $"{dataLength:N0} bytes of samples do not fit a RIFF header's 32-bit sizes (about 4 GiB — " +
                 "roughly 18 hours at 16 kHz mono float). A file this long needs RF64, which this writer " +
                 "does not produce.");
-        }
-    }
-
-    private static void WriteAscii(Span<byte> destination, string value)
-    {
-        for (var i = 0; i < value.Length; i++)
-        {
-            destination[i] = (byte)value[i];
         }
     }
 }

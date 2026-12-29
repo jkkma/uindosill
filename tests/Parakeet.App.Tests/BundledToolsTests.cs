@@ -1,8 +1,10 @@
+using Parakeet.Core.Models;
 using Parakeet.App.Services.Tools;
 
 namespace Parakeet.App.Tests;
 
 /// <summary>Where the vendored command-line tools are, and why one of them is kept apart.</summary>
+[Collection(nameof(ServiceToolEnvironment))]
 public class BundledToolsTests
 {
     [Fact]
@@ -17,11 +19,11 @@ public class BundledToolsTests
         // Nothing needs yt-dlp to have a muxer. The one thing that does is FfmpegSubtitleMuxer,
         // which runs it by absolute path. Giving yt-dlp one may well be an improvement; it is a
         // thing to decide and measure, not to inherit from where a file was put.
-        if (BundledTools.FfmpegPath is not { } ffmpeg || BundledTools.YtDlpPath is not { } ytDlp)
-        {
-            // A build that vendored neither, or only one, has nothing to keep apart.
-            return;
-        }
+        var ffmpeg = BundledTools.FfmpegPath;
+        var ytDlp = BundledTools.YtDlpPath;
+        Assert.SkipWhen(ffmpeg is null || ytDlp is null, "Requires a build with vendored ffmpeg and yt-dlp.");
+        Assert.NotNull(ffmpeg);
+        Assert.NotNull(ytDlp);
 
         Assert.NotEqual(
             Path.GetDirectoryName(Path.GetFullPath(ytDlp)),
@@ -37,11 +39,51 @@ public class BundledToolsTests
     [Fact]
     public void EachToolIsAskedAboutSeparately()
     {
-        // A build with ffmpeg and no yt-dlp adds transcripts to files and cannot open links; the
-        // reverse does the opposite. Neither is a prerequisite for the other, so there is no single
-        // "the tools are present" flag that would disable both over one missing file.
-        Assert.NotEqual(
+        var root = TestTemp.NewDirectory("uindosill-bundled-tools");
+        var variables = new[]
+        {
+            UserDataPaths.DirectoryEnvironmentVariable,
             BundledTools.DirectoryEnvironmentVariable,
-            BundledTools.FfmpegDirectoryEnvironmentVariable);
+            BundledTools.FfmpegDirectoryEnvironmentVariable,
+        };
+        var previous = variables.ToDictionary(variable => variable, Environment.GetEnvironmentVariable);
+        var downloader = Directory.CreateDirectory(Path.Combine(root, "native", "win-x64", "tools")).FullName;
+        var muxer = Directory.CreateDirectory(Path.Combine(root, "muxer-override")).FullName;
+        try
+        {
+            Environment.SetEnvironmentVariable(UserDataPaths.DirectoryEnvironmentVariable, root);
+            Environment.SetEnvironmentVariable(BundledTools.DirectoryEnvironmentVariable, downloader);
+            Environment.SetEnvironmentVariable(BundledTools.FfmpegDirectoryEnvironmentVariable, muxer);
+
+            var ffmpeg = Path.Combine(muxer, "ffmpeg.exe");
+            File.WriteAllText(ffmpeg, "fixture");
+            Assert.Equal(ffmpeg, BundledTools.FindFfmpeg(root));
+            Assert.Equal(ffmpeg, BundledTools.FfmpegPath);
+            Assert.False(BundledTools.CanFetchUrlsFrom(root));
+
+            var ytDlp = Path.Combine(downloader, "yt-dlp.exe");
+            var deno = Path.Combine(downloader, "deno.exe");
+            File.WriteAllText(ytDlp, "fixture");
+            Assert.False(BundledTools.CanFetchUrlsFrom(root));
+            File.WriteAllText(deno, "fixture");
+            Assert.True(BundledTools.CanFetchUrlsFrom(root));
+            Assert.Equal(ytDlp, BundledTools.YtDlpPath);
+            Assert.Equal(deno, BundledTools.DenoPath);
+
+            File.Delete(ffmpeg);
+            var misplaced = Path.Combine(downloader, "ffmpeg.exe");
+            File.WriteAllText(misplaced, "must stay outside muxer search");
+            Assert.Null(BundledTools.FindFfmpeg(root));
+            Assert.NotEqual(misplaced, BundledTools.FfmpegPath);
+            Assert.True(BundledTools.CanFetchUrlsFrom(root));
+            Assert.True(BundledTools.CanFetchUrls);
+        }
+        finally
+        {
+            foreach (var (variable, value) in previous)
+            {
+                Environment.SetEnvironmentVariable(variable, value);
+            }
+        }
     }
 }

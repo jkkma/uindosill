@@ -26,8 +26,7 @@
         So the notices come from this repository's licences/ directory, which is where they are
         version-controlled, rather than from the archive. If they are not there, this says so.
 
-    The archive is a .7z, which needs 7z on PATH; the parakeet archives are .zip and needed
-    nothing. That is upstream's choice of format, not ours.
+    The upstream mpv archive requires 7z on PATH.
 
 .EXAMPLE
     .\scripts\vendor-mpv.ps1

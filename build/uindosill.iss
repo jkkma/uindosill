@@ -373,7 +373,6 @@ begin
   Result := False;
 end;
 
-// Empty when nothing is using the installation.
 function BusyReason(const Root: String): String;
 var
   Name: String;

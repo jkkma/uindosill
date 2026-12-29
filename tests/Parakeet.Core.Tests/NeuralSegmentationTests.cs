@@ -17,30 +17,11 @@ public class NeuralSegmentationTests
         int blockSize = 4096)
     {
         using var stream = detector?.Open(TestAudio.SampleRate);
-        var segmenter = new StreamingSegmenter(TestAudio.SampleRate, options, stream);
-        var segments = new List<AudioSegment>();
-
-        for (var offset = 0; offset < samples.Length; offset += blockSize)
-        {
-            segmenter.Push(samples.AsSpan(offset, Math.Min(blockSize, samples.Length - offset)), segments);
-        }
-
-        segmenter.Flush(segments);
-        return (segments, segmenter.CreateReport());
+        return StreamingSegmenterTests.Run(samples, options, blockSize, stream);
     }
 
     /// <summary>A bed loud enough that the energy gate hears speech throughout.</summary>
-    private static float[] Bed(double seconds, double dbfs = -26)
-    {
-        var amplitude = (float)(Math.Pow(10, dbfs / 20) * Math.Sqrt(2));
-        var samples = new float[(int)(seconds * TestAudio.SampleRate)];
-        for (var i = 0; i < samples.Length; i++)
-        {
-            samples[i] = (float)(amplitude * Math.Sin(2 * Math.PI * 220 * i / TestAudio.SampleRate));
-        }
-
-        return samples;
-    }
+    private static float[] Bed(double seconds, double dbfs = -26) => StreamingSegmenterTests.Tone(seconds, dbfs);
 
     [Fact]
     public void ADetectorCutsWhereTheEnergyGateCannot()
@@ -216,7 +197,7 @@ public class NeuralSegmentationTests
     }
 
     [Fact]
-    public async Task TheEngineOpensOneStreamPerRecordingAtItsOwnRateAndClosesItWithTheFile()
+    public async Task TheFakeEngineOpensAndClosesOneDetectorStreamAtEachRecordingsRate()
     {
         // The contract the detector is owed: a stream per recording, opened at the recording's rate
         // rather than the model's, closed when the recording is. Two files through one engine with

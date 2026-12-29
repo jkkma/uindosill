@@ -8,10 +8,8 @@ using Parakeet.Core.Transcription;
 namespace Parakeet.Engine.LlamaServer;
 
 /// <summary>
-/// One running <c>llama-server</c> child: started on a loopback port with an api-key, health-checked
-/// before anyone asks it anything, in the kill-on-close job so it cannot outlive a host that dies,
-/// and killed — never asked nicely — on stop, because under the residency policy an unload is a
-/// process exit, the one form of unload that cannot leak.
+/// Owns a loopback llama-server child, authenticated and health-checked at startup. Disposal
+/// kills the child; a Windows kill-on-close job can also guard host failure if assignment succeeds.
 /// </summary>
 internal sealed class LlamaServerProcess : IAsyncDisposable
 {
@@ -21,20 +19,14 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
     private readonly Queue<string> _tail = new();
     private readonly Lock _tailGate = new();
 
-    private LlamaServerProcess(Process process, HttpClient client, Uri baseAddress, bool inKillOnCloseJob)
+    private LlamaServerProcess(Process process, HttpClient client)
     {
         _process = process;
         Client = client;
-        BaseAddress = baseAddress;
-        InKillOnCloseJob = inKillOnCloseJob;
     }
 
     /// <summary>Authenticated, loopback, no timeout of its own — streams outlive any fixed one.</summary>
     public HttpClient Client { get; }
-
-    public Uri BaseAddress { get; }
-
-    public bool InKillOnCloseJob { get; }
 
     public bool HasExited => _process.HasExited;
 
@@ -127,14 +119,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             }
         }
 
-        // The loader is asked only when its answer decides something: on the Vulkan backend, with
-        // the placement left automatic. Creating an instance loads every installed driver, and a
-        // CUDA or CPU child has no reason to pay for that.
-        //
-        // **Still Vulkan-only after 2026-08-29, though CUDA now honours the picker.** What CUDA
-        // gained is the two *explicit* placements, and neither asks the loader anything — the fit
-        // rule that would need a device size is deliberately not used there. See
-        // `BuildEnvironment` for why.
+        // Automatic Vulkan placement alone needs the probe, which loads installed drivers.
         var automatic = install.Backend == ComputeBackend.Vulkan
             && options.ExpertPlacement == MoeExpertPlacement.Automatic;
         var graphics = automatic ? VulkanDeviceProbe.Describe() : null;
@@ -161,7 +146,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             var process = Process.Start(start)
                 ?? throw new InvalidOperationException($"Could not start {install.ExecutablePath}.");
 
-            var inJob = KillOnCloseJob.TryAssign(process);
+            KillOnCloseJob.TryAssign(process);
 
             // No proxy, explicitly: environment proxies apply to 127.0.0.1 too — .NET gives
             // loopback no exemption of its own, and the WinInet "<local>" bypass matches only
@@ -175,7 +160,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             };
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
-            var server = new LlamaServerProcess(process, client, client.BaseAddress, inJob);
+            var server = new LlamaServerProcess(process, client);
             try
             {
                 process.OutputDataReceived += (_, e) => server.Append(e.Data);
@@ -227,14 +212,10 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             "--host", "127.0.0.1",
             "--port", port.ToString(CultureInfo.InvariantCulture),
 
-            // The file, never the key itself: a child's command line is readable by any
-            // same-user process for as long as it runs.
             "--api-key-file", apiKeyFile,
             "-c", options.ContextSize.ToString(CultureInfo.InvariantCulture),
             "-ngl", options.GpuLayers.ToString(CultureInfo.InvariantCulture),
 
-            // Prefill is about 60% of an answer's wall on the second machine, so the batch
-            // it is chunked into is not a detail — see LlamaServerOptions.BatchSize.
             "-b", options.BatchSize.ToString(CultureInfo.InvariantCulture),
             "-ub", options.PhysicalBatchSize.ToString(CultureInfo.InvariantCulture),
 
@@ -256,23 +237,10 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
             return arguments;
         }
 
-        // The model's own chat template, applied server-side. The raw-prompt path was
-        // measured on 2026-08-24 (docs/UNPROVEN.md, the product-path gauntlet) leaving
-        // every candidate model unable to stop: the template's turn structure is what
-        // end-of-turn was trained against, and without it the grammar bounds the shape of
-        // the runaway but not its length.
+        // Use the model's chat template for its trained end-of-turn structure.
         arguments.Add("--jinja");
 
-        // Thinking is turned off, not merely redirected — measured 2026-08-25, and the defect it
-        // repairs was in the shipped default. The server's `--reasoning` defaults to `auto`,
-        // which lets the model's own template decide, so a thinking model thought regardless of
-        // this setting: `--reasoning-format` only chose where the thought text was filed, and
-        // filing it under reasoning_content (the default parse) meant the engine dropped it and
-        // the answer budget was spent before a single content token existed. On the second
-        // machine the 26B-A4B answered a twelve-segment overview with **nothing at all in 79.4 s**
-        // under `auto`, and with the same prompt under `off` produced a lead and four cited
-        // bullets in 45.5 s. A toggle labelled "think before answering" has to be the thing that
-        // decides, and now it is.
+        // Set reasoning explicitly so the model template cannot spend the answer budget thinking.
         arguments.Add("--reasoning");
         arguments.Add(options.ThinkBeforeAnswer ? "on" : "off");
 
@@ -286,13 +254,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
         if (!options.ThinkBeforeAnswer && options.UseGrammar)
         {
-            // The grammar mode only: every generated token stays in content, where the grammar
-            // shapes it from the first sampled token. Without this a template that forces a
-            // think block open files the whole grammar-shaped stream under reasoning_content
-            // and a client reading content sees nothing — measured 2026-08-16,
-            // docs/UNPROVEN.md. Everywhere else the server's default reasoning parsing is what
-            // keeps a template's thought channel out of the answer stream — ungrammared, a
-            // literal thought tag would otherwise land in content as a junk bullet.
+            // On the constrained path every generated token must reach content for the grammar.
             arguments.Add("--reasoning-format");
             arguments.Add("none");
         }
@@ -360,31 +322,14 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        // Genuinely Vulkan's, and the reason this block existed at all: a ggml-vulkan environment
-        // variable working around the bfloat16 path (parakeet.cpp issue #62's neighbour).
+        // Work around ggml-vulkan's bfloat16 path.
         if (backend == ComputeBackend.Vulkan)
         {
             environment["GGML_VK_DISABLE_BFLOAT16"] = "1";
         }
 
-        // **The picker reached nothing on CUDA until 2026-08-29, and now it does.** Expert
-        // placement was written inside the Vulkan block above rather than beside it, because the
-        // measurement that produced it was a Vulkan/UMA failure — so choosing "System memory" on a
-        // CUDA machine set no environment at all and changed nothing, which is the silently-inert
-        // control this window refuses to ship everywhere else. The vendored CUDA drop takes the
-        // same flags (`--cpu-moe`, `--n-cpu-moe`, `--no-host` are all in its `--help`, checked
-        // 2026-08-29), so nothing about the binary required that.
-        //
-        // **`Automatic` deliberately does NOT use the fit rule on CUDA**, and this is the part
-        // that was nearly got wrong. The rule wants the file plus a quarter of it plus a gibibyte
-        // — about 20.8 GiB for the 26B-A4B at UD-Q4_K_XL — and its allowance was anchored to a
-        // Vulkan/UMA measurement. Applied to a discrete card it offloads models that run perfectly
-        // well: measured 2026-08-29 on an RTX 5080, that model loads on CUDA with no offload at
-        // all, using 15,731 MiB of 16,303 MiB and generating at 22.4 tok/s. Part of the file never
-        // reaches the card — VRAM used is some 493 MiB *below* the file size, and that figure
-        // already includes the KV cache — so "does the file fit in VRAM" is the wrong question
-        // here in a way it is not on a UMA split. Until there is a discrete-card measurement of
-        // what "does not fit" costs, `Automatic` on CUDA keeps doing what it was measured doing.
+        // Explicit placement applies on CUDA too. Automatic CUDA keeps the measured device
+        // path; the Vulkan memory-fit estimate would offload models that fit on CUDA.
         var offloadExperts = backend switch
         {
             ComputeBackend.Cpu => false,
@@ -394,18 +339,10 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
 
         if (offloadExperts)
         {
-            // Mixture-of-experts weights stay in system memory. Measured on the second machine's
-            // Vulkan 2026-08-24 (docs/UNPROVEN.md): a 26B-class mixture that runs comfortably with
-            // this cannot load at all without it.
+            // The measured UMA configuration needed these expert weights in system memory.
             environment["LLAMA_ARG_CPU_MOE"] = "1";
 
-            // **`--no-host` stays Vulkan's, and that is the half of "both or neither" that was
-            // actually about the backend.** The overflow it fixes is a UMA driver splitting its
-            // memory into two ~7.8 GiB heaps, where "CPU" placement lands in the pinned heap and
-            // exceeds it; a discrete card has no such split, so setting it here would be carrying
-            // a workaround to hardware that does not have the fault. `--cpu-moe` without
-            // `--no-host` is the combination measured to fail *on that UMA machine*, which is a
-            // statement about that machine rather than about the pair of flags.
+            // Disable host fallback on Vulkan to stay within the split UMA pinned heap.
             if (backend == ComputeBackend.Vulkan)
             {
                 environment["LLAMA_ARG_NO_HOST"] = "1";
@@ -458,35 +395,6 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         };
 
     /// <summary>
-    /// Whether a model of <paramref name="modelBytes"/> belongs on a device with
-    /// <paramref name="deviceLocalBytes"/> of its own memory.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Keying the placement on the device's <i>type</i> alone was wrong on the machine that has a
-    /// card too small for the model: an 8 GiB card is a `DISCRETE_GPU`, and a 26B-class mixture at
-    /// IQ4_XS is about 14 GiB, so "is there a card" answered yes to a question that was really
-    /// "does this fit". Off by a whole model.
-    /// </para>
-    /// <para>
-    /// <b>The allowance is anchored to one measurement and is deliberately conservative.</b> The
-    /// 9B Q8_0 — an 8.87 GiB file — held about 11.7 GiB on the desktop's card at a 53,248-token
-    /// context (2026-08-24, docs/UNPROVEN.md): 2.83 GiB above the file, of which 1.63 GiB was KV
-    /// at that length. A quarter of the file plus a gibibyte is 3.2 GiB on that model, so the rule
-    /// asks for more room than the largest load in the record actually took. It has to be
-    /// conservative in that direction because the two errors are not equal: refusing a card that
-    /// would have fitted costs speed, and accepting one that does not costs a model that will not
-    /// load, since the engine runs with <c>--fit off</c> so nothing silently trims to fit.
-    /// </para>
-    /// <para>
-    /// <b>What it does not know:</b> the KV cost per token is a property of the architecture and
-    /// is not readable from the file, so the allowance does not grow with
-    /// <see cref="LlamaServerOptions.ContextSize"/> — a whole-transcript ask on a card at the
-    /// margin can still be a load this rule expected to fit. Unmeasured, and marked so.
-    /// A file size or a heap size of zero means "not known", and not-known does not fit.
-    /// </para>
-    /// </remarks>
-    /// <summary>
     /// The model file's size, or zero when it cannot be read. Never throws: a placement decision
     /// must not be the thing that stops a load, and zero is the answer that keeps the experts
     /// where they are known to work.
@@ -508,6 +416,12 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         }
     }
 
+    /// <summary>Estimates fit as model bytes plus 25% and 1 GiB. Unknown sizes do not fit.</summary>
+    /// <remarks>
+    /// The measured 8.87 GiB file used 11.7 GiB at 53,248 tokens, including 1.63 GiB of KV.
+    /// Context-specific KV growth is outside this estimate. The allowance is conservative because
+    /// the server runs with <c>--fit off</c> (docs/UNPROVEN.md).
+    /// </remarks>
     internal static bool FitsOnDevice(long modelBytes, long deviceLocalBytes) =>
         modelBytes > 0
         && deviceLocalBytes > 0
@@ -636,8 +550,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // It is being killed; not waiting further is the worst case, and the job object
-            // still holds it.
+            // Disposal already requested termination; the Windows job can help if assigned.
         }
         finally
         {

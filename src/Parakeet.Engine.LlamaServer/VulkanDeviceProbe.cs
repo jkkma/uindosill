@@ -14,7 +14,7 @@ public enum GpuClass
     /// </summary>
     Unknown = 0,
 
-    /// <summary>Every device enumerated reports VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU.</summary>
+    /// <summary>An integrated GPU was found and no discrete device was identified.</summary>
     Integrated = 1,
 
     /// <summary>At least one device reports VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU.</summary>
@@ -80,13 +80,12 @@ public static partial class VulkanDeviceProbe
     /// <summary>VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU.</summary>
     private const int DiscreteGpu = 2;
 
-    /// <summary>VK_SUCCESS. VK_INCOMPLETE (5) is also a usable answer where noted.</summary>
+    /// <summary>VK_SUCCESS.</summary>
     private const int Success = 0;
 
     /// <summary>
-    /// sizeof(VkInstanceCreateInfo) on x64: sType, 4 bytes of padding, pNext, flags, 4 more,
-    /// then four pointers and two counts. Every field but sType is zero here — no layers, no
-    /// extensions, no application info, all of which are optional.
+    /// sizeof(VkInstanceCreateInfo) on x64. Only sType is set; pNext, the other pointers,
+    /// flags and counts remain zero. Optional layers and extensions are disabled.
     /// </summary>
     private const int InstanceCreateInfoBytes = 64;
 
@@ -129,16 +128,23 @@ public static partial class VulkanDeviceProbe
     /// <summary>VK_MEMORY_HEAP_DEVICE_LOCAL_BIT.</summary>
     private const int DeviceLocalHeap = 1;
 
-    private static readonly Lazy<VulkanGraphics> Cached = new(Probe, isThreadSafe: true);
+    private static readonly Func<VulkanGraphics> DescribeCached = CacheProbe(() => Probe(vkCreateInstance));
 
     /// <summary>
     /// What this machine has, enumerated once per process. Cached because the answer cannot
     /// change while the application runs and creating an instance loads every installed driver.
     /// </summary>
-    public static VulkanGraphics Describe() => Cached.Value;
+    public static VulkanGraphics Describe() => DescribeCached();
 
-    /// <summary>The uncached probe, for the one test that is allowed to call the loader.</summary>
-    internal static VulkanGraphics Probe()
+    internal static Func<VulkanGraphics> CacheProbe(Func<VulkanGraphics> probe)
+    {
+        var cache = new Lazy<VulkanGraphics>(probe, isThreadSafe: true);
+        return () => cache.Value;
+    }
+
+    internal delegate int CreateInstance(nint createInfo, nint allocator, out nint instance);
+
+    internal static VulkanGraphics Probe(CreateInstance createInstance)
     {
         var createInfo = Marshal.AllocHGlobal(InstanceCreateInfoBytes);
         var properties = Marshal.AllocHGlobal(PropertiesBytes);
@@ -154,7 +160,7 @@ public static partial class VulkanDeviceProbe
 
             Marshal.WriteInt32(createInfo, 0, InstanceCreateInfoType);
 
-            if (vkCreateInstance(createInfo, 0, out instance) != Success || instance == 0)
+            if (createInstance(createInfo, 0, out instance) != Success || instance == 0)
             {
                 return VulkanGraphics.Unknown;
             }
@@ -211,17 +217,10 @@ public static partial class VulkanDeviceProbe
                 Marshal.FreeHGlobal(handles);
             }
         }
-        catch (DllNotFoundException)
+        catch (Exception failure) when (
+            failure is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            // The normal state of a machine running the CPU drop, and of every Linux CI runner.
-            return VulkanGraphics.Unknown;
-        }
-        catch (EntryPointNotFoundException)
-        {
-            return VulkanGraphics.Unknown;
-        }
-        catch (BadImageFormatException)
-        {
+            // An unavailable or incompatible loader cannot describe this machine.
             return VulkanGraphics.Unknown;
         }
         finally

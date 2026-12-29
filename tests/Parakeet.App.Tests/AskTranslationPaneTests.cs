@@ -6,7 +6,6 @@ using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
 using Parakeet.Core.Jobs;
-using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.App.Tests;
@@ -191,20 +190,7 @@ public class AskTranslationPaneTests
     /// <summary>The window on the Ask tab, with one transcribed Spanish recording open.</summary>
     private static (MainWindow Window, MainWindowViewModel ViewModel) Open()
     {
-        var directory = TestTemp.NewDirectory("uindosill-pane");
-        var viewModel = new MainWindowViewModel(
-            new FakeEngineProvider(),
-            new LocalModelStore(directory),
-            ModelCatalog.Default,
-            player: new FakeMediaPlayer { DurationToReport = TimeSpan.FromMinutes(2) });
-
-        viewModel.Transcribe.Jobs.Add(Transcribed("/tmp/a.wav"));
-        viewModel.SelectedTab = 4;
-
-        var window = new MainWindow { DataContext = viewModel };
-        window.Show();
-        window.UpdateLayout();
-
+        var (window, viewModel, _) = AskTabWindowTests.Open(Transcribed("/tmp/a.wav"), prefix: "uindosill-pane");
         return (window, viewModel);
     }
 

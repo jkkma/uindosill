@@ -134,49 +134,19 @@ try {
     Write-Host ("{0}: call {1} ({2}), pinned to {3} @ {4}" -f $manifest.name, $File, $entry.country,
         $manifest.source.repository, $manifest.source.commit.Substring(0, 12))
 
-    function Get-Pinned {
-        param([string] $Url, [string] $Destination, $Pin, [string] $What)
-
-        if (Test-Path -LiteralPath $Destination) {
-            if ($SkipVerify) { return }
-        }
-        else {
-            Write-Host ("  fetching {0}" -f $What)
-            $temporary = "$Destination.partial"
-            Invoke-WebRequest -Uri $Url -OutFile $temporary -UseBasicParsing | Out-Null
-            Move-Item -LiteralPath $temporary -Destination $Destination -Force
-        }
-
-        $item = Get-Item -LiteralPath $Destination
-        $digest = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($item.Length -ne [long] $Pin.bytes -or $digest -ne $Pin.sha256) {
-            $aside = "$Destination.bad"
-            Move-Item -LiteralPath $Destination -Destination $aside -Force
-            throw ("{0} does not match the manifest: {1:N0} bytes / {2} against pinned {3:N0} / {4}. Moved to {5}." -f
-                $What, $item.Length, $digest, [long] $Pin.bytes, $Pin.sha256, $aside)
-        }
-    }
+    . (Join-Path $PSScriptRoot 'measure-common.ps1')
 
     $media = Join-Path $CorpusRoot 'media' "$File.mp3"
-    Get-Pinned -Url ($manifest.source.media -replace '\{id\}', $File) -Destination $media -Pin $entry.media -What "media/$File.mp3"
+    Get-Pinned -Url ($manifest.source.media -replace '\{id\}', $File) -Destination $media -Pin $entry.media -What "media/$File.mp3" -SkipVerify:$SkipVerify
     foreach ($style in $styles) {
-        Get-Pinned -Url ($manifest.source.$style -replace '\{id\}', $File) -Destination (Join-Path $CorpusRoot $style "$File.nlp") -Pin $entry.$style -What "$style/$File.nlp"
+        Get-Pinned -Url ($manifest.source.$style -replace '\{id\}', $File) -Destination (Join-Path $CorpusRoot $style "$File.nlp") -Pin $entry.$style -What "$style/$File.nlp" -SkipVerify:$SkipVerify
     }
     $audioSeconds = [double] $entry.durationSeconds
     Write-Host ("  {0:N0} s of audio{1}" -f $audioSeconds, $(if ($SkipVerify) { '; digests NOT re-checked (-SkipVerify)' } else { '; media and references match the manifest' }))
 
     # ── build and machine ───────────────────────────────────────────────────────────────────────
 
-    if (-not $SkipBuild) {
-        Write-Host ''
-        Write-Host 'Building...' -ForegroundColor Cyan
-        dotnet build src/Parakeet.Cli -c $Configuration --nologo | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Build failed (exit $LASTEXITCODE)." }
-    }
-
-    $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill.exe"
-    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill" }
-    if (-not (Test-Path -LiteralPath $exe)) { throw "CLI not found at $exe" }
+    $exe = Resolve-MeasurementCli -Repo $repo -Configuration $Configuration -SkipBuild:$SkipBuild -LeadingBlankLine -DetailedErrors
 
     # When the binary that ran was actually written. With -SkipBuild it can be any age, and the
     # revision below is only the tree's — the two together are what say whether this run measured
@@ -194,42 +164,8 @@ try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-    # Named hardware, never a machine name: these summaries get pasted into a public document.
-    $machine = [ordered]@{
-        os     = [Environment]::OSVersion.VersionString
-        cpu    = $null
-        gpu    = @()
-        driver = $null
-    }
-    try {
-        $machine.cpu = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name.Trim()
-        $machine.gpu = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name })
-        if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-            $machine.driver = (& nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>&1 | Select-Object -First 1).ToString().Trim()
-        }
-        if (-not $machine.driver) {
-            $machine.driver = (Get-CimInstance Win32_VideoController -ErrorAction Stop | Select-Object -First 1).DriverVersion
-        }
-    }
-    catch {
-        # Not Windows, or CIM unavailable: the block stays partly empty rather than the run failing.
-    }
-
-    # Which build produced this. A record that cannot name its revision cannot be put back beside
-    # the tree it came from, and a dirty tree means the CLI is not necessarily what HEAD says.
-    $revision = [ordered]@{ commit = $null; dirty = $null }
-    try {
-        if (Get-Command git -ErrorAction SilentlyContinue) {
-            $head = @(& git -C $repo rev-parse HEAD 2>$null) | Select-Object -First 1
-            if ($head) {
-                $revision.commit = ([string] $head).Trim()
-                $revision.dirty = (@(& git -C $repo status --porcelain 2>$null).Count -gt 0)
-            }
-        }
-    }
-    catch {
-        # No git on PATH, or not a checkout: the block stays empty rather than the run failing.
-    }
+    $machine = Get-MeasurementMachine
+    $revision = Get-MeasurementRevision -Repo $repo
 
     Write-Host ''
     Write-Host '── machine ─────────────────────────────────────' -ForegroundColor Green
@@ -262,7 +198,6 @@ try {
         if ($values.Count -eq 0) { return $null }
         $sorted = @($values | Sort-Object)
         $rank = [Math]::Ceiling($p * $sorted.Count) - 1
-        if ($rank -lt 0) { $rank = 0 }
         return [Math]::Round($sorted[$rank], 3)
     }
 
@@ -482,11 +417,6 @@ try {
         $judged = 0
         foreach ($unit in ($Units | Where-Object { $_ -ne 'segment' })) {
             $arm = @($results | Where-Object { $_.name -eq "$unit-tandem" }) | Select-Object -First 1
-            if (-not $arm) {
-                $verdict.notes += ("{0}: not judged — no tandem arm ran, so there is no lag to compare." -f $unit)
-                continue
-            }
-
             if (-not $spreads.Contains($unit)) {
                 $verdict.notes += ("{0}: not judged — no pass arm ran beside the tandem one, so the quality clause has no spread to allow." -f $unit)
                 continue

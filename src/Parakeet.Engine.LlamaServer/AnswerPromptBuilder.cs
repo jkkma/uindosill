@@ -11,19 +11,9 @@ namespace Parakeet.Engine.LlamaServer;
 /// the grammar makes any other shape unsamplable — including any id that is not live.
 /// </summary>
 /// <remarks>
-/// The evidence lines carry speaker labels since 2026-08-30 — the maintainer's decision,
-/// reversing 2026-08-24's (the register's question 2). The old shape kept the model out of a
-/// position to say who spoke and let the citation chips carry it; what that bought was answers
-/// no one could attribute without clicking, where the ask this reverses it for was an answer
-/// that reads like a report: who said what, in whose name. The labels are the document's own —
-/// <c>Speaker 1</c>, or the reader's name where they have renamed a voice — written into the
-/// window text by <c>TranscriptWindowBuilder.FromRun</c> once per turn, and the attribution
-/// instruction below appears only when the transcript is labelled at all, so an unlabelled
-/// transcript gets the exact prompt it always did. The language line appears only when the
-/// caller knows a language, and that is the decided shape (register, 2026-08-24): the
-/// transcript's language is the request hint or nothing, so a hintless transcript gets the
-/// unlocalised prompt and no claim is made about the answer's language. Citation tokens stay
-/// ASCII whatever the language, so the grammar never has to know it.
+/// Evidence names speakers only when the transcript has labels. The request adds a language
+/// hint only when one is supplied. Citation suffixes use ASCII in every language so the
+/// grammar and parser share one syntax.
 /// </remarks>
 public static class AnswerPromptBuilder
 {
@@ -97,18 +87,10 @@ public static class AnswerPromptBuilder
         }
         else if (whole)
         {
-            // The whole-transcript instruction is a different job, not a longer one: the model
-            // is holding the entire recording rather than a shortlist retrieval already judged
-            // relevant, so what it needs told is coverage and grouping — the two things a
-            // summary is graded on and a pointed answer never needs. The failure this steers
-            // away from is the one the register predicted for the global path: an answer drawn
-            // from the opening minutes that reads exactly like an answer drawn from all of them.
+            // Coverage and grouping keep an overview from reporting only the opening minutes.
             if (sampled)
             {
-                // The gaps are stated, and stated first. A sample presented as a transcript
-                // is the failure that matters here: the model would otherwise narrate a
-                // three-hour recording as though it had read every minute, and every word of
-                // that would carry a real citation, which is what would make it convincing.
+                // State gaps up front so a sample cannot read as coverage of the entire recording.
                 builder.Append("You are describing a recording. Below is an even sample ");
                 builder.Append("taken across the whole of it — numbered parts in the order ");
                 builder.Append("they were spoken, with gaps between them you cannot see. ");
@@ -131,12 +113,7 @@ public static class AnswerPromptBuilder
         builder.Append("Do not transfer a detail between different games, products or people. ");
         builder.Append("Name the subject explicitly when it changes, even within a section.\n");
 
-        // The opening sentence belongs to both modes, and the wording is one job in both: answer
-        // what was asked. For "give me a summary" that is what the recording is and covers; for
-        // "did they mention X" it is yes or no. Retrieval had no such line until 2026-08-25 and
-        // read the worse for it — a list of cited fragments never says the "yes" the question
-        // asked for, and a fragment lifted out of a digression reads as a non-sequitur with a
-        // timestamp on it.
+        // An opening sentence answers directly where a list of cited fragments might never say yes or no.
         if (notesOnly)
         {
             builder.Append("Prioritize details that answer the question at the end of this prompt. ");
@@ -156,11 +133,7 @@ public static class AnswerPromptBuilder
 
         if (whole)
         {
-            // "Answer the question directly" alone turns a summary request into "This is a
-            // summary of the recording", which answers it and says nothing — measured against
-            // the wording this replaces, which produced "…is a Thursday Product Sync for the
-            // mobile team covering budget, partnerships, app status and recent incidents". One
-            // instruction still, with the summary case spelled out.
+            // Specify what a summary should say in its lead to avoid an empty introduction.
             if (!notesOnly && !incomplete)
             {
                 builder.Append("If the question asks for a summary or an overview, that sentence ");
@@ -184,11 +157,7 @@ public static class AnswerPromptBuilder
                 builder.Append("Do not repeat the opening sentence in the bullets.\n");
             }
 
-            // Two steers toward the takeaways, added 2026-08-30. Without them the overview reads
-            // as a genre description: on one real recording it flattened the comparisons the
-            // speakers drew by name into category labels, and dropped the two most repeatable
-            // points in it — an on-record assurance and a prediction — while five bullets of
-            // description all survived. Salience was the one axis the wording never asked for.
+            // Ask for takeaways explicitly so comparisons, assurances and predictions survive.
             builder.Append("Keep the proper names the transcript uses — people, titles, other ");
             builder.Append("works — and when the speakers describe something by comparing it to ");
             builder.Append("a named work, keep the name rather than a genre word.\n");
@@ -196,37 +165,20 @@ public static class AnswerPromptBuilder
             builder.Append("recording is a point of its own: say who made it and what ");
             builder.Append("they said.\n");
 
-            // The topic-label instruction invites section headings, and a heading is a line that
-            // asserts nothing, cites nothing, and therefore renders as an unsupported claim —
-            // observed 2026-08-25, "Development costs:" and "Financial impact and industry
-            // context:" among real bullets. The maintainer's decision the same day: forbid them
-            // in the prompt rather than guess at them in the parser, since the labels already
-            // group what a heading would have grouped.
+            // Topic labels can prompt unsupported section headings, which the prompt prohibits.
             builder.Append(notesOnly
                 ? "Do not write section headings: every line is a bullet.\n"
                 : "Do not write section headings: every line is either that opening sentence or a bullet.\n");
         }
         else
         {
-            // A question with one answer deserves one sentence. Forcing bullets under it made
-            // the panel restate its own opening — "Yes, they mentioned Kojima…" above two
-            // bullets saying where — where a paragraph would have read as an answer. The lead
-            // carries ids like anything else, so stopping there costs no citation.
+            // An answer complete in one cited sentence needs no bullets to repeat it.
             builder.Append("If that sentence answers the question completely, write nothing more.\n");
             builder.Append("Otherwise add short bullets, one claim per line, starting with \"- \", ");
             builder.Append("each saying enough to make sense on its own, and each with a short ");
             builder.Append("topic label followed by \": \" when the bullets are about different things.\n");
 
-            // What a bullet's text is made of, added 2026-08-30: without this the model built
-            // every bullet out of the transcript's own wording — four bullets of pasted speech
-            // fragments, disfluencies and all, under labels that told a reader nothing — where
-            // the same evidence reported in the model's words reads as an answer. The quote
-            // instruction rides directly under it because the two are halves of one shape —
-            // your words, then the transcript's few words as evidence. What that buys was
-            // measured small: on the template-only path the shipped model ignored the «»
-            // convention from either position (its quotes were ASCII, and unverified, before
-            // this change too), so the instruction's real audience is the grammar path, where
-            // the quote production enforces what it asks.
+            // Use the model's wording for claims and reserve spoken text for the evidence quote.
             builder.Append("Write each bullet in your own words, reporting what was said as a ");
             builder.Append("claim — never build the bullet's text out of the transcript's ");
             builder.Append("wording.\n");
@@ -296,10 +248,7 @@ public static class AnswerPromptBuilder
             builder.Append("Keep proposals, decisions and completed actions separate. Include an owner or due date only when stated.\n");
         }
 
-        // Retrieval's quote instruction moved up beside the own-words line on 2026-08-30; this
-        // one keeps the prompt-grammar contract for the other shape, because a whole-transcript
-        // caller that turns quotes on still needs the prompt to ask for what the grammar will
-        // require. The shipped engine never does — see its requireQuote derivation.
+        // If an overview explicitly requests quotes, its prompt must agree with the grammar.
         if (requireQuote && whole)
         {
             builder.Append("Support each bullet with a short verbatim quote from the transcript ");
@@ -454,16 +403,7 @@ public static class AnswerPromptBuilder
             return null;
         }
 
-        string label;
-        try
-        {
-            label = Path.GetFileNameWithoutExtension(sourceName);
-        }
-        catch (ArgumentException)
-        {
-            // A source name that is not a path shape at all — it is a label, not a file.
-            label = sourceName;
-        }
+        var label = Path.GetFileNameWithoutExtension(sourceName);
 
         label = label.Trim();
         return label.Length == 0 ? null : label;

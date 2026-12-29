@@ -34,75 +34,29 @@ namespace Parakeet.Engine.LlamaServer;
 public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
 {
     private readonly LlamaServerOptions _options;
-    private readonly SemaphoreSlim _loading = new(1, 1);
-    private LlamaServerInstall? _install;
-    private LlamaServerProcess? _server;
-    private int _availableContextTokens;
-    private bool _disposed;
+    private readonly LlamaServerChild _child;
 
     public LlamaServerAnswerEngine(LlamaServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _child = new LlamaServerChild(options, readContextSize: true);
     }
 
     /// <summary>The child's ggml log tail — model, KV and compute buffer lines included — for
     /// diagnostics and for the VRAM reading decision 4 wants beside the counters.</summary>
-    public string? ServerOutputTail => _server?.OutputTail;
+    public string? ServerOutputTail => _child.Server?.OutputTail;
 
     public AnswerEngineCapabilities Capabilities => new()
     {
         EngineName = "llama-server",
         ModelId = Path.GetFileNameWithoutExtension(_options.ModelPath),
-        Backend = (_install ?? LlamaServerLocator.TryFind(_options.Backend, _options.ServerRoot))?.Backend
-            ?? _options.Backend
-            ?? ComputeBackend.Cpu,
+        Backend = _child.Backend,
         Quantisation = TryReadQuantisation(Path.GetFileName(_options.ModelPath)),
         SupportsGrammar = true,
     };
 
-    public async ValueTask LoadAsync(CancellationToken ct = default)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        // Serialised: the check below is check-then-act, and two racing loads would each start a
-        // child of which only one could ever be killed again. The second caller waits, sees the
-        // first one's server, and returns.
-        await _loading.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            // Re-checked under the semaphore: a dispose can land between the entry check and
-            // here, and a load that proceeded past it would hand its child to an engine nothing
-            // will ever dispose again.
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (_server is { HasExited: false })
-            {
-                return;
-            }
-
-            if (_server is not null)
-            {
-                await _server.DisposeAsync().ConfigureAwait(false);
-                _server = null;
-            }
-
-            _install = LlamaServerLocator.TryFind(_options.Backend, _options.ServerRoot)
-                ?? throw new InvalidOperationException(
-                    _options.Backend is { } wanted
-                        ? $"No {LlamaServerLocator.BackendDirectoryName(wanted)} llama-server drop is vendored. Run scripts/vendor-llm-natives.ps1 -Backends {LlamaServerLocator.BackendDirectoryName(wanted)}."
-                        : "No llama-server drop is vendored at all. Run scripts/vendor-llm-natives.ps1.");
-
-            var server = await LlamaServerProcess.StartAsync(_install, _options, ct, readContextSize: true)
-                .ConfigureAwait(false);
-            _availableContextTokens = server.AvailableContextTokens!.Value;
-            _server = server;
-        }
-        finally
-        {
-            _loading.Release();
-        }
-    }
+    public ValueTask LoadAsync(CancellationToken ct = default) => _child.LoadAsync(this, ct);
 
     public async IAsyncEnumerable<string> AskAsync(
         AskRequest request,
@@ -110,9 +64,9 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        _child.ThrowIfDisposed(this);
 
-        if (_server is not { } server)
+        if (_child.Server is not { } server)
         {
             throw new InvalidOperationException("Ask before load. Call LoadAsync first.");
         }
@@ -139,20 +93,12 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
             yield break;
         }
 
-        // The verbatim quote is retrieval's check and is dropped on the whole-transcript path —
-        // the maintainer's decision, 2026-08-25, on what the two modes ask for. A retrieval bullet
-        // answers a pointed question from a span, so a quote is a sentence really in it and the
-        // substring check is the strongest guarantee this project has. An overview bullet is a
-        // synthesis across minutes; forcing one sentence of it to be verbatim either
-        // misrepresents the claim or picks a line so generic it verifies against anything, and
-        // the check that passes then has checked nothing. Citation trust in this mode is
-        // resolve-only: the id still names a real span the reader can click and hear.
+        // Grounded answers can require verbatim quotes; overviews use resolving citations.
         var requireQuote = _options.RequireQuote
             && request.Mode is not (AnswerMode.WholeTranscript or AnswerMode.Survey or AnswerMode.MapReduce);
 
-        // Both modes open with a sentence answering the question — see AnswerPromptBuilder for
-        // why retrieval gained one on 2026-08-25 — so the grammar admits one in both, since
-        // prompt and grammar are two statements of one contract.
+        // Section extraction and reduction emit cited notes without early abstention. Grounded
+        // answers and overviews can open with a lead.
         var notesOnly = request.SummaryStage is SummaryStage.Section or SummaryStage.Reduction;
         var wantLead = !notesOnly;
         var allowAbstain = _options.AllowAbstain && !notesOnly;
@@ -160,10 +106,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         var (instruction, userContent) =
             AnswerPromptBuilder.BuildMessages(request, allowAbstain, requireQuote);
 
-        // In thinking mode the grammar must stay home: an eager grammar constrains sampling
-        // wherever the stream happens to be, and it was measured shaping the think block itself
-        // — every grammar-legal token filed as reasoning, content empty (2026-08-16, re-measured
-        // 2026-08-24). Citation trust in this mode is the parser's and validator's, post-hoc.
+        // An eager grammar can consume the thinking channel. Parse and validate those answers after streaming.
         var grammar = BuildCitationGrammar(request, _options, allowAbstain, requireQuote, wantLead);
         var maxTokens = GenerationTokenBudget(request, _options);
 
@@ -172,14 +115,10 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         var requestBody = BuildRequestBody(instruction, userContent, grammar, maxTokens);
         var inputTokens = await LlamaServerPromptBudget.CountInputTokensAsync(server.Client, requestBody, ct)
             .ConfigureAwait(false);
-        LlamaServerPromptBudget.EnsureFits(inputTokens, maxTokens, _availableContextTokens);
+        LlamaServerPromptBudget.EnsureFits(inputTokens, maxTokens, _child.AvailableContextTokens);
 
-        // The chat endpoint, not /completion: the model's template supplies the turn structure
-        // end-of-turn was trained against. The raw-prompt path was measured on 2026-08-24
-        // leaving all four candidate models unable to stop — substance first, then grammar-legal
-        // filler to the token cap (docs/UNPROVEN.md, the product-path gauntlet). `grammar` and
-        // `return_progress` both work on this endpoint at the vendored build — probed before
-        // this change, prompt_progress frames and grammar-shaped output observed.
+        // The model's chat template supplies its end-of-turn structure. This endpoint also streams
+        // prefill progress and supports grammar on the bundled server.
         using var message = LlamaServerPromptBudget.JsonPost("v1/chat/completions", requestBody);
 
         using var response = await server.Client
@@ -203,6 +142,15 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
         var thinking = 0;
         var prefillTokens = 0;
         int? prefillTotal = null;
+
+        void ReportProgress() => progress?.Report(new AskProgress
+        {
+            PrefillTokens = prefillTokens,
+            PrefillTotalTokens = prefillTotal,
+            GeneratedTokens = generated,
+            ThinkingTokens = thinking,
+        });
+
         var endedCleanly = false;
         string? finishReason = null;
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -281,13 +229,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
             {
                 prefillTokens = processed.GetInt32();
                 prefillTotal = total.GetInt32();
-                progress?.Report(new AskProgress
-                {
-                    PrefillTokens = prefillTokens,
-                    PrefillTotalTokens = prefillTotal,
-                    GeneratedTokens = generated,
-                    ThinkingTokens = thinking,
-                });
+                ReportProgress();
             }
 
             // Chat-completion chunks: the delta carries reasoning_content while the model
@@ -307,13 +249,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
                         && thought.GetString() is { Length: > 0 })
                     {
                         thinking++;
-                        progress?.Report(new AskProgress
-                        {
-                            PrefillTokens = prefillTokens,
-                            PrefillTotalTokens = prefillTotal,
-                            GeneratedTokens = generated,
-                            ThinkingTokens = thinking,
-                        });
+                        ReportProgress();
                     }
 
                     if (delta.TryGetProperty("content", out var content)
@@ -321,13 +257,7 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
                         && content.GetString() is { Length: > 0 } piece)
                     {
                         generated++;
-                        progress?.Report(new AskProgress
-                        {
-                            PrefillTokens = prefillTokens,
-                            PrefillTotalTokens = prefillTotal,
-                            GeneratedTokens = generated,
-                            ThinkingTokens = thinking,
-                        });
+                        ReportProgress();
                         text = piece;
                     }
                 }
@@ -447,15 +377,15 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
     }
 
     /// <summary>
-    /// The /v1/chat/completions request, written explicitly so the fields sent are the fields
-    /// decided: <c>messages</c> because the model's template supplies the end-of-turn the
-    /// raw-prompt path was measured to lack (2026-08-24), <c>cache_prompt</c> because a
-    /// follow-up question re-uses the evidence prefix, and <c>return_progress</c> because the
-    /// prefill wait must be drawable — its <c>prompt_progress</c> frames were probed working on
-    /// this endpoint at the vendored build before the endpoint moved.
+    /// The chat request uses the model's turn template, caches the reusable evidence prefix and
+    /// requests prefill progress for the UI.
     /// </summary>
     internal static byte[] BuildRequestBody(
-        string instruction, string userContent, string? grammar, int maxTokens = 1_024)
+        string instruction, string userContent, string? grammar, int maxTokens = 1_024) =>
+        BuildSharedRequestBody(instruction, userContent, maxTokens, stream: true, grammar);
+
+    internal static byte[] BuildSharedRequestBody(
+        string instruction, string userContent, int maxTokens, bool stream, string? grammar = null)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -473,37 +403,16 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
             writer.WriteEndArray();
             writer.WriteNumber("max_tokens", maxTokens);
 
-            // **Greedy, in both modes — and the reason is now measured rather than argued.**
-            //
-            // Retrieval is extraction: a bullet's «…» has to be a literal substring of the cited
-            // span, so diversity can only cost accuracy where the wanted output is a copy of the
-            // source. Greedy is also reproducible, which is worth something in a product whose
-            // promise is a checkable citation — measured 2026-08-27, two runs of thirteen
-            // questions produced identical verified-quote and citation counts, and `top_k=1` at
-            // temperature 0 produced byte-identical output to sending nothing at all, which is
-            // the proof this is already argmax.
-            //
-            // **The whole-transcript mode was given the publisher's own sampling on 2026-08-27
-            // and had it taken away again the same day, by the measurement that was supposed to
-            // justify it.** The reason for the split was the record's "a 'give me a summary' ask
-            // produced bullets of pure loop" (2026-08-25) — greedy trapped in a repetition
-            // attractor. That does not reproduce on the path that ships: over four global
-            // questions on a real transcript the greedy answers repeated **no 8-gram at all** and
-            // cited across 97% of the recording, and three seeds of temperature 1.0 / top-p 0.95
-            // / top-k 64 matched it exactly — 0.0% repetition, 97–100% coverage, every citation
-            // resolving, every wall time inside the run-to-run noise. The loop the record
-            // describes was seen under the grammar, which has been off by default since the day
-            // it was written.
-            //
-            // So the split bought nothing measurable and cost determinism, and a behaviour change
-            // needs evidence rather than an absent hazard. **What this does not establish** is
-            // that sampling makes summaries no *better*: repetition and coverage are mechanical,
-            // and how well a summary reads is not scored here or anywhere in this project.
-            // docs/UNPROVEN.md carries that as the open item.
+            // Greedy decoding is reproducible. Alternate sampling showed no repetition or coverage
+            // gains in the measured overviews, where answer quality was not scored (docs/UNPROVEN.md).
             writer.WriteNumber("temperature", 0);
-            writer.WriteBoolean("stream", true);
+            writer.WriteBoolean("stream", stream);
             writer.WriteBoolean("cache_prompt", true);
-            writer.WriteBoolean("return_progress", true);
+            if (stream)
+            {
+                writer.WriteBoolean("return_progress", true);
+            }
+
             if (grammar is not null)
             {
                 writer.WriteString("grammar", grammar);
@@ -529,33 +438,5 @@ public sealed partial class LlamaServerAnswerEngine : IAnswerEngine
     [GeneratedRegex(@"(?<![A-Za-z0-9])(?:UD-)?(?:I?Q[0-9](?:_[A-Z0-9]+)*|MXFP4(?:_MOE)?|NVFP4|BF16|F16|F32)(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex QuantisationPattern();
 
-    public async ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        // Serialised with the load, for the same reason the load serialises with itself: a
-        // dispose landing mid-LoadAsync used to see no server yet, kill nothing, and dispose the
-        // semaphore the loader was about to release — the started child leaked for as long as
-        // the host lived, and the loader crashed on the disposed semaphore (found 2026-08-30).
-        // Waiting here takes the semaphore after the loader's finally, so the child it started
-        // is the one killed below.
-        _disposed = true;
-        await _loading.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (_server is not null)
-            {
-                await _server.DisposeAsync().ConfigureAwait(false);
-                _server = null;
-            }
-        }
-        finally
-        {
-            _loading.Release();
-            _loading.Dispose();
-        }
-    }
+    public ValueTask DisposeAsync() => _child.DisposeAsync();
 }

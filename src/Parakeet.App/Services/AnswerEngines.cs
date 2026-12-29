@@ -103,14 +103,6 @@ public interface IAnswerEngineProvider
 /// stays deliberate: the folder is not this application's alone, and somebody with weights of
 /// their own is not made to use ours.
 /// </para>
-/// <para>
-/// What changed on 2026-08-28 is that there is now an answer to "which one, if you have not
-/// said". The CSB384 measurements the register was waiting on have run, against the labelled
-/// thirty-question set, and the catalogue marks one answering entry as the default
-/// (<see cref="ModelCatalog.RecommendedAnswering"/>). Installed, it is served; absent, the
-/// largest file present is served as before. Either way the answer's model line names what
-/// answered, so nothing about the pick is hidden.
-/// </para>
 /// </remarks>
 public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
 {
@@ -189,8 +181,13 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
         return chosen.Contains('/')
             ? files.FirstOrDefault(file => string.Equals(ModelFileIdentity(file), chosen,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-            : files.FirstOrDefault(file => string.Equals(file.Name, chosen, StringComparison.OrdinalIgnoreCase));
+            : FindByName(files, chosen);
     }
+
+    private static FileInfo? FindByName(IReadOnlyList<FileInfo> files, string? name) =>
+        name is { Length: > 0 }
+            ? files.FirstOrDefault(file => string.Equals(file.Name, name, StringComparison.OrdinalIgnoreCase))
+            : null;
 
     /// <summary>
     /// Every .gguf a person could ask questions of, largest first: the ones dropped into the
@@ -333,21 +330,6 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The middle step arrived 2026-08-28 with a model that made the largest-file rule wrong.
-    /// That rule was chosen because it is the pick a person can predict without asking, and it
-    /// held while the only answering entries were one model at two quantisations. It stopped
-    /// holding when a 6.25 GiB dense 12B matched the 12.66 GiB mixture beside it — same median
-    /// wall, same grounding, same abstentions, fewer failed citations, at half the memory and
-    /// running entirely on the graphics chip (docs/UNPROVEN.md, 2026-08-28). "The biggest thing
-    /// installed" would serve the 26B to everyone who installed both and never said which, which
-    /// is now the worse answer rather than the safe one.
-    /// </para>
-    /// <para>
-    /// It is still the catalogue that decides, not this method: the entry carries the flag, and
-    /// an entry that is not installed does not win. A person who has only ever dropped a file
-    /// into the folder by hand reaches the largest-file rule exactly as before.
-    /// </para>
-    /// <para>
     /// A chosen name that no longer matches a file falls through both: the models folder is not
     /// this application's alone, and a panel that refused to answer because a file someone
     /// deleted was once selected would be a setting failing loudly at the wrong person.
@@ -357,22 +339,9 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
     {
         var files = ModelFilesOnDisk();
 
-        if (FindChosenFile(files) is { } chosen)
-        {
-            return chosen.FullName;
-        }
-
-        if (CatalogueDefaultFileName() is { Length: > 0 } preferred)
-        {
-            var match = files.FirstOrDefault(
-                file => string.Equals(file.Name, preferred, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                return match.FullName;
-            }
-        }
-
-        return files.FirstOrDefault()?.FullName;
+        return FindChosenFile(files)?.FullName
+            ?? FindByName(files, CatalogueDefaultFileName())?.FullName
+            ?? files.FirstOrDefault()?.FullName;
     }
 
     /// <summary>
@@ -405,13 +374,10 @@ public sealed class FakeAnswerEngineProvider : IAnswerEngineProvider
     /// <summary>Settable so the panel's mode-flip behaviour is testable without a server.</summary>
     public bool ThinkingMode { get; set; }
 
-    /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
     public AskModePreference ModePreference { get; set; } = AskModePreference.Automatic;
 
-    /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
     public int EvidenceWindows { get; set; } = AskEvidenceSelector.DefaultWindowCount;
 
-    /// <summary>Settable for the same reason as <see cref="ThinkingMode"/>.</summary>
     public MoeExpertPlacement ExpertPlacement { get; set; } = MoeExpertPlacement.Automatic;
 
     /// <summary>The context the panel requested when it created the last engine.</summary>

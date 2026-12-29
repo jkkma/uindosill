@@ -8,16 +8,7 @@ namespace Parakeet.App.ViewModels;
 /// The update check, the notice it produces, and the one setting that switches it off.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The shape is fixed by a decision rather than by taste (<c>docs/PHASES.md</c>, *Decisions taken
-/// 2026-08-16*, item 4): one HTTPS request to GitHub Releases at launch, a visible notice when
-/// there is something newer, download and restart <b>only</b> on a click, and a setting that turns
-/// the check off.
-/// </para>
-/// <para>
-/// That launch request is the only thing this application does on the network without being asked,
-/// and the README and the notice below both say so.
-/// </para>
+/// The optional launch check reports available releases. An update downloads and restarts only on an explicit install action.
 /// </remarks>
 public sealed partial class UpdatesViewModel : ObservableObject
 {
@@ -234,8 +225,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Whether the one unprompted network request happens at all. Written through on every change,
-    /// because a setting that is only saved on a clean exit is a setting that does not hold.
+    /// Whether to check for updates at launch. Changes are saved immediately.
     /// </summary>
     public bool CheckOnLaunch
     {
@@ -303,27 +293,9 @@ public sealed partial class UpdatesViewModel : ObservableObject
 
     internal async Task WaitForCancellationAsync()
     {
-        await WaitQuietlyAsync(_launchCheck).ConfigureAwait(true);
-        await WaitQuietlyAsync(CheckCommand.ExecutionTask).ConfigureAwait(true);
-        await WaitQuietlyAsync(InstallCommand.ExecutionTask).ConfigureAwait(true);
-    }
-
-    private static async Task WaitQuietlyAsync(Task? task)
-    {
-        if (task is null || task.IsCompleted)
-        {
-            return;
-        }
-
-        try
-        {
-            await task.ConfigureAwait(true);
-        }
-#pragma warning disable CA1031 // Shutdown only waits for cancelled update work to settle.
-        catch (Exception)
-#pragma warning restore CA1031
-        {
-        }
+        await MainWindowViewModel.WaitQuietlyAsync(_launchCheck).ConfigureAwait(true);
+        await MainWindowViewModel.WaitQuietlyAsync(CheckCommand.ExecutionTask).ConfigureAwait(true);
+        await MainWindowViewModel.WaitQuietlyAsync(InstallCommand.ExecutionTask).ConfigureAwait(true);
     }
 
     private async Task CheckInternalAsync(CancellationToken ct, bool isLaunchCheck)

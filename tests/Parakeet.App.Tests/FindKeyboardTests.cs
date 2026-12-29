@@ -3,12 +3,12 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.App.Views;
-using Parakeet.Core.Models;
 
 namespace Parakeet.App.Tests;
 
@@ -199,8 +199,10 @@ public class FindKeyboardTests
 
         // With nothing to clear, Escape is nothing: it does not move the keyboard or steal the
         // key from anything else.
+        var bubbledEscapes = ObserveUnhandledEscapes(window);
         window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
         Settle(window);
+        Assert.Equal(1, bubbledEscapes());
         Assert.True(box.IsFocused);
         Assert.Equal(string.Empty, box.Text);
 
@@ -247,8 +249,10 @@ public class FindKeyboardTests
         Assert.NotNull(strip);
         Assert.True(strip!.Focus());
 
+        var bubbledEscapes = ObserveUnhandledEscapes(window);
         window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
         Settle(window);
+        Assert.Equal(1, bubbledEscapes());
 
         Assert.Equal("tokon", viewModel.Ask.SearchTerm);
         Assert.Equal("tokon", box.Text);
@@ -262,6 +266,7 @@ public class FindKeyboardTests
 
         window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
         Settle(window);
+        Assert.Equal(2, bubbledEscapes());
 
         Assert.Equal("tokon", viewModel.Ask.SearchTerm);
         Assert.Equal("tokon", box.Text);
@@ -293,7 +298,9 @@ public class FindKeyboardTests
 
         window.KeyPress(Key.F, RawInputModifiers.Control, PhysicalKey.F, null);
         window.KeyPress(Key.F3, RawInputModifiers.None, PhysicalKey.F3, null);
+        Assert.Equal("2 of 2", viewModel.Ask.SearchSummary);
         window.KeyPress(Key.F3, RawInputModifiers.Shift, PhysicalKey.F3, null);
+        Assert.Equal("2 of 2", viewModel.Ask.SearchSummary);
         window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
         Settle(window);
 
@@ -304,6 +311,19 @@ public class FindKeyboardTests
         Assert.Same(viewModel.Ask.Lines![2], viewModel.Ask.CurrentMatch);
         Assert.Equal(TimeSpan.Zero, player.Position);
         Assert.False(player.IsPlaying);
+    }
+
+    private static Func<int> ObserveUnhandledEscapes(MainWindow window)
+    {
+        var count = 0;
+        window.AddHandler(InputElement.KeyDownEvent, (_, args) =>
+        {
+            if (args.Key == Key.Escape)
+            {
+                count++;
+            }
+        }, RoutingStrategies.Bubble);
+        return () => count;
     }
 
     [AvaloniaFact]
@@ -504,13 +524,8 @@ public class FindKeyboardTests
         bool withChat = false)
     {
         var player = new FakeMediaPlayer { DurationToReport = TimeSpan.FromMinutes(2) };
-        var directory = TestTemp.NewDirectory("uindosill-find-keys");
-        var viewModel = new MainWindowViewModel(
-            new FakeEngineProvider(),
-            new LocalModelStore(directory),
-            ModelCatalog.Default,
-            player: player,
-            answerEngines: withChat ? new FakeAnswerEngineProvider() : null);
+        var viewModel = AskWindowFixture.CreateViewModel("uindosill-find-keys", player,
+            () => withChat ? new FakeAnswerEngineProvider() : null);
 
         viewModel.Transcribe.Jobs.Add(recording ?? AskTabTests.Searchable());
         viewModel.SelectedTab = 4;

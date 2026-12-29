@@ -427,7 +427,7 @@ public sealed class PythonSidecarTests
     [Fact]
     public async Task StartingTwiceHandshakesOnceRatherThanSpawningASecondChild()
     {
-        var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly());
+        var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly(), recordTraffic: true);
         using var staged = fake;
         await using var child = sidecar;
 
@@ -435,6 +435,9 @@ public sealed class PythonSidecarTests
         await sidecar.StartAsync();
 
         Assert.Equal(first, sidecar.Hello!.Value.GetRawText());
+        Assert.Collection(fake.ReadTraffic(),
+            start => Assert.True(start.GetProperty("started").GetBoolean()),
+            hello => Assert.Equal("hello", hello.GetProperty("op").GetString()));
     }
 
     [Fact]
@@ -460,10 +463,8 @@ public sealed class PythonSidecarTests
     [Fact]
     public async Task TheRequestCarriesTheOpAndWhateverTheCallerWrote()
     {
-        // Echoed back rather than asserted on the wire, because what a test can see is what the
-        // child received — which is the only place the request's shape actually matters.
         var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly(
-            new { op = "load", emit = new[] { """{"id":{id},"type":"result","ok":true}""" } }));
+            new { op = "load", emit = new[] { """{"id":{id},"type":"result","ok":true}""" } }), recordTraffic: true);
         using var staged = fake;
         await using var child = sidecar;
 
@@ -474,6 +475,9 @@ public sealed class PythonSidecarTests
         });
 
         Assert.True(reply.GetProperty("ok").GetBoolean());
+        var load = Assert.Single(fake.ReadTraffic(), row => row.TryGetProperty("op", out var op) && op.GetString() == "load");
+        Assert.Equal("translator", load.GetProperty("engine").GetString());
+        Assert.Equal(0, load.GetProperty("threads").GetInt32());
     }
 
     [Fact]
@@ -575,20 +579,21 @@ public sealed class PythonSidecarTests
     [Fact]
     public async Task ARequestCancelledBeforeItIsWrittenIsACancellationAndTheChannelIsStillUsable()
     {
-        // The other half of cancellation: not in flight, but before the write. The token is
-        // cancelled before the call, so the wait for the write gate is the first thing that sees
-        // it and nothing reaches the child. What is pinned is that this surfaces as a cancellation
-        // and not as a fault of the sidecar, and that the channel answers the next request.
         var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly(
-            new { op = "ping", emit = new[] { """{"id":{id},"type":"result","said":"fine"}""" } }));
+            new { op = "ping", emit = new[] { """{"id":{id},"type":"result","said":"fine"}""" } }), recordTraffic: true);
         using var staged = fake;
         await using var child = sidecar;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => sidecar.SendAsync("ping", _ => { }, null, new CancellationToken(canceled: true)));
+            () => sidecar.SendAsync("cancelled", _ => { }, null, new CancellationToken(canceled: true)));
 
+        // The child records each input before replying, so the acknowledged ping fences earlier writes.
         Assert.Equal("fine", (await sidecar.SendAsync("ping", _ => { })).GetProperty("said").GetString());
         Assert.False(sidecar.IsFaulted);
+        var operations = fake.ReadTraffic()
+            .Where(row => row.TryGetProperty("op", out _))
+            .Select(row => row.GetProperty("op").GetString());
+        Assert.Equal(["hello", "ping"], operations);
     }
 
     [Fact]

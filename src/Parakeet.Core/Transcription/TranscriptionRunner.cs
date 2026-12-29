@@ -40,8 +40,7 @@ public static class TranscriptionRunner
         {
             segments.Add(segment);
 
-            // The tidy stage reads the stream here, beside the recogniser, which is the tandem
-            // shape decided 2026-09-01; the finished document is assembled from the same list.
+            // Send accepted segments to the tandem tidy stage as they arrive.
             onSegment?.Invoke(segment);
         }
 
@@ -60,12 +59,8 @@ public static class TranscriptionRunner
             Language = options.Language,
             ProcessingTime = stopwatch.Elapsed,
 
-            // The model's own share, from an engine that measures it; the wall figure above is the
-            // whole pass and is what every published real-time factor is.
             DecodeTime = (engine as SegmentingTranscriptionEngine)?.LastDecodeDuration,
 
-            // What cut it, from the same engine and for the same reason: a segment count is a
-            // figure with a method, and since 2026-08-23 the method is not one thing.
             SpeechDetector = (engine as SegmentingTranscriptionEngine)?.LastSegmentationReport?.SpeechDetector,
         };
     }

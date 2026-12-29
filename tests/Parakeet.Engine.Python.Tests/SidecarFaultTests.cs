@@ -82,7 +82,7 @@ public sealed class SidecarFaultTests
     {
         // The diariser stages a whole file before it sends anything, so the death has to be found
         // out at LoadAsync — which every LabelAsync goes through — and not by the write after the
-        // staging. The audio source below throws if it is read at all.
+        // staging. The audio source below records whether it is read.
         using var fake = FakeSidecarProcess.Scripted(Script(
             new { op = "load", emit = new[] { DiariserCapabilities } },
             new { op = "label", exit = 3 }));

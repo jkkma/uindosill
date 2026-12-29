@@ -29,12 +29,8 @@ namespace Parakeet.Engine.SileroVad;
 /// on is that a provider changes the answer, not only the clock, until it is shown not to.
 /// </para>
 /// <para>
-/// <b>Each stream resamples for itself.</b> The segmenter runs at the recording's own rate —
-/// parakeet.cpp resamples inside the native library, so the transcription path never needed 16 kHz
-/// before this — and a 44.1 kHz frame is 1,323 samples, which is not 512 of anything. So a stream
-/// carries a <see cref="Resampler"/> to 16 kHz when the rate differs, scores every 512 resampled
-/// samples as they become available, and answers with the latest probability. A frame can lag the
-/// window that scores it by up to one window; the segmenter's minimum durations are many windows.
+/// The segmenter supplies original-rate frames. Each detector stream preserves its own
+/// 16 kHz resampler state and scores 512-sample windows, with up to one window of lag.
 /// </para>
 /// </remarks>
 public sealed class SileroSpeechDetector : ISpeechDetector
@@ -86,25 +82,20 @@ public sealed class SileroSpeechDetector : ISpeechDetector
 
         // The contract, held rather than assumed: a graph with different names would run and
         // return something, and nothing downstream could tell it from the real one.
-        foreach (var name in InputNames)
-        {
-            if (!_session.InputMetadata.ContainsKey(name))
-            {
-                var inputs = string.Join(", ", _session.InputMetadata.Keys);
-                _session.Dispose();
-                throw new SpeechDetectorException(
-                    $"{modelPath} is not the Silero VAD graph this build drives: it has no '{name}' input (its inputs are {inputs}).");
-            }
-        }
+        RequireMetadata(_session.InputMetadata, InputNames, "input");
+        RequireMetadata(_session.OutputMetadata, OutputNames, "output");
 
-        foreach (var name in OutputNames)
+        void RequireMetadata(IReadOnlyDictionary<string, NodeMetadata> metadata, string[] names, string direction)
         {
-            if (!_session.OutputMetadata.ContainsKey(name))
+            foreach (var name in names)
             {
-                var outputs = string.Join(", ", _session.OutputMetadata.Keys);
-                _session.Dispose();
-                throw new SpeechDetectorException(
-                    $"{modelPath} is not the Silero VAD graph this build drives: it has no '{name}' output (its outputs are {outputs}).");
+                if (!metadata.ContainsKey(name))
+                {
+                    var available = string.Join(", ", metadata.Keys);
+                    _session.Dispose();
+                    throw new SpeechDetectorException(
+                        $"{modelPath} is not the Silero VAD graph this build drives: it has no '{name}' {direction} (its {direction}s are {available}).");
+                }
             }
         }
 
@@ -204,10 +195,7 @@ public sealed class SileroSpeechDetector : ISpeechDetector
 
         private void Append(ReadOnlySpan<float> samples)
         {
-            foreach (var sample in samples)
-            {
-                _pending.Add(sample);
-            }
+            _pending.AddRange(samples);
 
             var consumed = 0;
             while (_pending.Count - consumed >= WindowSamples)

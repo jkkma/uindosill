@@ -29,11 +29,7 @@ public sealed record RttmDocument
 /// and tenth field are optional (md-eval's own examples have nine), and non-<c>SPEAKER</c> record
 /// types are skipped rather than fatal. What it is strict about is the shape of the numbers: a
 /// duration that does not parse, or is negative, stops the read — a scorer fed a guessed onset
-/// produces a confident wrong number, which is worse than no number. The optional tail is held to
-/// its own shape for the same reason: an eleventh field, or a word where a confidence belongs, is
-/// what a speaker label with a space in it looks like after the split, and reading field eight
-/// anyway would truncate that label at the space — merging two speakers into one and scoring the
-/// merge without a word.
+/// produces a confidently wrong score.
 /// </remarks>
 public static class RttmFile
 {
@@ -60,7 +56,7 @@ public static class RttmFile
         foreach (var raw in content.Split('\n'))
         {
             lineNumber++;
-            var line = raw.TrimEnd('\r').Trim();
+            var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith(';'))
             {
                 continue;
@@ -103,15 +99,9 @@ public static class RttmFile
                 throw new FormatException($"RTTM line {lineNumber} names no speaker (field 8 is {NotApplicable}).");
             }
 
-            // The optional tail's own shape check. A SPEAKER record has at most ten fields, and
-            // the ninth and tenth are a confidence and a lookahead time — <NA> or a number, in
-            // every file a tool writes. What else lands here is the rest of a speaker label with
-            // spaces in it, split into fields; taking field eight anyway would truncate that
-            // label at the first space, merging distinct speakers into one and scoring the merge
-            // without a word. Write refuses such labels going out; this is the same refusal
-            // coming in. Best-effort, and honestly so: a label whose second word is itself a
-            // number ("alice 2") splits into a tail this shape check cannot tell from a
-            // confidence, and still truncates — RTTM's format holds no answer for that one.
+            // Fields nine and ten accept numbers or <NA>. Reject extra fields or other tokens
+            // that could be a truncated speaker label. A numeric second word in a label is
+            // indistinguishable from a valid optional field.
             if (fields.Length > 10)
             {
                 throw new FormatException(
@@ -172,6 +162,13 @@ public static class RttmFile
 
         return value;
     }
+
+    /// <summary>
+    /// RTTM separates fields on whitespace, so a speaker called "Host A" would come back as two
+    /// fields. Interior whitespace becomes underscores; nothing else about the name is touched.
+    /// </summary>
+    internal static string SanitiseSpeaker(string speaker) =>
+        string.Join('_', speaker.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>
     /// Turns a name into something <see cref="Write"/> will accept as a file id: whitespace runs

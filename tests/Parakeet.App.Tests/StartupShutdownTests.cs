@@ -4,13 +4,9 @@ using Parakeet.App.Services.Tools;
 using Parakeet.App.ViewModels;
 using Parakeet.Audio;
 using Parakeet.Core.Audio;
-using Parakeet.Core.Diarisation;
 using Parakeet.Core.Models;
 using Parakeet.Core.Muxing;
-using Parakeet.Core.Segmentation;
-using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
-using Parakeet.Core.Translation;
 
 namespace Parakeet.App.Tests;
 
@@ -414,6 +410,9 @@ public class StartupShutdownTests
         await main.Session.LoadAsync(new EngineSelection());
         await main.Updates.CheckOnLaunchAsync();
         await main.Updates.InstallCommand.ExecuteAsync(null);
+        Assert.Equal(1, updater.Applies);
+        Assert.Equal(1, provider.ReleaseCount);
+
         await main.ShutdownAsync();
 
         Assert.Equal(1, provider.ReleaseCount);
@@ -468,12 +467,17 @@ public class StartupShutdownTests
             }
         }
 
-        public async IAsyncEnumerable<TranscriptSegment> TranscribeAsync(
+        public IAsyncEnumerable<TranscriptSegment> TranscribeAsync(
             IAudioSource audio, TranscriptionOptions options, IProgress<TranscriptionProgress>? progress = null,
-            [EnumeratorCancellation] CancellationToken ct = default)
+            CancellationToken ct = default)
+        {
+            DecodeCount++;
+            return DecodeAsync(ct);
+        }
+
+        private static async IAsyncEnumerable<TranscriptSegment> DecodeAsync([EnumeratorCancellation] CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            DecodeCount++;
             await Task.Yield();
             yield return new TranscriptSegment
             {
@@ -488,34 +492,25 @@ public class StartupShutdownTests
         }
     }
 
-    private sealed class GatedProvider : IEngineProvider
+    private sealed class GatedProvider : TestEngineProvider
     {
         public GatedEngine Engine { get; } = new();
         public Func<bool>? IsRunning { get; set; }
         public bool? RunningAtRelease { get; private set; }
         public int ReleaseCount { get; private set; }
         public int CreateCount { get; private set; }
-        public bool IsModelAvailable(EngineSelection selection) => true;
-        public ITranscriptionEngine Create(EngineSelection selection) { CreateCount++; return Engine; }
-        public bool SupportsSpeakerLabelling => false;
-        public ISpeakerLabeller? CreateSpeakerLabeller() => null;
-        public SpeakerLabellerLimits? SpeakerLimits => null;
-        public bool SupportsDiariserBatchSize => false;
-        public bool DiariserRunsInTorch => false;
-        public string? DiarisationModelDirectory => null;
-        public Task<IReadOnlyList<string>?> AvailableDiariserProvidersAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<string>?>(null);
-        public string? DescribeLabeller(ISpeakerLabeller labeller) => null;
-        public string? DescribeTranslator(ITranscriptTranslator translator) => null;
-        public string? DescribeUnavailable(ModelTask task) => "Not part of this test.";
-        public bool SupportsTranslation(ModelDescriptor? recogniser) => false;
-        public string? DescribeUnavailableTranslation(ModelDescriptor? recogniser) => "Not part of this test.";
-        public ITranscriptTranslator? CreateTranslator(ModelDescriptor? recogniser) => null;
-        public bool SupportsTidying => false;
-        public ITranscriptTidier? CreateTidier() => null;
-        public bool SupportsNeuralSpeechDetection => false;
-        public ISpeechDetector? CreateSpeechDetector() => null;
-        public void ReleaseBackend() { ReleaseCount++; RunningAtRelease = IsRunning?.Invoke(); }
+
+        public override ITranscriptionEngine Create(EngineSelection selection)
+        {
+            CreateCount++;
+            return Engine;
+        }
+
+        public override void ReleaseBackend()
+        {
+            ReleaseCount++;
+            RunningAtRelease = IsRunning?.Invoke();
+        }
     }
 
     private sealed class GatedFetcher : IMediaUrlFetcher

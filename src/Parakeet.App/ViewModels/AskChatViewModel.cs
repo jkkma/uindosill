@@ -37,9 +37,6 @@ namespace Parakeet.App.ViewModels;
 /// </remarks>
 public sealed partial class AskChatViewModel : ObservableObject
 {
-    /// <summary>Windows handed to the model per question: ~2k tokens of evidence at the
-    /// default window length, well inside the engine's context.</summary>
-
     private readonly IAnswerEngineProvider? _provider;
     private readonly ModelSession? _session;
     private readonly Func<bool> _transcriptionRunning;
@@ -224,16 +221,12 @@ public sealed partial class AskChatViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Moves the chat onto another recording. The conversation clears: its citations were ids
-    /// into the transcript that is no longer open, and a chip that seeks the wrong recording is
-    /// worse than an empty panel.
-    /// </summary>
-    /// <summary>
     /// Each section and each set of generated notes stays within the ordinary answer context.
     /// Every source window is read; the budget divides the work rather than dropping passages.
     /// </summary>
     private const int SummaryBudgetChars = TranscriptSummaryBuilder.DefaultBudgetChars;
 
+    /// <summary>Switches recordings and clears the conversation and its old citation targets.</summary>
     public void SetRecording(JobViewModel? recording)
     {
         var recordingChanged = !ReferenceEquals(recording, _recording);
@@ -241,11 +234,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         RefreshDocument(recordingChanged);
     }
 
-    /// <summary>
-    /// Re-reads which document the ask runs over — the English when the recording has one, the
-    /// transcript as spoken otherwise. Called when the selection changes and when a transcript
-    /// or a translation arrives on the open recording.
-    /// </summary>
+    /// <summary>Refreshes the evidence document after the selection or available panes change.</summary>
     public void RefreshDocument() => RefreshDocument(recordingChanged: false);
 
     private void RefreshDocument(bool recordingChanged)
@@ -359,7 +348,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             {
                 _coverWindows = null;
                 _routingVocabulary = null;
-                RefreshConversationNames(names);
+                _previousTurn = WithCurrentNames(_previousTurn, names);
             }
 
             _windowNames = names;
@@ -504,11 +493,7 @@ public sealed partial class AskChatViewModel : ObservableObject
 
             if (evidence.Count == 0)
             {
-                // The abstention is a claim about the recording — "it doesn't answer that" — and
-                // it is only honest when the tier that came up empty was the right one for the
-                // question. Where the router already judged retrieval the wrong tool and fell
-                // back to it on cost alone, its empty result says nothing about the recording,
-                // so the panel explains the situation instead of asserting a falsehood about it.
+                // An empty summary plan does not establish whether the recording covers the topic.
                 if (routed is { Basis: RoutingBasis.GlobalButTooLong })
                 {
                     entry.Fail(
@@ -558,7 +543,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             {
                 if (!entry.Abstained && finalRequest.OmittedSummaryRanges.Count == 0 && !cancellation.IsCancellationRequested)
                 {
-                    RememberTurn(entry, question, validation, citationTranscript, document, names, requestedSpeaker,
+                    RememberTurn(entry, question, validation, citationTranscript, names, requestedSpeaker,
                         directSubject, inferFromPrevious, asksForIdentityBeyondSpeech);
                 }
                 else if (entry.Abstained && changesSubject)
@@ -657,9 +642,6 @@ public sealed partial class AskChatViewModel : ObservableObject
             .FirstOrDefault();
     }
 
-    private void RefreshConversationNames(IReadOnlyDictionary<string, string>? names) =>
-        _previousTurn = WithCurrentNames(_previousTurn, names);
-
     private static ConversationTurn? WithCurrentNames(ConversationTurn? turn, IReadOnlyDictionary<string, string>? names)
     {
         if (turn is null)
@@ -681,7 +663,7 @@ public sealed partial class AskChatViewModel : ObservableObject
     }
 
     private void RememberTurn(ChatEntryViewModel entry, string question, AnswerValidation validation,
-        TranscriptDocument original, TranscriptDocument displayed, IReadOnlyDictionary<string, string>? names,
+        TranscriptDocument original, IReadOnlyDictionary<string, string>? names,
         string? requestedSpeaker, (string Label, string Name)? directSubject,
         ConversationTurn? continuation, bool asksForIdentityBeyondSpeech)
     {
@@ -736,7 +718,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         if (claims.Count > 0)
         {
             var speaker = asksForIdentityBeyondSpeech || actorUnresolved ? actor
-                : ResolveConversationSpeaker(original, displayed, requestedSpeaker,
+                : ResolveConversationSpeaker(original, names, requestedSpeaker,
                 claims.Select(item => (item.Claim, item.Resolved)), continuation);
             if (directSubject is { } subject
                 && SourcesReferToSpeaker(original, claims.SelectMany(item => item.Claim.Sources), subject.Label, subject.Name))
@@ -815,7 +797,7 @@ public sealed partial class AskChatViewModel : ObservableObject
     }
 
     private static (string Label, string Name)? ResolveConversationSpeaker(
-        TranscriptDocument original, TranscriptDocument displayed, string? requestedSpeaker,
+        TranscriptDocument original, IReadOnlyDictionary<string, string>? names, string? requestedSpeaker,
         IEnumerable<(ConversationClaim Claim, ResolvedBullet Resolved)> claims, ConversationTurn? continuation)
     {
         var attributions = claims.Select(item =>
@@ -949,27 +931,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             return labels is [string speaker] ? speaker : null;
         }
 
-        string DisplayName(string label)
-        {
-            for (var i = 0; i < original.Segments.Count; i++)
-            {
-                var segment = original.Segments[i];
-                if (segment.Speaker == label)
-                {
-                    return displayed.Segments[i].Speaker ?? label;
-                }
-
-                for (var word = 0; word < segment.Words.Count; word++)
-                {
-                    if (segment.Words[word].Speaker == label)
-                    {
-                        return displayed.Segments[i].Words[word].Speaker ?? label;
-                    }
-                }
-            }
-
-            return label;
-        }
+        string DisplayName(string label) => names?.GetValueOrDefault(label) ?? label;
     }
 
     private static IEnumerable<string?> SegmentSpeakers(TranscriptSegment segment)
@@ -1150,9 +1112,7 @@ public sealed partial class AskChatViewModel : ObservableObject
             var estimate = PromptChars(
                 request.Question, request.Evidence, request.PreviousTurn, request.RecordingName, sectioned);
             var estimatedContext = AnswerContextBudget.ContextTokensFor(estimate);
-            var contextLimit = request.Mode == AnswerMode.WholeTranscript
-                ? AnswerContextBudget.Maximum
-                : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
+            var contextLimit = ContextLimit(request.Mode);
             var context = automaticWhole ? AnswerContextBudget.Minimum : Math.Min(estimatedContext, contextLimit);
             if (recovery is not null)
             {
@@ -1195,6 +1155,10 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
     }
 
+    private static int ContextLimit(AnswerMode mode) => mode == AnswerMode.WholeTranscript
+        ? AnswerContextBudget.Maximum
+        : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
+
     private async Task<string> ReadAnswerTextAsync(
         AskRequest request, ChatEntryViewModel entry, AnswerEngineSelection selection, CancellationToken ct,
         bool stream, bool allowGrowth = true)
@@ -1202,9 +1166,7 @@ public sealed partial class AskChatViewModel : ObservableObject
         // The progress callback captures the UI context. Intermediate text remains private.
         var progress = stream ? new Progress<AskProgress>(entry.OnProgress) : null;
         var text = new StringBuilder();
-        var contextLimit = request.Mode == AnswerMode.WholeTranscript
-            ? AnswerContextBudget.Maximum
-            : AnswerContextBudget.MaximumRetrievalAndSummaryContext;
+        var contextLimit = ContextLimit(request.Mode);
         var status = entry.Status;
         while (true)
         {
@@ -1547,11 +1509,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
     [ObservableProperty]
     private bool _isThinking;
 
-    /// <summary>
-    /// Set when the router answered a whole-recording question from retrieval anyway, so a thin
-    /// answer is not read as the recording being thin. Null otherwise — the provenance line
-    /// already says which mode ran, and a notice on every question teaches nobody anything.
-    /// </summary>
+    /// <summary>Explains a routing change such as reading in sections or broadening the search.</summary>
     [ObservableProperty]
     private string? _routingNotice;
 
@@ -1653,7 +1611,7 @@ public sealed partial class ChatEntryViewModel : ObservableObject
             + ".";
     }
 
-    /// <summary>What the abstention says. One sentence, no apology, no invention.</summary>
+    /// <summary>The default abstention for an answer without supporting evidence.</summary>
     public string AbstainedText { get; private set; } =
         "No answer was found in the transcript passages checked. Try rephrasing your question.";
 

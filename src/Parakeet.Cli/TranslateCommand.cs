@@ -13,13 +13,7 @@ namespace Parakeet.Cli;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <c>transcribe --translate</c> already writes English, but it transcribes first, and the ASR pass
-/// costs orders of magnitude more than the translator does. Holding the decode loop to a reference
-/// corpus through that path would mean hours of Parakeet decoding to produce text the ASR
-/// contributes nothing to — and worse, it would mean having audio for the reference sentences,
-/// which for a text corpus like FLEURS' transcripts nobody does. This is the path the translation
-/// measurements are run through, and it is the same translator behind the same seam, so what is
-/// measured is what the product runs.
+/// Text-corpus scoring uses the same translator as <c>transcribe --translate</c> without ASR.
 /// </para>
 /// <para>
 /// <b>One line in, one line out, in order.</b> A blank line comes back blank rather than being
@@ -40,26 +34,9 @@ internal static class TranslateCommand
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(parsed);
 
-        if (parsed.Positionals.Count == 0)
+        if (!CliInputs.TryResolveFileInputs(context, parsed, "translate needs at least one text file.", out var id))
         {
-            context.WriteError("translate needs at least one text file.");
             return ExitCodes.UsageError;
-        }
-
-        var id = parsed.Value("id");
-        if (id is { Length: > 0 } && parsed.Positionals.Count > 1)
-        {
-            context.WriteError("--id names one output, so it takes one input file.");
-            return ExitCodes.UsageError;
-        }
-
-        foreach (var path in parsed.Positionals)
-        {
-            if (!File.Exists(path))
-            {
-                context.WriteError($"File not found: {path}");
-                return ExitCodes.UsageError;
-            }
         }
 
         var outputDirectory = parsed.Value("out");
@@ -81,7 +58,7 @@ internal static class TranslateCommand
 
         // The factory has already loaded it, so these capabilities are the sidecar's own answers
         // rather than this side's expectation of them.
-        TranslatorFactory.Check(translator, []);
+        TranslatorFactory.CheckSourceLanguage(translator);
 
         var capabilities = translator.Capabilities;
         context.WriteError(
@@ -280,15 +257,7 @@ internal static class TranslateCommand
         return ExitCodes.Success;
     }
 
-    /// <summary>
-    /// One segment per line, timed by line number.
-    /// </summary>
-    /// <remarks>
-    /// The times are the line's index and are honestly synthetic — there is no audio here and no
-    /// clock to take them from. They exist because the seam takes segments and a segment has a
-    /// start and an end, and the translator is required to hand them back untouched, which this
-    /// command relies on to keep the output in the input's order.
-    /// </remarks>
+    /// <summary>One segment per input line, ordered by index with synthetic times.</summary>
     private static IReadOnlyList<TranscriptSegment> ToSegments(IReadOnlyList<string> lines)
     {
         var segments = new List<TranscriptSegment>(lines.Count);

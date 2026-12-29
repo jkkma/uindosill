@@ -13,7 +13,7 @@ public class AskGroundingTests
     [InlineData("Maria said «the budget was approved» [S2]", true)]
     public void NarrowingACompoundRawCitationRequiresAMatchInTheNarrowedSpeech(string response, bool canAnchor)
     {
-        var document = Document("Jo opened the meeting.", "Maria said the budget was approved.");
+        var document = TranscriptFixtures.Transcript("Jo opened the meeting.", "Maria said the budget was approved.");
         var window = TranscriptWindowBuilder.FromRun(document, 1, 2);
         var result = CitationValidator.Validate(AnswerParser.Parse(response), document, shownEvidence: [window]);
 
@@ -23,7 +23,7 @@ public class AskGroundingTests
     [Fact]
     public void AQuoteCannotCreateAnUnshownLabelDuringNoteReductionOrSynthesis()
     {
-        var document = Document("Jo opened the meeting.", "Maria said the budget was approved.");
+        var document = TranscriptFixtures.Transcript("Jo opened the meeting.", "Maria said the budget was approved.");
         var window = TranscriptWindowBuilder.FromRun(document, 1, 2);
         var note = TranscriptSummaryBuilder.CreateNote(
             "- They opened the meeting and approved the budget [S1-S2]", document, [window]);
@@ -40,7 +40,7 @@ public class AskGroundingTests
     [Fact]
     public void OnlyOneCompleteValidRawWindowCanProvideBroaderPlayback()
     {
-        var document = Document("Jo opened the meeting.", "Maria approved the budget.", "Jo ended the meeting.");
+        var document = TranscriptFixtures.Transcript("Jo opened the meeting.", "Maria approved the budget.", "Jo ended the meeting.");
         var answer = AnswerParser.Parse("Maria approved the budget. [S2]", allowLead: true);
         var first = TranscriptWindowBuilder.FromRun(document, 1, 2);
         var second = TranscriptWindowBuilder.FromRun(document, 2, 3);
@@ -59,7 +59,7 @@ public class AskGroundingTests
     [Fact]
     public void ASectionNormalizesAnUnquotedPartialLabelToItsUniqueRawPassage()
     {
-        var document = Document("Jo opened the meeting.", "Maria approved the budget.", "Jo ended the meeting.");
+        var document = TranscriptFixtures.Transcript("Jo opened the meeting.", "Maria approved the budget.", "Jo ended the meeting.");
         var window = TranscriptWindowBuilder.FromRun(document, 1, 2);
         var note = TranscriptSummaryBuilder.CreateNote(
             "- Maria approved the budget [S2, S1-S2, S1]", document, [window]);
@@ -88,14 +88,14 @@ public class AskGroundingTests
     [InlineData("Wir haben's gesehen!", "wir haben s gesehen", true)]
     public void VerbatimChecksPreserveTheMeaningOfWrittenAmounts(string speech, string quote, bool matches)
     {
-        var document = Document(speech);
+        var document = TranscriptFixtures.Transcript(speech);
         Assert.Equal(matches, CitationValidator.Resolve(Citation.Parse("S1"), document, quote).Check.QuoteMatches);
     }
 
     [Fact]
     public void MixedEvidenceSeparatesKnownAndUnknownWordTurns()
     {
-        var initial = Document("I want to run. Maybe. Stop now.");
+        var initial = TranscriptFixtures.Transcript("I want to run. Maybe. Stop now.");
         var document = initial with
         {
             Segments =
@@ -129,7 +129,7 @@ public class AskGroundingTests
     [InlineData("'it's fabricated'")]
     public void ASectionRejectsUnverifiedQuotedText(string quotation)
     {
-        var document = Document("They said the budget was approved.");
+        var document = TranscriptFixtures.Transcript("They said the budget was approved.");
         var window = TranscriptWindowBuilder.FromRun(document, 1, 1);
         var output = $"- They said {quotation} [S1]";
         var answer = AnswerParser.Parse(output);
@@ -141,7 +141,7 @@ public class AskGroundingTests
     [Fact]
     public void ContractionsAndPossessivesDoNotMakeNotesUnusable()
     {
-        var document = Document("We can't accept the suppliers' terms. It's the reader’s decision.");
+        var document = TranscriptFixtures.Transcript("We can't accept the suppliers' terms. It's the reader’s decision.");
         var window = TranscriptWindowBuilder.FromRun(document, 1, 1);
         var output = "- They can't accept the suppliers' terms. It’s the reader’s decision. [S1]";
         Assert.False(Assert.Single(AnswerParser.Parse(output).Bullets).HasUncheckedQuotedText);
@@ -162,7 +162,7 @@ public class AskGroundingTests
     [Fact]
     public void MalformedCitationAlongsideAValidGroupIsAnUnresolvedCitation()
     {
-        var document = Document("We agreed.", "We left.", "We called back.");
+        var document = TranscriptFixtures.Transcript("We agreed.", "We left.", "We called back.");
         var result = CitationValidator.Validate(
             AnswerParser.Parse("- They agreed. [S1, S2–S3]"), document);
         var bullet = Assert.Single(result.Bullets);
@@ -178,7 +178,7 @@ public class AskGroundingTests
     [InlineData("08:30", false)]
     public void AModelClockMustBeSpokenInItsCitedSource(string clock, bool uncheckedClock)
     {
-        var document = Document("The next meeting starts at 08:30.");
+        var document = TranscriptFixtures.Transcript("The next meeting starts at 08:30.");
         var result = CitationValidator.Validate(
             AnswerParser.Parse($"- The meeting starts at {clock}. [S1]"), document);
         Assert.Equal(uncheckedClock, Assert.Single(result.Bullets).HasUnverifiedTime);
@@ -188,7 +188,7 @@ public class AskGroundingTests
     [Fact]
     public void ReversedRangesHaveNoPlaybackAnchorAndIndividualSegmentsRetainTheirs()
     {
-        var initial = Document("A late remark.", "An earlier remark.");
+        var initial = TranscriptFixtures.Transcript("A late remark.", "An earlier remark.");
         var document = initial with
         {
             AudioDuration = TimeSpan.FromMinutes(11),
@@ -205,15 +205,4 @@ public class AskGroundingTests
         Assert.False(range.Check.CanAnchor);
         Assert.Null(range.Check.QuoteMatches);
     }
-
-    private static TranscriptDocument Document(params string[] texts) => new()
-    {
-        AudioDuration = TimeSpan.FromSeconds(10 * texts.Length),
-        Segments = texts.Select((text, index) => new TranscriptSegment
-        {
-            Start = TimeSpan.FromSeconds(10 * index),
-            End = TimeSpan.FromSeconds(10 * (index + 1)),
-            Text = text,
-        }).ToArray(),
-    };
 }

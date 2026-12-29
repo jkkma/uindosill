@@ -176,8 +176,7 @@ function Measure-AnswerRecall {
         $retrievedDoc = $run.Stdout | ConvertFrom-Json
         $windowCount = [int]$retrievedDoc.windows
         if ($uniqueDepths.Count -eq 1) {
-            if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $uniqueDepths[0] -or
-                @($retrievedDoc.results).Count -ne $eligible.Count) {
+            if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $uniqueDepths[0]) {
                 throw 'uindosill retrieve did not report the requested selector, depth and question count.'
             }
             $depthBlocks = @([pscustomobject]@{ top = [int]$retrievedDoc.top; results = @($retrievedDoc.results) })

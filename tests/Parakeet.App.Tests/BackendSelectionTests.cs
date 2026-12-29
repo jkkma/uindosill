@@ -249,14 +249,16 @@ public class BackendSelectionTests
         try
         {
             var store = new AppSettingsStore(path);
-            Assert.True(store.Save(new AppSettings { Backend = ComputeBackend.Cuda }));
+            Assert.True(store.Save(new AppSettings { Backend = ComputeBackend.Cuda, CheckForUpdatesOnLaunch = true }));
 
             // Through the view model that owns the switch, because that is the call site that had
             // the bug: it built a fresh AppSettings for one field.
             var updates = new UpdatesViewModel(new NotInstalledUpdater(), store) { CheckOnLaunch = false };
             Assert.False(updates.CheckOnLaunch);
 
-            Assert.Equal(ComputeBackend.Cuda, store.Load().Backend);
+            var saved = store.Load();
+            Assert.Equal(ComputeBackend.Cuda, saved.Backend);
+            Assert.False(saved.CheckForUpdatesOnLaunch);
         }
         finally
         {

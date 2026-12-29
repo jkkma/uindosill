@@ -89,6 +89,16 @@ public class EngineTests
         Assert.Equal(8000, pcm.Length);
         Assert.InRange(pcm.Span[4000], 0.49f, 0.51f);
         if (rate == 16000) Assert.Equal(segment.Samples, pcm);
+
+        // A linear ramp at one unit per second has known values at these interior times.
+        var ramp = Enumerable.Range(0, rate / 2).Select(i => (float)i / rate).ToArray();
+        var converted = CohereEngine.ToMono16K(new AudioSegment
+        {
+            Index = segment.Index, Start = segment.Start, SampleRate = rate, Samples = ramp,
+        });
+        Assert.Equal(8000, converted.Length);
+        Assert.InRange(converted.Span[2000], 0.124f, 0.126f);
+        Assert.InRange(converted.Span[6000], 0.374f, 0.376f);
     }
 
     [Fact]

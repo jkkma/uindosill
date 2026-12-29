@@ -5,15 +5,8 @@ namespace Parakeet.Core.Transcription;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Why it exists.</b> A segment is whatever the voice-activity detector cut — up to the segment
-/// cap, thirty seconds by default — and on audio with a bed under the speech the energy gate never
-/// sees a pause, so a segment runs to the cap holding a dozen sentences. Measured on a broadcast
-/// documentary on 2026-08-23: a 29.4 s segment of 389 characters and nine sentences, over a bed
-/// sitting at −23 dBFS median against a gate that cannot close above −35, while the model's own word
-/// timings showed pauses of 0.96 s, 0.96 s and 1.84 s after sentence-final words inside it. The
-/// segment is the unit a citation points at and the unit every recorded figure counts, so the
-/// segment itself is not changed; what reads by the sentence is whatever asks this for the pieces —
-/// the Ask tab's lines. <c>docs/UNPROVEN.md</c> has the measurement.
+/// Long recognition segments can contain several sentences. This view splits them using the
+/// measured word timings and keeps the source segments available for citations.
 /// </para>
 /// <para>
 /// <b>Every time on a piece is a time the engine reported.</b> A piece starts at its first word and
@@ -34,14 +27,8 @@ namespace Parakeet.Core.Transcription;
 /// Three shapes are refused outright because their stop is not a sentence's: a single letter
 /// (<c>z. B.</c>, <c>u. a.</c>), digits alone (the ordinal in <c>am 3. Oktober</c>, at the cost of
 /// <c>seit 1990. Dann</c>) and a word with a stop inside it (<c>z.B.</c>, <c>d.h.</c>, <c>e.g.</c>).
-/// What that does not catch is an abbreviation before a capital or a number — <c>Dr. Müller</c>,
-/// <c>ca. 40</c>, <c>Nr. 5</c> — which reads as a sentence end; a list of abbreviations per language
-/// was declined, because twenty-five languages of them is a second thing to keep right and a wrong
-/// cut costs one line break. A digit opens a sentence here because the measurement said so: on the
-/// one file this was run against, every full stop the rule declined before a digit — four of its
-/// five declines — was a real sentence end, and the <c>ca. 40</c> it would have protected did not
-/// occur. The rule was measured on one German documentary and nowhere else: <c>docs/UNPROVEN.md</c>
-/// says how often it fired and what it got wrong there.
+/// An abbreviation before a capital or digit, such as <c>Dr. Müller</c> or <c>Nr. 5</c>,
+/// can satisfy the sentence-ending heuristic and produce an extra line break.
 /// </para>
 /// <para>
 /// Splitting never merges — it only ever makes segments smaller — and joining the pieces' texts with
@@ -172,14 +159,14 @@ public static class SentenceSplitter
 
         // Full stops specific to these scripts and question/exclamation marks do not
         // depend on capitalization. Their preceding token can be a single character.
-        if (token[^1] is '。' or '！' or '？' or '؟' or '۔' or '።' or '।' or '॥' or '!' or '?')
+        if (token[^1] is not ('.' or '…'))
         {
             return letters + digits > 0 && next.Length > 0 && char.IsLetterOrDigit(next[0]);
         }
 
         // Marks alone end nothing; a single letter is an abbreviation; digits alone are an ordinal;
         // a stop inside the word is a z.B. — each refused rather than guessed at.
-        if (letters + digits == 0 || letters == 0 || (letters == 1 && digits == 0) || stopInside)
+        if (letters == 0 || (letters == 1 && digits == 0) || stopInside)
         {
             return false;
         }

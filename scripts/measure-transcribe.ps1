@@ -115,19 +115,8 @@ try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
-    if (-not $SkipBuild) {
-        Write-Host 'Building...' -ForegroundColor Cyan
-        dotnet build src/Parakeet.Cli -c $Configuration --nologo | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-    }
-
-    $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill.exe"
-    if (-not (Test-Path -LiteralPath $exe)) {
-        $exe = Join-Path $repo "src/Parakeet.Cli/bin/$Configuration/net10.0/uindosill"
-    }
-    if (-not (Test-Path -LiteralPath $exe)) {
-        throw "Built executable not found. Run without -SkipBuild, or check bin/$Configuration/net10.0."
-    }
+    . (Join-Path $PSScriptRoot 'measure-common.ps1')
+    $exe = Resolve-MeasurementCli -Repo $repo -Configuration $Configuration -SkipBuild:$SkipBuild
 
     $arguments = @(
         'transcribe'

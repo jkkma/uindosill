@@ -86,7 +86,6 @@ internal static class TranscribeCommand
                 OutputDirectory = parsed.Value("out"),
                 Overwrite = overwrite,
 
-                // What makes a translated run's output its own rather than the transcription run's.
                 StemSuffix = translationOptions is null ? string.Empty : TranslatedInfix,
             })
             .ToList();
@@ -146,34 +145,21 @@ internal static class TranscribeCommand
         jobs = jobs.Select(job => job with { ReservedOutputPaths = reserved }).ToList();
         var tracePaths = traces.ToDictionary(trace => trace.InputPath, trace => trace.Path, TranscriptOutputPath.Comparer);
 
-        // The speech detector, resolved before the ASR engine for the reason the diariser is below:
-        // "download the speech-detection model" is the answer to --vad neural, and it should arrive
-        // before the ASR weights load rather than after. One detector for the whole command —
-        // every file opens its own stream on it — disposed with the command.
+        // Preflight the requested passes before loading ASR so their own errors surface first.
         using var speechDetector = SpeechDetectorFactory.Create(context, parsed);
         options = options with { SpeechDetector = speechDetector };
 
-        // Resolved before anything else, for the same reason the diariser is: the answer to
-        // "--translate, and this build has no translator" is not a message about the ASR weights,
-        // and it is not one that arrives after a three-hour decode.
         if (translationOptions is not null)
         {
             TranslatorFactory.Resolve(context, TranslationRequestFrom(context, parsed), formats);
         }
 
-        // And the tidier, for the same reason: "the tidying model is not installed" and "no
-        // llama-server drop is vendored" are answers to --tidy, and they arrive before the
-        // recogniser's weights load.
         if (tidyOptions is not null)
         {
             TidierFactory.Resolve(context, TidyRequestFrom(parsed, tidyOptions));
         }
 
-        // Resolved before the ASR engine, and only resolved — the labeller itself is built below,
-        // after the engine, so the "using the canned X" messages stay in their old order. The point
-        // is the message a user gets when the diariser is missing: "download the ASR model you have
-        // not got" is the wrong answer to --speakers, and it is the answer they would get if the
-        // engine were the first thing to fail.
+        // Build the labeller after the ASR engine to preserve diagnostic order.
         var labellerRequest = speakerOptions is null ? null : new LabellerRequest
         {
             Fake = parsed.HasFlag("fake"),
@@ -228,16 +214,14 @@ internal static class TranscribeCommand
             ? null
             : await LabellerFactory.CreateAsync(context, labellerRequest, speakerOptions!, ct).ConfigureAwait(false);
 
-        // The other opt-in, created after the labeller because it runs after it. Its capabilities
-        // are checked against the formats now rather than at write time: refusing a file's fourth
-        // output after the first three have been written is not a refusal.
+        // Build translation after the labeller, in pass order.
         await using var translator = translationOptions is null
             ? null
             : await TranslatorFactory.CreateAsync(context, TranslationRequestFrom(context, parsed), ct).ConfigureAwait(false);
 
         if (translator is not null)
         {
-            TranslatorFactory.Check(translator, formats);
+            TranslatorFactory.CheckSourceLanguage(translator);
             TranslatorFactory.ReportIgnoredContext(context, translator, translationOptions!);
             WarnAboutLanguageHint(context, parsed);
         }
@@ -255,9 +239,9 @@ internal static class TranscribeCommand
         var ensureEngineLoadedAsync = CreateEngineLoader(
             context, engine, requestedBackend, backendWasNamed, parsed.HasFlag("fake"));
 
-        var runner = new BatchTranscriptionRunner((job, progress, token) => RunOneAsync(
+        var runner = new BatchTranscriptionRunner((job, _, token) => RunOneAsync(
             context, engine, ensureEngineLoadedAsync, labeller, translator, job, options, speakerOptions,
-            translationOptions, tidier, tidyOptions, progress, quiet, token, tracePaths.GetValueOrDefault(job.InputPath)));
+            translationOptions, tidier, tidyOptions, quiet, token, tracePaths.GetValueOrDefault(job.InputPath)));
 
         var results = await runner.RunAsync(jobs, progress: null, ct).ConfigureAwait(false);
 
@@ -396,18 +380,7 @@ internal static class TranscribeCommand
             return null;
         }
 
-        int? count = null;
-        if (parsed.Value("speaker-count") is { Length: > 0 } countText)
-        {
-            if (!CommandLineParser.TryParseInt(countText, out var value) || value < 1)
-            {
-                throw new CliUsageException($"--speaker-count needs a positive integer, got '{countText}'.");
-            }
-
-            count = value;
-        }
-
-        var options = new SpeakerLabellingOptions { SpeakerCount = count };
+        var options = new SpeakerLabellingOptions { SpeakerCount = DiariseCommand.ParseSpeakerCount(parsed) };
         options.Validate();
         return options;
     }
@@ -579,15 +552,6 @@ internal static class TranscribeCommand
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Nothing in this command reported the loaded backend at all until 2026-08-20, which was
-    /// survivable while a bare <c>--backend</c> always meant Vulkan: the fallback from there is
-    /// CPU, and the user had typed nothing to be contradicted. It stopped being survivable when the
-    /// default became "the fastest tier on disk". A machine carrying the CUDA drop with no working
-    /// driver behind it now silently resolves to CUDA, fails, and lands on CPU — twelve times
-    /// slower than the CUDA it was reaching for and seven times slower than the Vulkan it skipped,
-    /// with no line of output to say why a job that used to take four minutes took fifty.
-    /// </para>
-    /// <para>
     /// It names Vulkan when CUDA falls through because the loader's chain is CUDA then CPU and
     /// never CUDA then Vulkan — deliberately, so that a deliberate CUDA request fails loudly — and
     /// a reader who did not choose CUDA needs telling that the middle tier is still there and how
@@ -650,9 +614,7 @@ internal static class TranscribeCommand
 
         if (loaded is null)
         {
-            // Not a fallback — nothing is known either way. The library was found where its backend
-            // cannot be read off its path, and until 2026-08-22 the requested one was recorded in
-            // its place, which is how a flat CPU build became "vulkan" in a transcript's provenance.
+            // A flat or system path cannot identify the loaded backend.
             return $"{how} but the native loader found its library in a directory with no backend name, a flat " +
                    "layout, or the system search path, so which backend is running is not known and the " +
                    "transcript records none.";
@@ -688,7 +650,6 @@ internal static class TranscribeCommand
         TranslationOptions? translationOptions,
         ITranscriptTidier? tidier,
         TidyOptions? tidyOptions,
-        IProgress<TranscriptionProgress>? _,
         bool quiet,
         CancellationToken ct,
         string? tidyTracePath = null)
@@ -824,13 +785,7 @@ internal static class TranscribeCommand
             {
                 document = english;
 
-                // Dates and figures are what a listener checks a transcript for, and they are where a
-                // two-model cascade meets worst. Compared against the transcript as the engine wrote
-                // it, which is what `transcribed` is being kept for, so the comparison is against what
-                // was heard rather than against a second reading of the English.
-                // Against the units the translator was actually given — the sentences — not the
-                // segments: the English pairs with those by index, and a segment of three
-                // sentences is three English segments now.
+                // Pair translated segments with the source sentences the translator received.
                 numeralWarning = TranslationNumerals.Describe(TranscriptTranslation.Units(transcribed), document.Segments);
             }
             else
@@ -993,40 +948,10 @@ internal static class TranscribeCommand
             $"No speech found. Peak level {report.PeakDb:0.#} dBFS across {report.TotalAudio:hh\\:mm\\:ss} of audio.");
     }
 
-    /// <summary>
-    /// Says how much audible material the gate kept out when the transcript is <i>not</i> empty —
-    /// the case the sentence above cannot cover, and the one an energy detector is weakest at: it
-    /// cannot tell quiet speech from a fan, so it says how much there was of either and leaves the
-    /// judgement to the person who knows what was recorded. Until 2026-08-22 a partial loss — the
-    /// first phrase under a gate that opened too high — was reported nowhere.
-    /// </summary>
-    internal static string? DescribeUnsegmented(ITranscriptionEngine engine, TranscriptDocument document)
-    {
-        if (document.IsEmpty
-            || (engine as SegmentingTranscriptionEngine)?.LastSegmentationReport is not { UnsegmentedAudibleIsMaterial: true } report)
-        {
-            return null;
-        }
-
-        // The gate and a detector fail in different directions, and the sentence says which ran: the
-        // gate misses quiet speech under noise, while a detector that is working keeps music and
-        // ambience out on purpose — so on a recording with a bed the count is usually the bed, not
-        // a loss, and telling somebody to decode everything would be telling them to decode the music.
-        if (!string.Equals(report.SpeechDetector, StreamingSegmenter.EnergyGateName, StringComparison.Ordinal))
-        {
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"{report.UnsegmentedAudibleAudio.TotalSeconds:0.#} s of audio above {report.AudibleThresholdDb:0} dBFS was " +
-                $"judged not to be speech by {report.SpeechDetector} and was not decoded: music, ambience, or speech it " +
-                $"missed. Re-run with --vad energy or --no-vad to decode it.");
-        }
-
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{report.UnsegmentedAudibleAudio.TotalSeconds:0.#} s of audio above {report.AudibleThresholdDb:0} dBFS sat below " +
-            $"the voice-activity gate and was not decoded. If this recording is quiet speech over background noise, " +
-            $"re-run with --no-vad to decode everything.");
-    }
+    internal static string? DescribeUnsegmented(ITranscriptionEngine engine, TranscriptDocument document) =>
+        UnsegmentedAudioWarning.Describe(engine, document,
+            "Re-run with --vad energy or --no-vad to decode it.",
+            "If this recording is quiet speech over background noise, re-run with --no-vad to decode everything.");
 
     /// <summary>
     /// Script changes describe the decoded text. They cannot identify the language of the audio.
@@ -1149,9 +1074,6 @@ internal static class TranscribeCommand
                 case JobState.Cancelled:
                     cancelled++;
                     context.WriteError($"{result.Job.DisplayName}: cancelled");
-                    break;
-
-                default:
                     break;
             }
         }

@@ -186,11 +186,6 @@ def truncate_text(text: str, limit: int, *, suffix: str = " [… truncated]") ->
     return text[:keep].rstrip() + suffix, True
 
 
-def json_sha256(payload: object) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -212,19 +207,6 @@ def bounded_float(value: str) -> float:
     if not (0.1 <= parsed <= 600.0):
         raise argparse.ArgumentTypeError("must be between 0.1 and 600 seconds")
     return parsed
-
-
-def bounded_int(minimum: int, maximum: int):
-    def parse(value: str) -> int:
-        try:
-            parsed = int(value)
-        except ValueError as error:
-            raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from error
-        if not (minimum <= parsed <= maximum):
-            raise argparse.ArgumentTypeError(f"must be between {minimum} and {maximum}")
-        return parsed
-
-    return parse
 
 
 def emit(stream: Any, text: str) -> None:
@@ -501,7 +483,6 @@ class NormalizedEvidence:
     text: str
     start_seconds: float | None
     end_seconds: float | None
-    raw: dict[str, Any]
 
 
 @dataclass
@@ -515,14 +496,12 @@ class NormalizedClaim:
     parsed_citations: list[Any] | None
     syntactically_resolved: int | None
     harness: dict[str, Any]
-    raw: dict[str, Any]
 
 
 @dataclass
 class NormalizedTurn:
     key: str
     conversation_id: str
-    conversation_index: int
     turn_index: int
     turn_id: str
     kind: str | None
@@ -538,7 +517,6 @@ class NormalizedTurn:
     failure: Any
     gold: dict[str, Any] | None
     human: Any
-    has_broader: bool
     continuation_applied: bool
     primary_disposition: str | None
 
@@ -553,7 +531,6 @@ class NormalizedInput:
     mode: Any
     conversations: list[dict[str, Any]]
     turns: list[NormalizedTurn]
-    raw_conversations: list[Any]
     ignored_broader: int
     continuation_applied: int
 
@@ -631,7 +608,6 @@ def _normalize_evidence(value: object, path: str) -> list[NormalizedEvidence]:
                 text=text_value,
                 start_seconds=float(start_seconds) if start_seconds is not None else None,
                 end_seconds=float(end_seconds) if end_seconds is not None else None,
-                raw=row,
             )
         )
     return result
@@ -693,7 +669,6 @@ def _normalize_claims(value: object, path: str, turn_id: str) -> list[Normalized
                 parsed_citations=parsed_citations,
                 syntactically_resolved=syntactic_count,
                 harness=harness,
-                raw=row,
             )
         )
     return result
@@ -788,36 +763,19 @@ def load_results(
             has_broader = bool(item.get("broader"))
             if has_broader:
                 ignored_broader += 1
-            continuation_applied = False
-            primary_disposition: str | None = None
             if "result" in item:
-                primary_turn = _expect_dict(item.get("result"), f"{item_path}.result")
-                primary_disposition = _optional_str(
-                    primary_turn.get("disposition"),
-                    f"{item_path}.result.disposition",
-                )
-                continuation = item.get("continuation")
-                if continuation is not None:
-                    continuation_obj = _expect_dict(continuation, f"{item_path}.continuation")
-                    raw_turn = _expect_dict(continuation_obj.get("result"), f"{item_path}.continuation.result")
-                    turn_path = f"{item_path}.continuation.result"
-                    continuation_applied = True
-                else:
-                    raw_turn = primary_turn
-                    turn_path = f"{item_path}.result"
+                turn_path = f"{item_path}.result"
+                raw_turn = _expect_dict(item.get("result"), turn_path)
             else:
+                turn_path = item_path
                 raw_turn = item
-                primary_disposition = _optional_str(
-                    raw_turn.get("disposition"),
-                    f"{item_path}.disposition",
-                )
-                if "continuation" in item and item.get("continuation") is not None:
-                    continuation_obj = _expect_dict(item.get("continuation"), f"{item_path}.continuation")
-                    raw_turn = _expect_dict(continuation_obj.get("result"), f"{item_path}.continuation.result")
-                    turn_path = f"{item_path}.continuation.result"
-                    continuation_applied = True
-                else:
-                    turn_path = item_path
+            primary_disposition = _optional_str(raw_turn.get("disposition"), f"{turn_path}.disposition")
+            continuation = item.get("continuation")
+            continuation_applied = continuation is not None
+            if continuation_applied:
+                continuation_obj = _expect_dict(continuation, f"{item_path}.continuation")
+                turn_path = f"{item_path}.continuation.result"
+                raw_turn = _expect_dict(continuation_obj.get("result"), turn_path)
             turn_id = raw_turn.get("id")
             if not isinstance(turn_id, str) or not turn_id.strip():
                 raise SchemaError("invalid_schema", f"{turn_path}.id must be a non-empty string")
@@ -875,7 +833,6 @@ def load_results(
                 NormalizedTurn(
                     key=key,
                     conversation_id=conversation_id,
-                    conversation_index=conv_index,
                     turn_index=turn_index,
                     turn_id=turn_id,
                     kind=kind,
@@ -891,7 +848,6 @@ def load_results(
                     failure=failure,
                     gold=gold_value,
                     human=human,
-                    has_broader=has_broader,
                     continuation_applied=continuation_applied,
                     primary_disposition=primary_disposition,
                 )
@@ -918,7 +874,6 @@ def load_results(
         mode=mode,
         conversations=conversations,
         turns=all_turns,
-        raw_conversations=conversations_value,
         ignored_broader=ignored_broader,
         continuation_applied=continuation_applied_count,
     )
@@ -1016,8 +971,6 @@ def select_turns(data: NormalizedInput, args: argparse.Namespace) -> Selection:
         limit_source = "default"
 
     chosen = matched if limit is None else matched[:limit]
-    if len(chosen) > hard_cap:
-        raise UsageError("selection_too_large", f"{len(chosen)} turns selected, above the hard cap of {hard_cap}")
     omitted = len(matched) - len(chosen)
     metadata = {
         "totalTurns": len(data.turns),
@@ -1688,14 +1641,7 @@ def _prior_answer_decision(
         turn_states,
         claim_check_enabled=claim_check_enabled,
     )
-    if prior_state is None:
-        return {
-            "policy": "included_unverified_no_prior_analysis",
-            "include": True,
-            "priorTurnKey": prior_turn.key if prior_turn else None,
-            "priorClaims": None,
-        }
-    claim_outputs = prior_state.get("claims", [])
+    claim_outputs = (prior_state or {}).get("claims", [])
     semantic = [claim["semantic"] for claim in claim_outputs]
     active = [item for item in semantic if item["status"] not in ("disabled",)]
     if not active:
@@ -1858,7 +1804,7 @@ class CliLocation:
     error: str | None = None
 
 
-def locate_cli(explicit: str | None, repo_root: Path, *, requested: bool) -> CliLocation:
+def locate_cli(explicit: str | None, repo_root: Path) -> CliLocation:
     if explicit is not None:
         path = Path(explicit).expanduser()
         if not path.is_absolute():
@@ -1867,8 +1813,6 @@ def locate_cli(explicit: str | None, repo_root: Path, *, requested: bool) -> Cli
         if not path.is_file():
             return CliLocation(path=None, source="explicit", error=f"--cli path not found or not a file: {path}")
         return CliLocation(path=path, source="explicit")
-    if not requested:
-        return CliLocation(path=None, source="auto")
     candidates = [
         repo_root / "src" / "Parakeet.Cli" / "bin" / "Release" / "net10.0" / "uindosill.exe",
         repo_root / "src" / "Parakeet.Cli" / "bin" / "Release" / "net10.0" / "uindosill",
@@ -2188,26 +2132,18 @@ class LabRunner:
         self._api_key_env_name: str | None = None
 
     def add_failure(self, stage: str, code: str, message: str, **context: Any) -> None:
-        entry = {
-            "stage": stage,
-            "code": code,
-            "message": self.redactor.redact(message)[:MAX_STORED_ERROR_CHARS],
-        }
-        for key, value in context.items():
-            if value is not None:
-                entry[key] = value
-        self.failures.append(entry)
+        self._record(self.failures, stage, code, message, context)
 
     def add_limit(self, stage: str, code: str, message: str, **context: Any) -> None:
-        entry = {
+        self._record(self.limits, stage, code, message, context)
+
+    def _record(self, entries: list[dict[str, Any]], stage: str, code: str, message: str, context: dict[str, Any]) -> None:
+        entries.append({
             "stage": stage,
             "code": code,
             "message": self.redactor.redact(message)[:MAX_STORED_ERROR_CHARS],
-        }
-        for key, value in context.items():
-            if value is not None:
-                entry[key] = value
-        self.limits.append(entry)
+            **{key: value for key, value in context.items() if value is not None},
+        })
 
     def setup(self, api_key: str | None, api_key_source: str | None) -> None:
         self.api_key_source = api_key_source
@@ -2246,7 +2182,7 @@ class LabRunner:
             )
             self._claim_request_cap = max(0, args.max_model_requests - rewrite_candidates)
         if self.retrieval_active:
-            self.cli_location = locate_cli(args.cli, ROOT, requested=True)
+            self.cli_location = locate_cli(args.cli, ROOT)
             if self.cli_location.path is None:
                 if args.cli is not None:
                     self.add_failure("retrieval", "cli_not_found", self.cli_location.error or "retrieve CLI not found")
@@ -2259,11 +2195,6 @@ class LabRunner:
                 if args.retrieve_depth is not None
                 else (self.data.depth if self.data.depth is not None else DEFAULT_DEPTH)
             )
-            if not (1 <= self.retrieval_depth <= 1000):
-                raise UsageError(
-                    "invalid_depth",
-                    f"retrieval depth {self.retrieval_depth} is outside 1..1000; pass --retrieve-depth",
-                )
         if self.retrieval_requested and not args.rewrite:
             self.retrieval_global_skip = "rewrite_not_enabled"
 
@@ -2289,7 +2220,6 @@ class LabRunner:
                         claim,
                         syntactic,
                         citation_match,
-                        evaluated_claims,
                         cap_reason,
                     )
                 )
@@ -2308,7 +2238,6 @@ class LabRunner:
         claim: NormalizedClaim,
         syntactic: dict[str, Any],
         citation_match: CitationMatch,
-        evaluated_claims: int,
         cap_reason: str | None,
     ) -> dict[str, Any]:
         args = self.args
@@ -2367,7 +2296,7 @@ class LabRunner:
                 claimIndex=claim.index,
             )
         else:
-            semantic = self._model_claim_check(turn, claim, citation_match, claim_text)
+            semantic = self._model_claim_check(turn, claim, citation_match)
         if semantic["status"] == "skipped" and semantic["reason"] == "max_model_requests":
             self._record_claim_cap_limit(turn, claim, "max_model_requests")
         cited_output = self._cited_output(citation_match, prompt_attempted=semantic.get("request") is not None)
@@ -2426,7 +2355,6 @@ class LabRunner:
         turn: NormalizedTurn,
         claim: NormalizedClaim,
         citation_match: CitationMatch,
-        claim_text: str,
     ) -> dict[str, Any]:
         args = self.args
         assert self.client is not None
@@ -2535,7 +2463,6 @@ class LabRunner:
     # ── rewrite pass ───────────────────────────────────────────────────────────────────
 
     def run_rewrite(self) -> None:
-        args = self.args
         by_conversation: dict[str, list[NormalizedTurn]] = {}
         for turn in self.data.turns:
             by_conversation.setdefault(turn.conversation_id, []).append(turn)
@@ -2697,7 +2624,6 @@ class LabRunner:
     # ── retrieval comparison ───────────────────────────────────────────────────────────
 
     def run_retrieval(self) -> None:
-        args = self.args
         if not self.retrieval_requested:
             return
         for turn in self.selection.selected:
@@ -2843,8 +2769,6 @@ class LabRunner:
         for turn in self.selection.selected:
             state = self.turn_states[turn.key]
             rewrite = state.get("rewrite") or {"status": "disabled", "reason": "rewrite_disabled"}
-            # Remove internal helper key if present.
-            rewrite = {key: value for key, value in rewrite.items() if not key.startswith("_")}
             retrieval = state.get("retrieval")
             if retrieval is None:
                 if not self.retrieval_requested:
@@ -3329,8 +3253,6 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         raise UsageError("no_pass", "enable at least one model pass with --rewrite and/or --claim-check")
     if (args.rewrite or args.claim_check) and not args.server_url:
         raise UsageError("missing_server", "--rewrite and --claim-check require --server-url with a running loopback llama-server")
-    if args.server_url and not (args.rewrite or args.claim_check):
-        raise UsageError("unused_server", "--server-url requires --rewrite and/or --claim-check")
     if args.include_prior_answer and not args.rewrite:
         raise UsageError("include_prior_answer", "--include-prior-answer requires --rewrite")
     if args.all and args.limit is not None:

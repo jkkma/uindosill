@@ -15,16 +15,9 @@ public enum AnswerMode
     MapReduce = 2,
 
     /// <summary>
-    /// An even sample of the recording end to end, as much of it as the context allows — the
-    /// answer to a question about the whole recording when reading all of it will not fit.
+    /// Answer from a supplied sample of windows spread across the recording. Each sampled window
+    /// remains citable, and the prompt identifies the evidence as a sample.
     /// </summary>
-    /// <remarks>
-    /// Added 2026-08-27. Before it, a global question about a long recording was answered from
-    /// the eight best-matching windows, which for "summarise this" is eight windows chosen by a
-    /// scorer with nothing to rank on; the alternative was a prefill measured at 1,112.6 s.
-    /// Every window here is real and citable exactly as in <see cref="Retrieval"/> — the sample
-    /// is of the whole rather than all of a part, and the prompt says so.
-    /// </remarks>
     Survey = 3,
 }
 

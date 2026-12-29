@@ -26,7 +26,7 @@ public class ScrollBarTests
     public void TheThumbTakesTheDisabledTextGreyAtRest()
     {
         var viewModel = WindowTests.NewViewModel(out _);
-        viewModel.Transcribe.Jobs.Add(LongTranscript());
+        viewModel.Transcribe.Jobs.Add(AskTabTests.Long());
         viewModel.SelectedTab = 4;
 
         var window = new MainWindow { DataContext = viewModel };
@@ -70,25 +70,4 @@ public class ScrollBarTests
         window.Close();
     }
 
-    /// <summary>Sixty cues, which is more than the pane holds at the window's opening size.</summary>
-    private static Parakeet.App.ViewModels.JobViewModel LongTranscript()
-    {
-        var job = new Parakeet.App.ViewModels.JobViewModel("/tmp/long.wav");
-        job.Complete(new Parakeet.Core.Jobs.JobResult
-        {
-            Job = new Parakeet.Core.Jobs.TranscriptionJob { InputPath = job.Path },
-            State = Parakeet.Core.Jobs.JobState.Completed,
-            Document = new Parakeet.Core.Transcription.TranscriptDocument
-            {
-                Segments = Enumerable.Range(0, 60).Select(i => new Parakeet.Core.Transcription.TranscriptSegment
-                {
-                    Start = TimeSpan.FromSeconds(i * 5),
-                    End = TimeSpan.FromSeconds(i * 5 + 5),
-                    Text = $"line {i}",
-                }).ToList(),
-            },
-        });
-
-        return job;
-    }
 }

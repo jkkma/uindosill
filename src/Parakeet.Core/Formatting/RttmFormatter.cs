@@ -34,14 +34,9 @@ public sealed class RttmFormatter : ITranscriptFormatter
             return string.Empty;
         }
 
-        // Display names carry a space ("Speaker 1"); RTTM splits fields on whitespace, so the
-        // label goes out as Speaker_1 — the same rule the file id follows.
-        var turns = document.SpeakerTurns.Select(t => t with { Speaker = Sanitise(t.Speaker) });
+        var turns = document.SpeakerTurns.Select(t => t with { Speaker = RttmFile.SanitiseSpeaker(t.Speaker) });
         return RttmFile.Write(turns, FileIdFor(document.SourceName), options.NewLine);
     }
-
-    private static string Sanitise(string label) =>
-        string.Join('_', label.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     internal static string FileIdFor(string? sourceName) =>
         RttmFile.SanitiseFileId(

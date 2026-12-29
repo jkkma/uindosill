@@ -138,76 +138,10 @@ function Write-Heading {
     Write-Host ("── $Text " + ('─' * [Math]::Max(1, 46 - $Text.Length))) -ForegroundColor Green
 }
 
-function Get-Sha256 {
-    param([string] $Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-}
+. (Join-Path $PSScriptRoot 'vendor-download.ps1')
 
-function Assert-FileMatches {
-    param([string] $Name, [long] $Length, [string] $Sha256, [string] $Path, [string] $Origin)
-
-    $item = Get-Item -LiteralPath $Path
-    if ($item.Length -ne $Length) {
-        throw ("{0} ({1}) is {2:N0} bytes; the pin is {3:N0}. Not using it. " +
-               "A few KB is usually an error page saved under the file's name.") -f `
-               $Name, $Origin, $item.Length, $Length
-    }
-
-    $actual = Get-Sha256 -Path $Path
-    if ($actual -ne $Sha256) {
-        throw ("{0} ({1}) hashes to`n  {2}`nbut the pin is`n  {3}`nNot using it. If the file was " +
-               "placed by hand, delete it and let this script download it; if this script " +
-               "downloaded it, the release asset has changed under the tag and " +
-               "docs/NATIVE-BINARIES.md needs a new row before anything else happens.") -f `
-               $Name, $Origin, $actual, $Sha256
-    }
-}
-
-# Finds the file on disk or downloads it, verifies either way, and returns the path. Downloads
-# land under a temporary name and are renamed only after they verify, so a file carrying the real
-# name has passed the check at least once.
-function Resolve-Pinned {
-    param([string] $Name, [long] $Length, [string] $Sha256, [string] $Url)
-
-    $target = Join-Path $ArchiveDirectory $Name
-    Write-Host ("{0,-14} {1}" -f 'archive', $Name)
-
-    if (Test-Path -LiteralPath $target) {
-        Assert-FileMatches -Name $Name -Length $Length -Sha256 $Sha256 -Path $target -Origin 'already on disk'
-        Write-Host ("{0,-14} already in {1}" -f 'source', $ArchiveDirectory)
-    }
-    else {
-        New-Item -ItemType Directory -Path $ArchiveDirectory -Force | Out-Null
-        $partial = "$target.partial"
-
-        Write-Host ("{0,-14} {1}" -f 'source', $Url)
-        Write-Host ("{0,-14} {1:N1} MB" -f 'downloading', ($Length / 1MB))
-
-        $attempt = 0
-        $started = Get-Date
-        while ($true) {
-            $attempt++
-            try {
-                if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
-                Invoke-WebRequest -Uri $Url -OutFile $partial -MaximumRedirection 5
-                break
-            }
-            catch {
-                if ($attempt -ge 3) { throw "Download of $Url failed on attempt ${attempt}: $_" }
-                Write-Host ("{0,-14} attempt {1} failed ({2}); retrying" -f 'download', $attempt, $_.Exception.Message) -ForegroundColor Yellow
-                Start-Sleep -Seconds (5 * $attempt)
-            }
-        }
-        $elapsed = (Get-Date) - $started
-        Write-Host ("{0,-14} {1:N1} s" -f 'took', $elapsed.TotalSeconds)
-
-        Assert-FileMatches -Name $Name -Length $Length -Sha256 $Sha256 -Path $partial -Origin 'just downloaded'
-        Move-Item -LiteralPath $partial -Destination $target -Force
-    }
-
-    Write-Host ("{0,-14} {1:N0} bytes" -f 'size', $Length)
-    Write-Host ("{0,-14} {1}  matches the pin" -f 'sha-256', $Sha256) -ForegroundColor Green
-    return (Get-Item -LiteralPath $target).FullName
+function Resolve-Pinned([string] $Name, [long] $Length, [string] $Sha256, [string] $Url) {
+    Get-PinnedVendorFile -Directory $ArchiveDirectory -Name $Name -Length $Length -Sha256 $Sha256 -Url $Url
 }
 
 # Extracts the server set — llama-server.exe and every DLL — flat into $Target, and returns the names

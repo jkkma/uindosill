@@ -5,6 +5,9 @@ using Parakeet.Tests;
 
 namespace Parakeet.App.Tests;
 
+[CollectionDefinition(nameof(UserDataEnvironment), DisableParallelization = true)]
+public class UserDataEnvironment;
+
 /// <summary>
 /// The guard that keeps this suite out of the user's own files, tested like anything else.
 /// </summary>
@@ -14,6 +17,7 @@ namespace Parakeet.App.Tests;
 /// is a guard that stops working quietly. These three say it is in force, that it names the
 /// variables the product actually reads, and that the construction which leaked no longer does.
 /// </remarks>
+[Collection(nameof(UserDataEnvironment))]
 public class UserDataIsolationTests
 {
     [Fact]
@@ -65,13 +69,21 @@ public class UserDataIsolationTests
 
         Assert.Equal(directory, settings.Load().OutputDirectory);
 
-        // Given none — the shape that leaked — the same write lands in this run's settings file.
-        // Its contents are not asserted: other test classes run alongside this one and save their
-        // own folders into that same file, and racing them would be flaky rather than strict.
-        var untold = new MainWindowViewModel(
-            new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-        untold.Transcribe.OutputDirectory = directory;
+        var defaultPath = Path.Combine(directory, "default-settings.json");
+        var previous = Environment.GetEnvironmentVariable(AppSettingsStore.PathEnvironmentVariable);
+        Environment.SetEnvironmentVariable(AppSettingsStore.PathEnvironmentVariable, defaultPath);
+        try
+        {
+            var untold = new MainWindowViewModel(
+                new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+            Assert.False(File.Exists(defaultPath));
+            untold.Transcribe.OutputDirectory = directory;
 
-        Assert.True(File.Exists(TestUserData.SettingsPath));
+            Assert.Equal(directory, new AppSettingsStore(defaultPath).Load().OutputDirectory);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AppSettingsStore.PathEnvironmentVariable, previous);
+        }
     }
 }

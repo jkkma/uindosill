@@ -42,9 +42,7 @@ public class ExecutionProviderProbeTests
 
         var providers = await SidecarExecutionProviders.ProbeAsync(sidecar);
 
-        Assert.NotNull(providers);
         Assert.Equal(["cpu", "webgpu"], providers);
-        Assert.DoesNotContain("cuda", providers!);
     }
 
     [Fact]
@@ -68,11 +66,11 @@ public class ExecutionProviderProbeTests
         // An unknown name must not reach a menu. `ExecutionProviders.Parse` turns one into CPU,
         // which is right for reading a backend off a finished run and wrong for offering a choice.
         using var fake = FakeSidecarProcess.Scripted(ScriptReplying(
-            """{"id":{id},"type":"result","available":["TensorrtExecutionProvider","VitisAIExecutionProvider","CPUExecutionProvider"]}"""));
+            """{"id":{id},"type":"result","available":["TensorrtExecutionProvider","VitisAIExecutionProvider","WebGpuExecutionProvider"]}"""));
 
         await using var sidecar = new PythonSidecar(fake.Resolution);
 
-        Assert.Equal(["cpu"], await SidecarExecutionProviders.ProbeAsync(sidecar));
+        Assert.Equal(["webgpu"], await SidecarExecutionProviders.ProbeAsync(sidecar));
     }
 
     [Fact]
