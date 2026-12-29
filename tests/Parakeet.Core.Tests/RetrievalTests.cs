@@ -101,6 +101,8 @@ public class TranscriptWindowBuilderTests
         {
             Assert.Equal(2, windows.Count(w => w.FirstSegment <= id && id <= w.LastSegment));
         }
+
+        CheckWindowsAtExactMidpointBoundaries();
     }
 
     [Fact]
@@ -192,8 +194,7 @@ public class TranscriptWindowBuilderTests
         Assert.Equal("S1", window.CitationId);
     }
 
-    [Fact]
-    public void OverlappingWindowsPreserveExactMidpointBoundariesAndSegmentOrder()
+    private static void CheckWindowsAtExactMidpointBoundaries()
     {
         var document = new TranscriptDocument
         {
