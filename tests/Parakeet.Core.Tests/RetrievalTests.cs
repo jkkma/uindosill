@@ -193,6 +193,30 @@ public class TranscriptWindowBuilderTests
     }
 
     [Fact]
+    public void OverlappingWindowsPreserveExactMidpointBoundariesAndSegmentOrder()
+    {
+        var document = new TranscriptDocument
+        {
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(10), Text = "first" },
+                new() { Start = TimeSpan.FromSeconds(5), End = TimeSpan.FromSeconds(15), Text = "" },
+                new() { Start = TimeSpan.FromSeconds(5), End = TimeSpan.FromSeconds(15), Text = "second" },
+                new() { Start = TimeSpan.FromSeconds(8), End = TimeSpan.FromSeconds(12), Text = "third" },
+                new() { Start = TimeSpan.FromSeconds(25), End = TimeSpan.FromSeconds(35), Text = "last" },
+            ],
+        };
+        var windows = TranscriptWindowBuilder.Build(document, new TranscriptWindowOptions
+        {
+            Stride = TimeSpan.FromSeconds(5),
+            WindowLength = TimeSpan.FromSeconds(10),
+        });
+
+        Assert.Equal(["S1", "S1-S4", "S3-S4", "S5"], windows.Select(window => window.CitationId));
+        Assert.Equal(["first", "first second third", "second third", "last"], windows.Select(window => window.Text));
+    }
+
+    [Fact]
     public void TheCoverVariantTilesEverySegmentExactlyOnce()
     {
         // The whole-transcript path's evidence shape: retrieval's half-overlap would send the
