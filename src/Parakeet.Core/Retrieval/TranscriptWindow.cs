@@ -116,12 +116,17 @@ public static class TranscriptWindowBuilder
         // overlap each one appears in two windows and a question landing near a window edge
         // still finds its context whole in the neighbour.
         var midpoints = new List<(int Id, TimeSpan Midpoint)>();
+        var last = TimeSpan.Zero;
+        var inTimeOrder = true;
         for (var i = 0; i < document.Segments.Count; i++)
         {
             var segment = document.Segments[i];
             if (!segment.IsEmpty)
             {
-                midpoints.Add((i + 1, segment.Start + ((segment.End - segment.Start) / 2)));
+                var midpoint = segment.Start + ((segment.End - segment.Start) / 2);
+                inTimeOrder &= midpoints.Count == 0 || midpoint >= midpoints[^1].Midpoint;
+                last = midpoint > last ? midpoint : last;
+                midpoints.Add((i + 1, midpoint));
             }
         }
 
@@ -131,25 +136,47 @@ public static class TranscriptWindowBuilder
         }
 
         var windows = new List<TranscriptWindow>();
+        var seen = new HashSet<(int First, int Last)>();
 
-        // The furthest midpoint, not the final segment's: a transcript whose segments are out of
-        // time order — a hand-edited file is exactly what the reader reopens — would otherwise
-        // end the grid early and leave later speech silently unretrievable.
-        var last = TimeSpan.Zero;
-        foreach (var (_, midpoint) in midpoints)
+        if (inTimeOrder)
         {
-            if (midpoint > last)
+            // Each grid position holds one contiguous run in transcript order. Advance its
+            // two midpoint boundaries together with the grid instead of scanning all segments
+            // for each position. Empty segments between the endpoints remain part of the run.
+            var first = 0;
+            var end = 0;
+            for (var k = 0; ; k++)
             {
-                last = midpoint;
+                var windowStart = k * options.Stride;
+                if (windowStart > last)
+                {
+                    break;
+                }
+
+                var windowEnd = windowStart + options.WindowLength;
+                while (first < midpoints.Count && midpoints[first].Midpoint < windowStart)
+                {
+                    first++;
+                }
+
+                end = Math.Max(end, first);
+                while (end < midpoints.Count && midpoints[end].Midpoint < windowEnd)
+                {
+                    end++;
+                }
+
+                if (first < end)
+                {
+                    AddRun(midpoints[first].Id, midpoints[end - 1].Id);
+                }
             }
+
+            return windows;
         }
 
-        // The last non-empty id strictly before each one, so a run knows whether the id gap
-        // ahead of it holds real speech: empty segments are bridged — the run renders past them
-        // exactly as it always did — while a non-empty segment whose midpoint lives in another
-        // window splits the run rather than being swallowed into this one's text and rendered
-        // twice across the cover (found 2026-08-30, on the out-of-time-order files the grid
-        // above already declares supported).
+        // For a hand-edited transcript, scan the grid through the furthest midpoint and
+        // preserve the original order of segment ids within each position. Bridge only gaps
+        // containing empty segments, since other speech may belong to another window.
         var previousNonEmpty = new int[document.Segments.Count + 1];
         var lastSeen = 0;
         for (var id = 1; id <= document.Segments.Count; id++)
@@ -161,7 +188,6 @@ public static class TranscriptWindowBuilder
             }
         }
 
-        var seen = new HashSet<(int First, int Last)>();
         var ids = new List<int>();
         for (var k = 0; ; k++)
         {
@@ -199,14 +225,7 @@ public static class TranscriptWindowBuilder
                     continue;
                 }
 
-                // Sparse audio can hand more than one grid position the same run — and with a
-                // stride under half the length, not necessarily consecutive ones. A duplicate
-                // window would count its terms twice in every document-frequency figure, so the
-                // run set is the check, not the neighbour.
-                if (seen.Add((runStart, runEnd)))
-                {
-                    windows.Add(FromRun(document, runStart, runEnd));
-                }
+                AddRun(runStart, runEnd);
 
                 if (i < ids.Count)
                 {
@@ -217,6 +236,15 @@ public static class TranscriptWindowBuilder
         }
 
         return windows;
+
+        void AddRun(int first, int last)
+        {
+            // Sparse audio can put the same segment run in several grid positions.
+            if (seen.Add((first, last)))
+            {
+                windows.Add(FromRun(document, first, last));
+            }
+        }
     }
 
     /// <summary>
