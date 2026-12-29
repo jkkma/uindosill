@@ -98,23 +98,45 @@ function Measure-AnswerRecall {
             $Executable = Join-Path $repo 'src/Parakeet.Cli/bin/Release/net10.0/uindosill'
         }
     }
-    if ($eligible.Count -eq 0 -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) { return }
-    $byDepth = [ordered]@{}
-    foreach ($depth in $Depths) {
-        $retrieveArgs = @('retrieve', $TranscriptPath, '--json', '-k', "$depth")
-        if ($Selection -eq 'bm25') { $retrieveArgs += '--bm25' }
-        foreach ($q in $eligible) { $retrieveArgs += @('-q', [string]$q.question) }
-        $retrieved = (& $Executable @retrieveArgs) -join [Environment]::NewLine
-        if ($LASTEXITCODE -ne 0) { throw "uindosill retrieve exited $LASTEXITCODE; recall cannot be scored." }
-        $retrievedDoc = $retrieved | ConvertFrom-Json
-        if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $depth -or
+    $uniqueDepths = @($Depths | Select-Object -Unique)
+    if ($eligible.Count -eq 0 -or $uniqueDepths.Count -eq 0 -or -not (Test-Path -LiteralPath $Executable -PathType Leaf)) { return }
+
+    # Pass all requested depths in one `uindosill retrieve` invocation so transcript parsing,
+    # windowing, BM25 indexing, and optional local embedding preparation run once instead of N times.
+    $retrieveArgs = @('retrieve', $TranscriptPath, '--json', '-k', ($uniqueDepths -join ','))
+    if ($Selection -eq 'bm25') { $retrieveArgs += '--bm25' }
+    foreach ($q in $eligible) { $retrieveArgs += @('-q', [string]$q.question) }
+    $retrieved = (& $Executable @retrieveArgs) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw "uindosill retrieve exited $LASTEXITCODE; recall cannot be scored." }
+    $retrievedDoc = $retrieved | ConvertFrom-Json
+
+    if ($uniqueDepths.Count -eq 1) {
+        if ($retrievedDoc.selection -ne $Selection -or [int]$retrievedDoc.top -ne $uniqueDepths[0] -or
             @($retrievedDoc.results).Count -ne $eligible.Count) {
+            throw 'uindosill retrieve did not report the requested selector, depth and question count.'
+        }
+        $depthBlocks = @([pscustomobject]@{ top = [int]$retrievedDoc.top; results = @($retrievedDoc.results) })
+    }
+    else {
+        $rawDepths = @(Get-Prop $retrievedDoc 'depths' @())
+        if ($retrievedDoc.selection -ne $Selection -or $rawDepths.Count -ne $uniqueDepths.Count) {
+            throw 'uindosill retrieve did not report the requested selector and depths.'
+        }
+        $depthBlocks = $rawDepths
+    }
+
+    $byDepth = [ordered]@{}
+    for ($d = 0; $d -lt $uniqueDepths.Count; $d++) {
+        $depth = $uniqueDepths[$d]
+        $block = $depthBlocks[$d]
+        $blockResults = @($block.results)
+        if ([int]$block.top -ne $depth -or $blockResults.Count -ne $eligible.Count) {
             throw 'uindosill retrieve did not report the requested selector, depth and question count.'
         }
         $scored = @(
             for ($i = 0; $i -lt $eligible.Count; $i++) {
                 $q = $eligible[$i]
-                $result = $retrievedDoc.results[$i]
+                $result = $blockResults[$i]
                 if ($result.question -cne $q.question.Trim()) { throw "Unexpected retrieve question at index $i." }
                 Score-AnswerRecallQuestion $q $result $Selection
             }

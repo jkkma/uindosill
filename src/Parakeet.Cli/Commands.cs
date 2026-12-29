@@ -818,8 +818,9 @@ internal static class Commands
                 Name = "top",
                 Short = 'k',
                 TakesValue = true,
+                Repeatable = true,
                 ValueName = "n",
-                Help = "Maximum windows per question. Defaults to 8 for Ask evidence and 10 for the BM25 baselines.",
+                Help = "Maximum windows per question (repeatable or comma-separated to reuse transcript preparation across depths). Defaults to 8 for Ask evidence and 10 for the BM25 baselines.",
             },
             new OptionSpec
             {
