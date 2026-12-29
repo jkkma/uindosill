@@ -409,10 +409,11 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The whole file lands in memory before it is written, which is what the in-process engine did
-    /// too — the diariser is not a streaming consumer, and its speaker cache needs the recording in
-    /// order anyway. Three hours of 16 kHz mono float32 is about 690 MB, which is the ceiling this
-    /// accepts; on disk it is the same figure, since the file is the buffer written out.
+    /// The file is written as the audio is resampled, so what this holds is a few blocks whatever the
+    /// recording's length. Until 2026-12-29 the whole of it was gathered in memory first — about
+    /// 690 MB for three hours of 16 kHz mono float32 — and the heap kept that while the sidecar loaded
+    /// its own copy. On disk it is still the same 690 MB: the diariser is not a streaming consumer and
+    /// reads the finished file.
     /// </para>
     /// <para>
     /// Float rather than 16-bit PCM because the sidecar's output is held to the Python reference's,
@@ -443,7 +444,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     /// <summary>
     /// Blocks in flight between the decoder and the resampler. Eight, which at the reader's 16,384
     /// samples a block is half a megabyte — enough that neither side waits on a jitter in the other,
-    /// small enough that the bound is not worth thinking about beside the 577 MB the output holds.
+    /// small enough that the bound is not worth thinking about.
     /// </summary>
     private const int StagingQueueDepth = 8;
 
@@ -461,19 +462,71 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
     internal static async Task<string> WriteResampledWavAsync(
         IAudioSource audio,
         CancellationToken ct,
-        IProgress<TranscriptionProgress>? progress = null)
+        IProgress<TranscriptionProgress>? progress = null,
+        string? directory = null)
+    {
+        var path = Path.Combine(directory ?? Path.GetTempPath(), $"uindosill-diarise-{Guid.NewGuid():N}.wav");
+        var staged = false;
+        try
+        {
+            using (var file = Staging(path, () => new Float32WavFileWriter(path, TargetSampleRate)))
+            {
+                await StageAsync(audio, file, path, progress, ct).ConfigureAwait(false);
+            }
+
+            staged = true;
+            return path;
+        }
+        finally
+        {
+            // After the writer is closed, which is what lets Windows delete it.
+            if (!staged)
+            {
+                TryDelete(path);
+            }
+        }
+    }
+
+    /// <summary>Runs one step of writing the staged file, naming the file if the step fails.</summary>
+    private static T Staging<T>(string path, Func<T> step)
+    {
+        try
+        {
+            return step();
+        }
+        catch (Exception exc)
+        {
+            throw new PythonSidecarException(
+                $"Could not stage the audio for the diariser at {path}: {exc.Message}", exc);
+        }
+    }
+
+    /// <inheritdoc cref="Staging{T}"/>
+    private static void Staging(string path, Action step) => Staging(path, () =>
+    {
+        step();
+        return true;
+    });
+
+    private static async Task StageAsync(
+        IAudioSource audio,
+        Float32WavFileWriter file,
+        string path,
+        IProgress<TranscriptionProgress>? progress,
+        CancellationToken ct)
     {
         var resampler = new Resampler(audio.SampleRate, TargetSampleRate);
 
-        // Sized from the duration when there is one, so the list does not double its way up to the
-        // file's length and end holding a buffer half again as large as the audio. The writer below
-        // streams the bytes, so this is the one whole-file copy the staging holds — the "690 MB for
-        // three hours" figure is this buffer and not, as it was until 2026-08-22, this buffer and
-        // a second one of its bytes.
-        var expected = audio.Duration is { } duration
-            ? (int)Math.Min(int.MaxValue - 64, (duration.TotalSeconds * TargetSampleRate) + 1024)
-            : 0;
-        var samples = new List<float>(expected);
+        // What the resampler has finished and the file has not yet taken: one block's worth.
+        var samples = new List<float>();
+        var written = 0L;
+
+        void WriteOut() => Staging(path, () =>
+        {
+            file.Write(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(samples));
+            written += samples.Count;
+            samples.Clear();
+        });
 
         // ── Decoding and resampling run at the same time, and that is the whole of this change ──
         //
@@ -508,7 +561,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
                 // block every few milliseconds, and a report each time is thousands of cross-thread
                 // posts saying what the last one said. Reported from this side rather than the
                 // reading side because it is this side that knows how much audio exists so far —
-                // and `samples` belongs to this thread alone until the task is awaited.
+                // and `samples` and the file belong to this thread alone until the task is awaited.
                 var lastPercent = -1;
 
                 try
@@ -524,12 +577,14 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
                             System.Buffers.ArrayPool<float>.Shared.Return(block.Buffer);
                         }
 
+                        WriteOut();
+
                         if (progress is null || audio.Duration is not { Ticks: > 0 } whole)
                         {
                             continue;
                         }
 
-                        var read = TimeSpan.FromSeconds(samples.Count / (double)TargetSampleRate);
+                        var read = TimeSpan.FromSeconds(written / (double)TargetSampleRate);
                         var percent = (int)(100 * Math.Clamp(read.Ticks / (double)whole.Ticks, 0d, 1d));
                         if (percent == lastPercent)
                         {
@@ -570,30 +625,25 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             // awaiting the task below is what raises it; swallowing this one only avoids replacing
             // a real fault with the cancellation it caused.
         }
-        finally
+        catch
         {
+            // The recording could not be read, or the caller gave up. The other half is still
+            // writing to a file that is about to be closed and deleted, so it is waited for first;
+            // what it has to say about being cut short is not the news.
             blocks.Writer.Complete();
+            await ((Task)resampling).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw;
         }
 
-        // Both halves are joined here, which is also what makes `samples` safe to read below: every
-        // write to it happened on the resampling task, and awaiting it is the fence.
+        blocks.Writer.Complete();
+
+        // Both halves are joined here, which is also what makes `samples` and the file safe to use
+        // below: every write to them happened on the resampling task, and awaiting it is the fence.
         await resampling.ConfigureAwait(false);
 
         resampler.Complete(samples);
-
-        var path = Path.Combine(Path.GetTempPath(), $"uindosill-diarise-{Guid.NewGuid():N}.wav");
-        try
-        {
-            WavWriter.WriteFloat32File(path, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(samples), TargetSampleRate);
-        }
-        catch (Exception exc)
-        {
-            TryDelete(path);
-            throw new PythonSidecarException(
-                $"Could not stage the audio for the diariser at {path}: {exc.Message}", exc);
-        }
-
-        return path;
+        WriteOut();
+        Staging(path, file.Complete);
     }
 
     private static void TryDelete(string path)

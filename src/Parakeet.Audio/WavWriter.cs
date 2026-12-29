@@ -47,7 +47,12 @@ public static class WavWriter
         // is already one copy of the recording, and staging a three-hour file for the diariser paid
         // for two until 2026-08-22 — 690 MB of samples and 690 MB of their bytes, alive together.
         WriteRiffHeader(stream, (long)samples.Length * 4, sampleRate, channels, bitsPerSample: 32, formatTag: 3);
+        WriteFloat32Samples(stream, samples);
+    }
 
+    /// <summary>The samples of a 32-bit float WAV, without its header.</summary>
+    internal static void WriteFloat32Samples(Stream stream, ReadOnlySpan<float> samples)
+    {
         Span<byte> block = stackalloc byte[16 * 1024];
         var perBlock = block.Length / 4;
         for (var offset = 0; offset < samples.Length; offset += perBlock)
@@ -79,24 +84,10 @@ public static class WavWriter
     }
 
     /// <summary>The 44-byte canonical header for <paramref name="dataLength"/> bytes of samples to follow.</summary>
-    private static void WriteRiffHeader(
+    internal static void WriteRiffHeader(
         Stream stream, long dataLength, int sampleRate, int channels, int bitsPerSample, int formatTag)
     {
-        // The RIFF size fields are 32 bits, and past them the format simply ends. Written
-        // unchecked, both casts below wrap modulo 2^32 for a payload over ~4.29 GB — every
-        // sample byte still lands in the file, so what comes out is a header that lies about
-        // the data's length, and a reader that trusts a too-small declared size (this
-        // project's own WavAudioSource among them) reads back a fraction of the recording
-        // with no error anywhere. RF64 is the format that holds more and this writer does
-        // not speak it, so the honest answer is a refusal here, before a byte is written —
-        // not a truncation discovered hours of audio later.
-        if (36 + dataLength > uint.MaxValue)
-        {
-            throw new NotSupportedException(
-                $"{dataLength:N0} bytes of samples do not fit a RIFF header's 32-bit sizes (about 4 GiB — " +
-                "roughly 18 hours at 16 kHz mono float). A file this long needs RF64, which this writer " +
-                "does not produce.");
-        }
+        ThrowIfTooLargeForRiff(dataLength);
 
         var blockAlign = channels * bitsPerSample / 8;
         var byteRate = sampleRate * blockAlign;
@@ -117,6 +108,26 @@ public static class WavWriter
         BinaryPrimitives.WriteUInt32LittleEndian(header[40..44], (uint)dataLength);
 
         stream.Write(header);
+    }
+
+    /// <summary>Refuses a payload whose size the header has no room to state.</summary>
+    internal static void ThrowIfTooLargeForRiff(long dataLength)
+    {
+        // The RIFF size fields are 32 bits, and past them the format simply ends. Written
+        // unchecked, both casts below wrap modulo 2^32 for a payload over ~4.29 GB — every
+        // sample byte still lands in the file, so what comes out is a header that lies about
+        // the data's length, and a reader that trusts a too-small declared size (this
+        // project's own WavAudioSource among them) reads back a fraction of the recording
+        // with no error anywhere. RF64 is the format that holds more and this writer does
+        // not speak it, so the honest answer is a refusal here, before a byte is written —
+        // not a truncation discovered hours of audio later.
+        if (36 + dataLength > uint.MaxValue)
+        {
+            throw new NotSupportedException(
+                $"{dataLength:N0} bytes of samples do not fit a RIFF header's 32-bit sizes (about 4 GiB — " +
+                "roughly 18 hours at 16 kHz mono float). A file this long needs RF64, which this writer " +
+                "does not produce.");
+        }
     }
 
     private static void WriteAscii(Span<byte> destination, string value)
