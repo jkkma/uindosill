@@ -1,7 +1,9 @@
 """Process-tree sampling for the Ask product evaluation."""
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,6 +14,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "measure-ask-product.py"
+REPO_ROOT = SCRIPT.parents[1]
 spec = importlib.util.spec_from_file_location("measure_ask_product", SCRIPT)
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
@@ -189,3 +192,236 @@ class ProcessTreeTests(unittest.TestCase):
             self.assertIsNotNone(meta["sampledProcessTreePeakRssBytes"])
             self.assertEqual(meta["sampleIntervalSeconds"], 0.25)
             self.assertGreaterEqual(meta["sampledProcessTreePeakRssBytes"], 24 * 1024 * 1024)
+            self.assertIsNotNone(meta["sampledProcessTreePeakSwapBytes"])
+            self.assertGreaterEqual(meta["sampledProcessTreePeakSwapBytes"], 0)
+
+    def test_linux_memory_bytes_tracks_rss_and_swap_across_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            for pid, rss_kb, swap_kb, children in [
+                (10, 100, 25, "20"),
+                (20, 200, 75, ""),
+            ]:
+                root = proc / str(pid)
+                (root / "task" / str(pid)).mkdir(parents=True)
+                (root / "task" / str(pid) / "children").write_text(children, encoding="utf-8")
+                (root / "status").write_text(
+                    f"Name:\tproc{pid}\nVmRSS:\t{rss_kb} kB\nVmSwap:\t{swap_kb} kB\n",
+                    encoding="utf-8",
+                )
+
+            self.assertEqual(lab.linux_memory_bytes(10, proc), (300 * 1024, 100 * 1024))
+            self.assertEqual(lab.linux_rss_bytes(10, proc), 300 * 1024)
+
+
+class ComputeWorkflowTests(unittest.TestCase):
+    def test_host_memory_info_parses_proc_meminfo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            meminfo = Path(directory) / "meminfo"
+            meminfo.write_text(
+                "MemTotal:       23068672 kB\n"
+                "MemFree:         2097152 kB\n"
+                "MemAvailable:   14680064 kB\n"
+                "SwapTotal:      15728640 kB\n"
+                "SwapFree:       14680064 kB\n",
+                encoding="utf-8",
+            )
+            info = lab.host_memory_info(meminfo)
+            self.assertEqual(info["memTotalBytes"], 23068672 * 1024)
+            self.assertEqual(info["memAvailableBytes"], 14680064 * 1024)
+            self.assertEqual(info["swapTotalBytes"], 15728640 * 1024)
+            self.assertEqual(info["swapUsedBytes"], (15728640 - 14680064) * 1024)
+
+    def test_find_draft_beside_matches_longest_prefix_and_ignores_self(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
+            short_draft = root / "mtp-gemma-4.gguf"
+            specific_draft = root / "mtp-gemma-4-12B-it.gguf"
+            other_draft = root / "mtp-gemma-4-26B-A4B-it.gguf"
+            for path in (model, short_draft, specific_draft, other_draft):
+                path.write_bytes(b"gguf")
+
+            self.assertEqual(lab.find_draft_beside(model), specific_draft.resolve())
+            self.assertIsNone(lab.find_draft_beside(specific_draft))
+
+    def test_plan_arms_deduplicates_whole_transcript_and_selectors(self):
+        arms, dedup = lab.plan_arms(None, ["WholeTranscript", "WholeTranscript"], None)
+        self.assertEqual([(a["mode"], a["depth"]) for a in arms], [("WholeTranscript", 8)])
+        self.assertEqual(len(dedup), 2)
+
+        mixed_arms, mixed_dedup = lab.plan_arms(
+            [Path("a.gguf"), Path("a.gguf")],
+            ["Automatic", "WholeTranscript"],
+            [4, 6, 8, 8],
+        )
+        self.assertEqual(
+            [(a["number"], a["mode"], a["depth"]) for a in mixed_arms],
+            [(1, "Automatic", 4), (2, "Automatic", 6), (3, "Automatic", 8), (4, "WholeTranscript", 8)],
+        )
+        self.assertEqual(len(mixed_dedup), 2)
+
+    def test_group_arm_batches_groups_per_model_or_isolates_per_arm(self):
+        arms, _ = lab.plan_arms([Path("a.gguf"), Path("b.gguf")], ["Automatic", "WholeTranscript"], [4, 8])
+        batched = lab.group_arm_batches(arms, batch_per_model=True)
+        self.assertEqual([len(group) for group in batched], [3, 3])
+        isolated = lab.group_arm_batches(arms, batch_per_model=False)
+        self.assertEqual(len(isolated), 6)
+
+    def test_evaluate_memory_preflight_blocks_infeasible_cpu_and_warns_tight_headroom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "gemma-4-12B-it-Q4.gguf"
+            draft = root / "mtp-gemma-4-12B-it.gguf"
+            model.write_bytes(b"x" * 1024)
+            draft.write_bytes(b"y" * 512)
+
+            gib = 1024**3
+            # Patch file sizes through real sparse truncation so stat() reports realistic multi-GiB weights.
+            os.truncate(model, 15 * gib)
+            blocked = lab.evaluate_memory_preflight(
+                [model], backend="Cpu", draft=False,
+                host_memory={"memTotalBytes": 22 * gib, "memAvailableBytes": 14 * gib, "swapTotalBytes": 0, "swapUsedBytes": 0},
+            )
+            self.assertFalse(blocked["feasible"])
+            self.assertEqual(len(blocked["blockers"]), 1)
+            self.assertIn("--allow-low-memory", blocked["blockers"][0])
+
+            os.truncate(model, 7 * gib)
+            os.truncate(draft, 1 * gib)
+            tight = lab.evaluate_memory_preflight(
+                [model], backend="Cpu", draft=True,
+                host_memory={"memTotalBytes": 22 * gib, "memAvailableBytes": 14 * gib, "swapTotalBytes": 0, "swapUsedBytes": 0},
+            )
+            self.assertTrue(tight["feasible"])
+            self.assertEqual(tight["models"][0]["weightsBytes"], 8 * gib)
+            self.assertEqual(len(tight["warnings"]), 1)
+            self.assertIn("swap", tight["warnings"][0])
+
+            gpu = lab.evaluate_memory_preflight(
+                [model], backend="Vulkan", draft=True,
+                host_memory={"memTotalBytes": 22 * gib, "memAvailableBytes": 14 * gib, "swapTotalBytes": 0, "swapUsedBytes": 0},
+            )
+            self.assertTrue(gpu["feasible"])
+            self.assertEqual(gpu["warnings"], [])
+
+    def test_needs_restore_detects_missing_fresh_and_stale_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / "Directory.Packages.props").write_text("<Project />", encoding="utf-8")
+            project = repo / lab.PROJECT
+            (project / "obj").mkdir(parents=True)
+            csproj = project / "Parakeet.App.Tests.csproj"
+            csproj.write_text("<Project />", encoding="utf-8")
+
+            self.assertTrue(lab.needs_restore(repo))
+            assets = project / "obj" / "project.assets.json"
+            assets.write_text("{}", encoding="utf-8")
+            os.utime(repo / "Directory.Packages.props", (1000, 1000))
+            os.utime(csproj, (1000, 1000))
+            os.utime(assets, (2000, 2000))
+            self.assertFalse(lab.needs_restore(repo))
+
+            os.utime(repo / "Directory.Packages.props", (3000, 3000))
+            self.assertTrue(lab.needs_restore(repo))
+
+    def test_resolve_test_command_prefers_direct_apphost_then_dll_then_dotnet_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            out_dir = repo / lab.PROJECT / "bin" / "Release" / "net10.0"
+            out_dir.mkdir(parents=True)
+
+            cmd, runner = lab.resolve_test_command(repo, "dotnet")
+            self.assertEqual(runner, "dotnet-test")
+            self.assertEqual(cmd[:2], ["dotnet", "test"])
+
+            dll = out_dir / "Parakeet.App.Tests.dll"
+            dll.write_bytes(b"dll")
+            cmd, runner = lab.resolve_test_command(repo, "dotnet")
+            self.assertEqual(runner, "dotnet-exec")
+            self.assertEqual(cmd[:3], ["dotnet", "exec", str(dll)])
+
+            apphost = out_dir / ("Parakeet.App.Tests.exe" if os.name == "nt" else "Parakeet.App.Tests")
+            apphost.write_bytes(b"bin")
+            if os.name != "nt":
+                apphost.chmod(0o755)
+            cmd, runner = lab.resolve_test_command(repo, "dotnet")
+            self.assertEqual(runner, "xunit-direct")
+            self.assertEqual(cmd[0], str(apphost))
+
+    def test_preflight_cli_reports_hashes_plan_and_fails_fast_without_side_effects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "gemma-4-12B-it-Q4.gguf"
+            draft = root / "mtp-gemma-4-12B-it.gguf"
+            model.write_bytes(b"synthetic-model")
+            draft.write_bytes(b"synthetic-draft")
+            server_dir = root / "llm" / "cpu"
+            server_dir.mkdir(parents=True)
+            server = server_dir / ("llama-server.exe" if os.name == "nt" else "llama-server")
+            server.write_bytes(b"synthetic-server")
+            unused_out = root / "never-created"
+
+            base = [
+                sys.executable, str(SCRIPT), "--preflight", "--hash-models", "--draft",
+                "--backend", "Cpu", "--mode", "Automatic", "--mode", "WholeTranscript",
+                "--case", "atlas-multifact", "--server-root", str(root / "llm"),
+                "--model", str(model), "--output", str(unused_out),
+            ]
+            blocked = subprocess.run(
+                [*base, "--min-available-ram-gib", "999999"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertFalse(unused_out.exists())
+            payload = json.loads(blocked.stdout)
+            self.assertFalse(payload["feasible"])
+            self.assertEqual(len(payload["arms"]), 4)
+            self.assertEqual(len(payload["deduplicated"]), 2)
+            self.assertEqual(payload["processBatches"], 1)
+            self.assertEqual(payload["models"][0]["modelSha256"], hashlib.sha256(b"synthetic-model").hexdigest())
+            self.assertEqual(payload["models"][0]["draftModelSha256"], hashlib.sha256(b"synthetic-draft").hexdigest())
+            self.assertEqual(payload["server"]["sha256"], hashlib.sha256(b"synthetic-server").hexdigest())
+
+            allowed = subprocess.run(
+                [*base, "--min-available-ram-gib", "999999", "--allow-low-memory"],
+                cwd=REPO_ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertFalse(unused_out.exists())
+
+    def test_batched_scripted_arms_match_fresh_process_arms(self):
+        apphost = REPO_ROOT / lab.PROJECT / "bin" / "Release" / "net10.0" / (
+            "Parakeet.App.Tests.exe" if os.name == "nt" else "Parakeet.App.Tests"
+        )
+        if not apphost.is_file():
+            self.skipTest("Requires a Release build of Parakeet.App.Tests")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            batched_out = root / "batched"
+            fresh_out = root / "fresh"
+            common = [
+                sys.executable, str(SCRIPT), "--no-build", "--verify",
+                "--case", "atlas-multifact", "--case", "history",
+            ]
+            subprocess.run([*common, "--output", str(batched_out)], cwd=REPO_ROOT, check=True, capture_output=True)
+            subprocess.run([*common, "--fresh-process-per-arm", "--output", str(fresh_out)], cwd=REPO_ROOT, check=True, capture_output=True)
+
+            batched_index = json.loads((batched_out / "index.json").read_text(encoding="utf-8"))
+            fresh_index = json.loads((fresh_out / "index.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(batched_index), 3)
+            self.assertEqual(len(fresh_index), 3)
+            for b_row, f_row in zip(batched_index, fresh_index):
+                self.assertEqual((b_row["mode"], b_row["depth"], b_row["metrics"]),
+                                 (f_row["mode"], f_row["depth"], f_row["metrics"]))
+                b_rep = json.loads(Path(b_row["results"]).read_text(encoding="utf-8"))
+                f_rep = json.loads(Path(f_row["results"]).read_text(encoding="utf-8"))
+                self.assertTrue(b_rep["process"]["sharedProcess"])
+                self.assertFalse(f_rep["process"]["sharedProcess"])
+                self.assertEqual(b_rep["process"]["runner"], "xunit-direct")
+                self.assertTrue((Path(b_row["results"]).parent / "test.log").is_file())
+                for b_conv, f_conv in zip(b_rep["conversations"], f_rep["conversations"]):
+                    for b_turn, f_turn in zip(b_conv["turns"], f_conv["turns"]):
+                        self.assertEqual(b_turn["disposition"], f_turn["disposition"])
+                        self.assertEqual(b_turn["playableCitationFactCoverage"], f_turn["playableCitationFactCoverage"])
+                        self.assertEqual(b_turn["historyMatches"], f_turn["historyMatches"])
