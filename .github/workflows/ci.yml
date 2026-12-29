@@ -6,10 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Cancel superseded runs on feature branches and PRs without cancelling pushes to master,
-# mixing push (branch head) with pull_request (merge ref), or colliding across forks.
+# Cancel superseded runs on feature branches and PRs without dropping pending master runs
+# (each master run gets a unique group via github.run_id so queued master pushes never cancel
+# one another), mixing push (branch head) with pull_request (merge ref), or colliding across forks.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
