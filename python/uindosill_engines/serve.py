@@ -258,7 +258,15 @@ class Session:
                 "torch, which `placement` cannot see into because there are no graph nodes for "
                 "ONNX Runtime to have placed. Load with an execution provider first.")
 
-        parts = {part: placement_mod.end(session) for part, session in sessions.items()}
+        parts = {}
+        failures = []
+        for part, session in sessions.items():
+            try:
+                parts[part] = placement_mod.end(session)
+            except (OSError, ValueError) as exc:
+                failures.append(f"{part}: {exc}")
+        if failures:
+            raise RequestError("request", "could not read the ONNX Runtime profile: " + "; ".join(failures))
         if not any(parts.values()):
             raise RequestError(
                 "request",
@@ -340,13 +348,27 @@ class Session:
         # translator has one runtime and no such ambiguity, and `_engine_for` is what makes that a
         # closed set rather than an assumption. An engine with a negotiable embedder is what would
         # need it again; `attic/sortformer/` is where the reasoning is kept.
-        produced = module.compute(engine._engine)
-        path = module.reference_path()
+        fixture = module.fixture_for(engine._engine)
+        if fixture is None:
+            raise RequestError("request", f"no parity fixture for vocabulary size {engine._engine.vocab_size}")
+        produced = module.compute(engine._engine, fixture)
+        path = fixture["referencePath"]
 
         import json as json_io
 
+        reference = {key: fixture[key] for key in ("family", "model", "revision", "vocabSize") if key in fixture}
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                try:
+                    previous = json_io.load(handle)
+                except json_io.JSONDecodeError:
+                    previous = None  # Regeneration can replace a damaged reference.
+            # A dated run note describes only the exact outputs it was recorded with.
+            if isinstance(previous, dict) and previous.get("translations") == produced and "_" in previous:
+                reference["_"] = previous["_"]
+        reference["translations"] = produced
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            json_io.dump({"translations": list(produced)}, handle, ensure_ascii=False, indent=1)
+            json_io.dump(reference, handle, ensure_ascii=False, indent=1)
             handle.write("\n")
         return {"path": path, "translations": len(produced), "backend": backend}
 

@@ -192,6 +192,11 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
         using (parsed)
         {
             var root = parsed.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("llama-server's rewrite was not a JSON object.");
+            }
+
             if (root.TryGetProperty("error", out var error))
             {
                 throw new InvalidOperationException($"llama-server reported an error: {error.GetRawText()}");
@@ -205,6 +210,11 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
             }
 
             var choice = choices[0];
+            if (choice.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("llama-server's rewrite choice was not a JSON object.");
+            }
+
             if (choice.TryGetProperty("finish_reason", out var finish)
                 && finish.ValueKind == JsonValueKind.String
                 && finish.GetString() == "length")
@@ -214,10 +224,11 @@ public sealed class LlamaServerTranscriptTidier : ITranscriptTidier
             }
 
             if (!choice.TryGetProperty("message", out var reply)
+                || reply.ValueKind != JsonValueKind.Object
                 || !reply.TryGetProperty("content", out var content)
                 || content.ValueKind != JsonValueKind.String)
             {
-                return string.Empty;
+                throw new InvalidOperationException("llama-server's rewrite had no text in message.content.");
             }
 
             return (content.GetString() ?? string.Empty).Trim();

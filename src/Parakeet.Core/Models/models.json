@@ -421,7 +421,7 @@
       "license": "Apache-2.0",
       "attributionId": "google-gemma-4-e4b-it-qat-gguf",
       "recommended": false,
-      "notes": "Removes fillers, stutters and false starts while transcription runs. Enable Clean up the transcript on Transcribe. It keeps only words from the original transcript, in their original order, and shows the cleaned version beside the original.\n\n4.0 GiB download, including its helper. It runs alongside the speech model and shares graphics memory with it. Running both models requires additional memory.\n\nA small helper model is included to speed up cleanup. It is installed and enabled automatically."
+      "notes": "Removes fillers, stutters and false starts while transcription runs. Enable Clean up the transcript on Transcribe. It keeps words in their original order but can replace words the recogniser was unsure of. The cleaned version appears beside the original.\n\n4.0 GiB download, including its helper. It runs alongside the speech model and shares graphics memory with it. Running both models requires additional memory.\n\nA small helper model is included to speed up cleanup. It is installed and enabled automatically."
     }
   ],
   "deferredComment": [

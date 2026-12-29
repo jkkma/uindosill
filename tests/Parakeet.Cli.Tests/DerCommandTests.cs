@@ -254,6 +254,42 @@ public class DerCommandTests
     }
 
     [Fact]
+    public async Task CancelledRttmConversionPreservesAnExistingOutput()
+    {
+        using var harness = new Harness();
+        var labels = harness.Write("labels.txt", "0.0\t5.0\tA\n");
+        var output = harness.Write("labels.rttm", "existing reference");
+
+        var exit = await CliEntryPoint.RunAsync(["rttm", labels, "--out", output], harness.Context, new CancellationToken(true));
+
+        Assert.Equal(ExitCodes.RuntimeError, exit);
+        Assert.Equal("existing reference", await File.ReadAllTextAsync(output));
+        Assert.Empty(Directory.GetFiles(harness.Directory, ".uindosill-*.tmp"));
+    }
+
+    [Fact]
+    public async Task ReplacingAnExistingRttmPreservesItsUnixPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file permissions are unavailable on Windows.");
+            return;
+        }
+
+        using var harness = new Harness();
+        var labels = harness.Write("labels.txt", "0.0\t5.0\tA\n");
+        var output = harness.Write("labels.rttm", "existing reference");
+        const UnixFileMode privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        File.SetUnixFileMode(output, privateMode);
+
+        var exit = await harness.RunAsync("rttm", labels, "--out", output);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.StartsWith("SPEAKER labels ", await File.ReadAllTextAsync(output), StringComparison.Ordinal);
+        Assert.Equal(privateMode, File.GetUnixFileMode(output));
+    }
+
+    [Fact]
     public async Task RttmWritesToStdoutWithoutOutAndTakesAFileIdAndBridge()
     {
         using var harness = new Harness();

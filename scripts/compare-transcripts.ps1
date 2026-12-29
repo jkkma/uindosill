@@ -169,13 +169,13 @@ foreach ($side in @($left, $right)) {
 Write-Heading 'segment boundaries'
 
 $segmentCountMatches = $left.Segments.Count -eq $right.Segments.Count
+$boundaryDiffs = 0
 if (-not $segmentCountMatches) {
     Write-Host ("segment count differs: {0} vs {1}" -f $left.Segments.Count, $right.Segments.Count) -ForegroundColor Red
     Write-Host 'Segmentation runs in managed code on the CPU regardless of backend, so this is not a' -ForegroundColor Red
     Write-Host 'floating-point difference. Something upstream of the decoder changed.' -ForegroundColor Red
 }
 else {
-    $boundaryDiffs = 0
     $largestBoundaryMove = 0.0
     for ($i = 0; $i -lt $left.Segments.Count; $i++) {
         $startDelta = [Math]::Abs([double] $left.Segments[$i].start - [double] $right.Segments[$i].start)
@@ -251,11 +251,13 @@ foreach ($op in $ops) {
     $endDelta = [Math]::Abs($a.End - $b.End)
     $worstTime = [Math]::Max($startDelta, $endDelta)
     if ($worstTime -gt $TimeEpsilon) {
+        $useEnd = $endDelta -gt $startDelta
         $timeDiffs.Add([PSCustomObject]@{
             Index     = $op.ReferenceIndex
             Word      = $a.Text
-            Reference = $a.Start
-            Candidate = $b.Start
+            Boundary  = if ($useEnd) { 'end' } else { 'start' }
+            Reference = if ($useEnd) { $a.End } else { $a.Start }
+            Candidate = if ($useEnd) { $b.End } else { $b.Start }
             Delta     = $worstTime
         })
         if ($worstTime -gt $largestTimeMove) { $largestTimeMove = $worstTime }
@@ -343,8 +345,8 @@ if ($ShowTimestamps -and $timeDiffs.Count -gt 0) {
     Write-Host ''
     Write-Host 'moved timestamps:'
     foreach ($diff in $timeDiffs) {
-        Write-Host ("  {0,6}  {1,-24} {2,8:N3} -> {3,8:N3}  ({4:N3} s)" -f `
-            $diff.Index, "'$($diff.Word)'", $diff.Reference, $diff.Candidate, $diff.Delta)
+        Write-Host ("  {0,6}  {1,-24} {2,-5} {3,8:N3} -> {4,8:N3}  ({5:N3} s)" -f `
+            $diff.Index, "'$($diff.Word)'", $diff.Boundary, $diff.Reference, $diff.Candidate, $diff.Delta)
     }
 }
 
@@ -353,8 +355,9 @@ Write-Heading 'joined text'
 
 $leftText = [string] $left.Document.text
 $rightText = [string] $right.Document.text
+$textIdentical = [string]::Equals($leftText, $rightText, [StringComparison]::Ordinal)
 
-if ($leftText -ceq $rightText) {
+if ($textIdentical) {
     Write-Host 'byte-identical' -ForegroundColor Green
 }
 else {
@@ -363,12 +366,14 @@ else {
 
 Write-Heading 'verdict'
 
-if ($segmentCountMatches -and $summary.Edits -eq 0 -and $timeDiffs.Count -eq 0 -and $confDiffs.Count -eq 0) {
+if ($segmentCountMatches -and $boundaryDiffs -eq 0 -and $summary.Edits -eq 0 -and $timeDiffs.Count -eq 0 -and $confDiffs.Count -eq 0 -and $missingConfidence -eq 0 -and $textIdentical) {
     Write-Host 'The two transcripts are identical.' -ForegroundColor Green
 }
+elseif ($summary.Edits -eq 0 -and $textIdentical) {
+    Write-Host 'Joined text and aligned words match. Segmentation, timings or confidences differ.' -ForegroundColor Yellow
+}
 elseif ($summary.Edits -eq 0) {
-    Write-Host 'Same transcript, different numbers: no word changed, only timings and confidences.' -ForegroundColor Green
-    Write-Host 'That is what different floating-point kernels look like.'
+    Write-Host 'Joined text differs even though aligned word edits are 0 (word timings may be absent or text formatting changed).' -ForegroundColor Yellow
 }
 else {
     Write-Host ("{0} word edit(s) — {1} once case and punctuation are set aside. Read them above and judge whether" -f $summary.Edits, $normalisedEdits)

@@ -694,10 +694,9 @@ internal static class Commands
             "A hypothesis is a transcript this tool wrote: the .json (its \"text\" field) or the .txt (its [hh:mm:ss] prefixes\n" +
             "are stripped). WER is (substitutions + deletions + insertions) / reference words, over tokens normalised the\n" +
             "same way on both sides: lower-cased, punctuation removed, hyphens split, bracketed annotations dropped, fillers\n" +
-            "dropped. That is NOT the normaliser the published leaderboards use: numbers, spellings and contractions are\n" +
-            "compared as written, and this model spells numbers out, so a figure from here is comparable to another figure\n" +
-            "from here and not to a leaderboard. The raw column is the same score over whitespace tokens with nothing\n" +
-            "normalised, so the size of the normalisation is visible.",
+            "dropped by default. English cardinal number words are converted to digits. Spelling variants and contractions\n" +
+            "stay distinct. Use this normaliser to compare runs from this tool. Published leaderboards use other recipes.\n" +
+            "The raw column scores the original whitespace-separated tokens.",
     };
 
     public static readonly CommandSpec Der = new()

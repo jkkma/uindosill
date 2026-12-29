@@ -25,6 +25,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
     private readonly AppSettingsStore _settings;
     private readonly Func<Task>? _shutdown;
     private CancellationTokenSource? _activeOperationCts;
+    private Task? _launchCheck;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBusy))]
@@ -260,12 +261,23 @@ public sealed partial class UpdatesViewModel : ObservableObject
     /// </summary>
     public async Task CheckOnLaunchAsync(CancellationToken ct = default)
     {
-        if (!CheckOnLaunch || !IsSupported || _closing || _shutdownAttempted || _rebootRequired)
+        if (!CheckOnLaunch || !IsSupported || _closing || _shutdownAttempted || _rebootRequired
+            || _launchCheck is { IsCompleted: false })
         {
             return;
         }
 
-        await CheckInternalAsync(ct, isLaunchCheck: true).ConfigureAwait(true);
+        // Publish the wait handle before the check can raise binding notifications.
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _launchCheck = finished.Task;
+        try
+        {
+            await CheckInternalAsync(ct, isLaunchCheck: true).ConfigureAwait(true);
+        }
+        finally
+        {
+            finished.SetResult();
+        }
     }
 
     /// <remarks>
@@ -291,6 +303,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
 
     internal async Task WaitForCancellationAsync()
     {
+        await WaitQuietlyAsync(_launchCheck).ConfigureAwait(true);
         await WaitQuietlyAsync(CheckCommand.ExecutionTask).ConfigureAwait(true);
         await WaitQuietlyAsync(InstallCommand.ExecutionTask).ConfigureAwait(true);
     }
@@ -327,16 +340,18 @@ public sealed partial class UpdatesViewModel : ObservableObject
             SetBannerError(null);
         }
 
-        Progress = 0;
-        AvailableVersion = null;
-        IsChecking = true;
-        Status = "Checking for updates…";
-
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _activeOperationCts = cts;
         try
         {
-            AvailableVersion = await _updater.CheckAsync(cts.Token).ConfigureAwait(true);
+            IsChecking = true;
+            Progress = 0;
+            AvailableVersion = null;
+            Status = "Checking for updates…";
+            cts.Token.ThrowIfCancellationRequested();
+            var available = await _updater.CheckAsync(cts.Token).ConfigureAwait(true);
+            cts.Token.ThrowIfCancellationRequested();
+            AvailableVersion = available;
             NotifyStateChanged();
 
             if (AvailableVersion is not null)

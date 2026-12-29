@@ -89,7 +89,7 @@ public sealed class VttFormatter : ITranscriptFormatter
         if (document.TidyModelId is { } tidyModel)
         {
             builder.Append("NOTE Tidied by ").Append(tidyModel)
-                   .Append(". Fillers and false starts were taken out; every word kept is a spoken word, in spoken order.")
+                   .Append(". Cleanup may remove words or replace words the recogniser was unsure of.")
                    .Append(newLine).Append(newLine);
         }
 

@@ -316,7 +316,8 @@ try {
             Add-Type -TypeDefinition $importSource -Language CSharp -ErrorAction Stop | Out-Null
         }
         catch {
-            # Already added by an earlier run in this session.
+            # Already added by an earlier run in this session. Anything else is a real failure.
+            if (-not ('PeImports' -as [type])) { throw }
         }
 
         $imports = [PeImports]::Read($plugin[0].FullName)
@@ -368,7 +369,8 @@ try {
             Add-Type -TypeDefinition $scannerSource -Language CSharp -ErrorAction Stop | Out-Null
         }
         catch {
-            # Already added by an earlier run in this session.
+            # Already added by an earlier run in this session. Anything else is a real failure.
+            if (-not ('FatbinScanner' -as [type])) { throw }
         }
 
         $candidates = @($files | Where-Object { $_.Extension -eq '.dll' -and $_.Length -gt 1MB })
@@ -379,6 +381,7 @@ try {
 
         foreach ($file in $candidates) {
             $scan = [FatbinScanner]::Scan($file.FullName)
+            $totalRejected += $scan.ContainersRejected
             if ($scan.ContainersParsed -eq 0) {
                 if ($scan.ContainersRejected -gt 0) {
                     Write-Host ("  {0,-40} {1} fat binary header(s), none parsed" -f $file.Name, $scan.ContainersRejected) -ForegroundColor Yellow
@@ -422,7 +425,6 @@ try {
 
             if ($cubin -contains 120) { $sawSm120 = $true }
             if ($scan.ElfDisagreed -gt 0) { $anyDisagreement = $true }
-            $totalRejected += $scan.ContainersRejected
         }
 
         Write-Host ''

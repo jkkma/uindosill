@@ -109,9 +109,11 @@ import functools
 import gc
 import hashlib
 import json
+import os
 import platform
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -121,6 +123,7 @@ from pathlib import Path
 # rebound in `main` rather than threaded through every function below, because this is a one-shot
 # tool whose functions all read one checkpoint per run.
 MODEL = "Helsinki-NLP/opus-mt-tc-bible-big-mul-deu_eng_nld"
+REVISION: str | None = None
 
 # Measured 2026-08-19 and not optional *for a multilingual checkpoint*: without the target token the
 # same Spanish segments come back as fluent German, the checkpoint's first declared target, and
@@ -266,6 +269,8 @@ def sha256_of(path: Path) -> str:
 
 def describe_directory(directory: Path) -> dict:
     """Every file in the directory with its exact byte count and SHA-256, sorted by name."""
+    if not directory.is_dir():
+        raise FileNotFoundError(f"variant directory does not exist: {directory}")
     files = []
     for path in sorted(directory.rglob("*")):
         if path.is_file() and path.name != "manifest.json":
@@ -386,10 +391,10 @@ def export_fp32(destination: Path, merged: bool) -> float:
     from transformers import AutoTokenizer
 
     started = time.time()
-    model = ORTModelForSeq2SeqLM.from_pretrained(MODEL, export=True, use_cache=True, use_merged=merged)
+    model = ORTModelForSeq2SeqLM.from_pretrained(MODEL, revision=REVISION, export=True, use_cache=True, use_merged=merged)
     destination.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(destination)
-    AutoTokenizer.from_pretrained(MODEL).save_pretrained(destination)
+    AutoTokenizer.from_pretrained(MODEL, revision=REVISION).save_pretrained(destination)
     return time.time() - started
 
 
@@ -484,8 +489,8 @@ def quantise(source: Path, destination: Path, operators: list[str]) -> float:
 def translate_with_pytorch(sentences: list[str], num_beams: int) -> tuple[list[str], float]:
     from transformers import AutoTokenizer, MarianMTModel
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL)
-    model = MarianMTModel.from_pretrained(MODEL)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
+    model = MarianMTModel.from_pretrained(MODEL, revision=REVISION)
     try:
         model.eval()
         return _generate(model, tokenizer, sentences, num_beams)
@@ -719,7 +724,7 @@ def write_tokenizer_fixture(path: Path) -> dict:
     """
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
     cases = []
     for language, sentence in SMOKE_SENTENCES:
         marked = mark(sentence)
@@ -735,7 +740,7 @@ def write_tokenizer_fixture(path: Path) -> dict:
 
     fixture = {
         "model": MODEL,
-        "revision": checkpoint_revision(),
+        "revision": REVISION,
         "tokenizerClass": type(tokenizer).__name__,
         "targetToken": TARGET_TOKEN,
         "vocabSize": tokenizer.vocab_size,
@@ -753,6 +758,126 @@ def write_tokenizer_fixture(path: Path) -> dict:
 
 # --------------------------------------------------------------------------------------------- #
 
+def load_existing_manifest(manifest_path: Path) -> dict | None:
+    """Load an existing manifest strictly; a damaged manifest must fail loudly rather than lose history."""
+    if not manifest_path.exists():
+        return None
+    try:
+        loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(
+            f"error: existing manifest {manifest_path} is damaged ({error}); "
+            "repair or move it aside before running so carried digests are not erased."
+        ) from error
+    if (not isinstance(loaded, dict) or not isinstance(loaded.get("model"), str)
+            or not isinstance(loaded.get("variants"), dict)
+            or not all(isinstance(entry, dict) for entry in loaded["variants"].values())):
+        raise SystemExit(
+            f"error: existing manifest {manifest_path} has an invalid structure; "
+            "repair or move it aside before running."
+        )
+    return loaded
+
+
+def assert_manifest_matches_checkpoint(
+    previous: dict | None,
+    model: str,
+    revision: str | None,
+    out_dir: Path,
+) -> None:
+    """Refuse to mix checkpoints or revisions inside one shared export output directory."""
+    if previous is None:
+        return
+    prev_model = previous.get("model")
+    prev_revision = previous.get("revision")
+    if prev_model != model:
+        raise SystemExit(
+            f"error: {out_dir / 'manifest.json'} records checkpoint '{prev_model}', "
+            f"not '{model}'. Use a separate --out directory for a different checkpoint."
+        )
+    if prev_revision != revision:
+        raise SystemExit(
+            f"error: {out_dir / 'manifest.json'} records revision {prev_revision!r} "
+            f"for '{model}', not {revision!r}. Use a separate --out directory for a different revision."
+        )
+
+    for name, entry in previous["variants"].items():
+        if entry.get("model", model) is None and entry.get("revision") is None:
+            continue  # An unlabelled --skip-export inventory is never a verified source.
+        if entry.get("model", model) != model or entry.get("revision", revision) != revision:
+            raise SystemExit(f"error: variant '{name}' in {out_dir / 'manifest.json'} "
+                             "records a different checkpoint or revision.")
+
+
+def checked_variant(directory: Path, previous: dict | None = None) -> dict:
+    described = describe_directory(directory)
+    graphs = {f["fileName"] for f in described["files"]
+              if f["fileName"].endswith(".onnx") and f["sizeBytes"] > 0}
+    if not graphs:
+        raise SystemExit(f"error: variant directory {directory} contains no .onnx graphs with data")
+    decoders = ({"decoder_model_merged.onnx"} if VARIANTS[directory.name].merged else
+                {"decoder_model.onnx", "decoder_with_past_model.onnx"})
+    if graphs != {"encoder_model.onnx", *decoders}:
+        raise SystemExit(f"error: unexpected ONNX graph layout for {directory}")
+    if previous is not None:
+        recorded = previous.get("files")
+        if not isinstance(recorded, list) or not all(isinstance(f, dict) for f in recorded):
+            raise SystemExit(f"error: missing file digests for {directory}")
+        actual = {f["fileName"]: f["sha256"] for f in described["files"]}
+        expected = {f["fileName"]: f.get("sha256") for f in recorded if isinstance(f.get("fileName"), str)}
+        if len(recorded) != len(actual) or expected != actual:
+            raise SystemExit(f"error: files in {directory} do not match recorded digests")
+    return described
+
+
+def write_manifest_atomic(manifest_path: Path, manifest: dict) -> None:
+    """Write manifest.json via a sibling temp file, fsync, and atomic replace."""
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    handle = tempfile.NamedTemporaryFile(mode="w", dir=manifest_path.parent, suffix=".tmp",
+                                         delete=False, encoding="utf-8", newline="\n")
+    tmp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, manifest_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def merge_and_write_manifest(
+    manifest_path: Path,
+    manifest: dict,
+    previous: dict | None = None,
+) -> dict:
+    """Merge verified new variants with compatible carried-forward variants and write atomically."""
+    if previous is None:
+        previous = load_existing_manifest(manifest_path)
+    assert_manifest_matches_checkpoint(
+        previous, manifest["model"], manifest.get("revision"), manifest_path.parent
+    )
+
+    merged = dict(manifest)
+    if previous is not None:
+        carried = {}
+        for name, entry in previous.get("variants", {}).items():
+            if name in manifest["variants"]:
+                continue
+            copied = dict(entry)
+            copied["carriedForward"] = "not re-verified by this run"
+            carried[name] = copied
+        if carried:
+            print(f"\ncarrying forward {len(carried)} variant(s) already in the manifest: "
+                  f"{', '.join(sorted(carried))}")
+        merged["variants"] = {**carried, **manifest["variants"]}
+
+    write_manifest_atomic(manifest_path, merged)
+    return merged
+
+
 def main() -> int:
     # A Japanese smoke set prints Japanese, and a Windows console in a non-UTF-8 locale kills the
     # run at the print rather than at the work — after the export has already succeeded. Force it.
@@ -762,7 +887,7 @@ def main() -> int:
     # Declared before the parser, whose defaults read them. Every function below takes the
     # checkpoint from the module rather than an argument, which is fine for a tool that exports
     # one checkpoint per run and is why this is two lines instead of a signature change.
-    global MODEL, TARGET_TOKEN, SMOKE_SENTENCES
+    global MODEL, REVISION, TARGET_TOKEN, SMOKE_SENTENCES
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     default_out = Path(__file__).resolve().parent.parent / "runs" / "translation-onnx"
@@ -805,9 +930,26 @@ def main() -> int:
     if unknown:
         parser.error(f"unknown variant(s): {', '.join(unknown)}; known: {', '.join(VARIANTS)}")
 
+    manifest_path = args.out / "manifest.json"
+    previous_manifest = load_existing_manifest(manifest_path)
+    previous_variants = previous_manifest["variants"] if previous_manifest else {}
+    if previous_manifest:
+        assert_manifest_matches_checkpoint(previous_manifest, MODEL, previous_manifest.get("revision"), args.out)
+
+    from transformers import AutoConfig
+    # Resolve once, then use the same commit for graphs, tokenizer, smoke tests and fixtures.
+    recorded_revision = previous_manifest.get("revision") if previous_manifest and args.skip_export else None
+    config = AutoConfig.from_pretrained(MODEL, revision=recorded_revision)
+    commit = getattr(config, "_commit_hash", None)
+    REVISION = commit if isinstance(commit, str) and commit else recorded_revision or checkpoint_revision()
+    revision = REVISION
+    if args.skip_export and previous_manifest and recorded_revision is None:
+        revision = None  # A new cache lookup cannot identify the revision of an older export.
+    assert_manifest_matches_checkpoint(previous_manifest, MODEL, revision, args.out)
+
     print(f"python       {sys.version.split()[0]}")
     print(f"checkpoint   {MODEL}")
-    print(f"revision     {checkpoint_revision()}")
+    print(f"revision     {revision}")
     print(f"out          {args.out}")
 
     patched: list[str] = []
@@ -819,12 +961,9 @@ def main() -> int:
     else:
         print("3.14 shim    not needed on this interpreter")
 
-    from transformers import AutoConfig
-    config = AutoConfig.from_pretrained(MODEL)
-
     manifest = {
         "model": MODEL,
-        "revision": checkpoint_revision(),
+        "revision": revision,
         "producedBy": toolchain(),
         "shim": {
             "needed": partial_is_a_descriptor(),
@@ -843,7 +982,18 @@ def main() -> int:
         "variants": {},
     }
 
+    # Include any implicit FP32 export in the manifest so future derived-only runs can verify it.
+    planned = []
     for name in wanted:
+        parent = VARIANTS[name].quantise_from
+        if (not args.skip_export and parent and parent not in planned
+                and (parent in wanted or not (args.out / parent).exists())):
+            planned.append(parent)
+        if name not in planned:
+            planned.append(name)
+
+    verified_sources: set[str] = set()
+    for name in planned:
         variant = VARIANTS[name]
         directory = args.out / name
         print(f"\n=== {name} — {variant.what} ===", flush=True)
@@ -852,11 +1002,16 @@ def main() -> int:
             if variant.operators is None and not variant.half:
                 print(f"exporting, merged={variant.merged} ...", flush=True)
                 seconds = export_fp32(directory, variant.merged)
+                verified_sources.add(name)
             else:
                 source = args.out / variant.quantise_from
-                if not source.exists():
-                    print(f"{variant.quantise_from} not on disk; exporting it as the input", flush=True)
-                    export_fp32(source, VARIANTS[variant.quantise_from].merged)
+                if source.name not in verified_sources:
+                    prior = previous_variants.get(source.name)
+                    if prior is None or prior.get("model", MODEL) != MODEL:
+                        raise SystemExit(f"error: {source} has no matching checkpoint in {manifest_path}. "
+                                         "Re-export the source variant first.")
+                    checked_variant(source, prior)
+                    verified_sources.add(source.name)
                 if variant.half:
                     print(f"converting {variant.quantise_from} to float16 ...", flush=True)
                     seconds = to_float16(source, directory)
@@ -866,9 +1021,17 @@ def main() -> int:
                     seconds = quantise(source, directory, variant.operators)
             print(f"took {seconds:.0f}s", flush=True)
         else:
+            if not directory.is_dir():
+                raise SystemExit(
+                    f"error: variant directory does not exist: {directory}. "
+                    "Remove --skip-export to build it."
+                )
             seconds = None
 
-        described = describe_directory(directory)
+        prior = previous_variants.get(name) if args.skip_export else None
+        described = checked_variant(directory, prior)
+        # A standalone inventory can describe local files without assuming their checkpoint.
+        identified = not args.skip_export or (prior is not None and prior.get("model", MODEL) == MODEL)
         graphs = {}
         for entry in described["files"]:
             if entry["fileName"].endswith(".onnx"):
@@ -876,6 +1039,8 @@ def main() -> int:
                     directory / entry["fileName"], config.vocab_size, config.d_model)
 
         manifest["variants"][name] = {
+            "model": MODEL if identified else None,
+            "revision": revision if identified else None,
             "what": variant.what,
             "layout": "merged" if variant.merged else "split",
             "derivedFrom": variant.quantise_from,
@@ -921,29 +1086,12 @@ def main() -> int:
         print(f"\nwrote {args.tokenizer_fixture} — {len(fixture['cases'])} cases, "
               f"vocab {fixture['vocabSize']}, model_max_length {fixture['modelMaxLength']}")
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    manifest_path = args.out / "manifest.json"
-
     # Merged into whatever is already there, not written over it. `--variants fp16-merged` used to
     # replace the whole file, so exporting one variant erased the pinned digests of the others —
     # which is the one thing a manifest exists not to do, and it happened here on 2026-08-20. The
-    # variants this run produced win; the rest are carried forward with a note saying they were not
-    # re-verified, so a stale entry is visibly stale rather than quietly authoritative.
-    if manifest_path.exists():
-        try:
-            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            previous = {}
-        carried = {name: entry for name, entry in previous.get("variants", {}).items()
-                   if name not in manifest["variants"]}
-        for entry in carried.values():
-            entry["carriedForward"] = "not re-verified by this run"
-        if carried:
-            print(f"\ncarrying forward {len(carried)} variant(s) already in the manifest: "
-                  f"{', '.join(sorted(carried))}")
-        manifest["variants"] = {**carried, **manifest["variants"]}
-
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # variants this run produced win; compatible earlier variants are carried forward with a note
+    # saying they were not re-verified, while damaged or mismatched manifests fail loudly.
+    manifest = merge_and_write_manifest(manifest_path, manifest, previous=previous_manifest)
     print(f"\nwrote {manifest_path}")
     return 0
 

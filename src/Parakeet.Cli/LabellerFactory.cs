@@ -164,9 +164,8 @@ internal static class LabellerFactory
         // question until somebody reads why, and this is the only place the answer exists.
         if (labeller is SidecarSpeakerLabeller { FellBackFrom.Count: > 0 } sidecarLabeller)
         {
-            context.WriteError(
-                $"{request.BackendOption} auto passed over {string.Join("; ", sidecarLabeller.FellBackFrom)}: " +
-                "this run's diariser is on the processor.");
+            context.WriteError(DescribeProviderFallback(
+                request.BackendOption, sidecarLabeller.FellBackFrom, sidecarLabeller.Capabilities));
         }
 
         // The seam's capabilities are the caller's to honour, and there are two separate things a
@@ -192,6 +191,18 @@ internal static class LabellerFactory
         }
 
         return labeller;
+    }
+
+    internal static string DescribeProviderFallback(
+        string backendOption, IReadOnlyList<string> rejected, SpeakerLabellerCapabilities loaded)
+    {
+        var stages = $"segmentation uses {loaded.Backend.ToString().ToLowerInvariant()}";
+        if (loaded.EmbeddingBackend is { Length: > 0 } embedding)
+        {
+            stages += $", speaker embedding uses {embedding}";
+        }
+
+        return $"{backendOption} auto passed over {string.Join("; ", rejected)}: {stages}.";
     }
 
     /// <summary>
@@ -236,8 +247,8 @@ internal static class LabellerFactory
 
             _ => throw new CliUsageException(
                 $"Unknown diariser backend '{asked}' for {request.BackendOption}. Choose cpu or cuda for the torch " +
-                "pipeline, or webgpu or dml where the exported graphs are installed, or leave it unset for auto, " +
-                "which elects cuda where torch can reach it and the cpu otherwise."),
+                "pipeline, or webgpu or dml for speaker embedding where the exported graphs are installed, " +
+                "or leave it unset for automatic device selection."),
         };
     }
 
@@ -265,8 +276,8 @@ internal static class LabellerFactory
             if (missing.Length > 0)
             {
                 throw new CliUsageException(
-                    $"{request.BackendOption} {provider} runs the diariser's two neural stages through ONNX " +
-                    $"Runtime, and {graphs} is missing {string.Join(", ", missing)}. Export them with " +
+                    $"{request.BackendOption} {provider} uses ONNX Runtime for speaker embedding and requires " +
+                    $"the exported graphs. {graphs} is missing {string.Join(", ", missing)}. Export them with " +
                     "scripts/export-diariser-onnx.py against this model directory, or choose cpu.");
             }
         }

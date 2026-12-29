@@ -97,6 +97,8 @@ public static class TranscriptTranslation
                 "loses entries loses transcript without saying so.");
         }
 
+        // A lazy translator resolves its actual model, backend and search during enumeration.
+        capabilities = translator.Capabilities;
         return document with
         {
             Segments = translated,

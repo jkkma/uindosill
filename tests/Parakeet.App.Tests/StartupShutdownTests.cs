@@ -123,6 +123,41 @@ public class StartupShutdownTests
     }
 
     [Fact]
+    public async Task CompletingAnIndependentModelLoadReenablesExistingAskActions()
+    {
+        var provider = new GatedProvider();
+        var (main, _) = Create(provider);
+        var entry = new ChatEntryViewModel("What else?", _ => Task.CompletedTask);
+        entry.OfferBroaderSearch(() => Task.CompletedTask, () => !main.Session.IsBusy);
+        entry.OfferSummaryContinuation(() => Task.CompletedTask, () => !main.Session.IsBusy);
+        entry.IsDone = true;
+        main.Ask.Chat.Entries.Add(entry);
+        var searchStates = new List<bool>();
+        var continuationStates = new List<bool>();
+        entry.SearchMoreCommand.CanExecuteChanged += (_, _) =>
+            searchStates.Add(entry.SearchMoreCommand.CanExecute(null));
+        entry.ContinueSummaryCommand.CanExecuteChanged += (_, _) =>
+            continuationStates.Add(entry.ContinueSummaryCommand.CanExecute(null));
+
+        var load = main.Session.LoadAsync(new EngineSelection());
+        await provider.Engine.LoadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.False(searchStates[^1]);
+            Assert.False(continuationStates[^1]);
+        }
+        finally
+        {
+            provider.Engine.FinishLoad.TrySetResult();
+            await load.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(searchStates[^1]);
+        Assert.True(continuationStates[^1]);
+        await main.ShutdownAsync();
+    }
+
+    [Fact]
     public async Task ALoadFailureRestoresRunAndModelControls()
     {
         var provider = new GatedProvider();
@@ -299,6 +334,60 @@ public class StartupShutdownTests
         Assert.Equal(0, updater.Applies);
         Assert.False(main.Updates.IsDownloading);
         Assert.False(settings.Load().CudaPackAutoInstallDeclined);
+    }
+
+    [Fact]
+    public async Task ShutdownWaitsForTheLaunchCheckAndIgnoresItsLateResult()
+    {
+        var updater = new GatedLaunchCheck();
+        var directory = TestTemp.NewDirectory("uindosill-shutdown-check");
+        var main = new MainWindowViewModel(
+            new FakeEngineProvider(),
+            new LocalModelStore(Path.Combine(directory, "models")),
+            ModelCatalog.Default,
+            updater: updater,
+            settings: new AppSettingsStore(Path.Combine(directory, "settings.json")),
+            player: new FakeMediaPlayer());
+
+        var check = main.Updates.CheckOnLaunchAsync();
+        Assert.True(main.Updates.IsChecking);
+        var shutdown = main.ShutdownAsync();
+        try
+        {
+            Assert.True(updater.Token.IsCancellationRequested);
+            Assert.False(shutdown.IsCompleted);
+        }
+        finally
+        {
+            updater.Result.TrySetResult("80.0.0");
+            await Task.WhenAll(check, shutdown).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.False(main.Updates.IsChecking);
+        Assert.False(main.Updates.IsUpdateAvailable);
+        Assert.Null(main.Updates.AvailableVersion);
+    }
+
+    private sealed class GatedLaunchCheck : IAppUpdater
+    {
+        public TaskCompletionSource<string?> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken Token { get; private set; }
+        public bool IsInstalled => true;
+        public string Channel => "win";
+        public string CurrentVersion => "1.0.0";
+        public bool NeedsRepair => false;
+        public string? RepairReason => null;
+        public bool HasVerifiedInstaller => false;
+        public UpdateAttemptOutcome? ConsumePreviousOutcome() => null;
+
+        public Task<string?> CheckAsync(CancellationToken ct)
+        {
+            Token = ct;
+            return Result.Task;
+        }
+
+        public Task DownloadAsync(IProgress<int>? progress, CancellationToken ct) => throw new NotSupportedException();
+        public void ApplyAndRestart() => throw new NotSupportedException();
     }
 
     [Fact]

@@ -62,7 +62,18 @@ public class LlamaServerTidierTests
         Assert.Contains("slot unavailable", Assert.Throws<InvalidOperationException>(() => LlamaServerTranscriptTidier.ReadContent(error, 100)).Message, StringComparison.Ordinal);
 
         Assert.Throws<InvalidOperationException>(() => LlamaServerTranscriptTidier.ReadContent("not json", 100));
-        Assert.Equal(string.Empty, LlamaServerTranscriptTidier.ReadContent("""{"choices":[{"finish_reason":"stop","message":{"role":"assistant"}}]}""", 100));
+        Assert.Equal(string.Empty, LlamaServerTranscriptTidier.ReadContent("""{"choices":[{"message":{"content":""}}]}""", 100));
+    }
+
+    [Theory]
+    [InlineData("""{"choices":[{}]}""")]
+    [InlineData("""{"choices":[{"message":{"role":"assistant"}}]}""")]
+    [InlineData("""{"choices":[{"message":{"content":null}}]}""")]
+    [InlineData("""{"choices":[{"message":{"content":42}}]}""")]
+    public void AMissingRewriteIsReportedAsAProtocolFailure(string body)
+    {
+        var failure = Assert.Throws<InvalidOperationException>(() => LlamaServerTranscriptTidier.ReadContent(body, 100));
+        Assert.Contains("message.content", failure.Message, StringComparison.Ordinal);
     }
 }
 

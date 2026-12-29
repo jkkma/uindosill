@@ -191,19 +191,18 @@ public sealed class FakeAnswerEngine : IAnswerEngine
 
         var evidence = request.Evidence;
 
-        // Every mode opens with the framing sentence its prompt asks for — retrieval included,
-        // since 2026-08-25 — cited to the first window, so the panel's lead, its chips and its
-        // copy text are all exercised without a model, and in the default mode too, where this
-        // fake used to withhold the lead the real prompt requires (found 2026-08-30).
-        yield return "This recording covers several things ";
-        yield return $"[{evidence[0].CitationId}]\n";
+        if (request.SummaryStage is not (SummaryStage.Section or SummaryStage.Reduction))
+        {
+            yield return "This recording covers several things ";
+            yield return $"[{evidence[0].CitationId}]\n";
+        }
 
         // One bullet per evidence window, citing the window's own run — and quoting its first
         // words verbatim only where the real prompt asks for a quote at all: the
         // whole-transcript and survey paths dropped the «…» requirement on 2026-08-25 (citation
         // trust there is resolve-only), so the fake hands those modes the cited, quoteless
         // bullets the panel really gets.
-        var quoted = request.Mode is not (AnswerMode.WholeTranscript or AnswerMode.Survey);
+        var quoted = request.Mode is not (AnswerMode.WholeTranscript or AnswerMode.Survey or AnswerMode.MapReduce);
         var labels = new[] { "First", "Second", "Third", "Fourth", "Fifth" };
         for (var i = 0; i < evidence.Count && i < labels.Length; i++)
         {

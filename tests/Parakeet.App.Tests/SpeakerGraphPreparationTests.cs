@@ -83,7 +83,9 @@ public class SpeakerGraphPreparationTests
 
         public string? AskedFor { get; private set; }
 
-        public Task<string> ExportAsync(
+        public Task? Gate { get; init; }
+
+        public async Task<string> ExportAsync(
             string modelDirectory,
             IProgress<(int Completed, int Total)>? progress = null,
             CancellationToken ct = default)
@@ -91,9 +93,14 @@ public class SpeakerGraphPreparationTests
             Calls++;
             AskedFor = modelDirectory;
 
+            if (Gate is { } gate)
+            {
+                await gate.WaitAsync(ct);
+            }
+
             if (_throws is not null)
             {
-                return Task.FromException<string>(_throws);
+                throw _throws;
             }
 
             // The real one writes the files; a stub that only returned a path would let the window's
@@ -105,7 +112,7 @@ public class SpeakerGraphPreparationTests
                 File.WriteAllText(Path.Combine(graphs.FullName, name), "not a real graph");
             }
 
-            return Task.FromResult(graphs.FullName);
+            return graphs.FullName;
         }
     }
 
@@ -166,6 +173,24 @@ public class SpeakerGraphPreparationTests
         Assert.True(viewModel.HasSpeakerGraphsMessage);
         Assert.Contains("the graphics driver said no", viewModel.SpeakerGraphsMessage!, StringComparison.Ordinal);
         Assert.Contains("automatic", viewModel.SpeakerGraphsMessage!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task APreparationFailureLeavesANewerProviderChoiceAlone()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = TestTemp.NewDirectory("uindosill-speaker-model");
+        var exporter = new StubExporter(new InvalidOperationException("graphics failed")) { Gate = gate.Task };
+        var viewModel = NewViewModel(new ProviderWithModelDirectory(model), exporter);
+
+        viewModel.DiarisationProvider = "webgpu";
+        Assert.True(viewModel.IsPreparingSpeakerGraphs);
+        viewModel.DiarisationProvider = "cpu";
+        gate.TrySetResult();
+        await WaitForPreparationAsync(viewModel);
+
+        Assert.Equal("cpu", viewModel.DiarisationProvider);
+        Assert.Null(viewModel.SpeakerGraphsMessage);
     }
 
     [Fact]

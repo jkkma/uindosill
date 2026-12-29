@@ -60,6 +60,13 @@ public static class DraftModelLocator
                 continue;
             }
 
+            // A quantisation suffix may start with a dot, but a decimal model version continues the family name.
+            var suffix = modelFileName.AsSpan(stem.Length);
+            if ((!suffix.IsEmpty && char.IsLetterOrDigit(suffix[0])) || suffix is ['.', >= '0' and <= '9', ..])
+            {
+                continue;
+            }
+
             best = candidate;
             bestStem = stem.Length;
         }

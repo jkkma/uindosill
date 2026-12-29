@@ -45,10 +45,10 @@
     that the load timeout catches — and loads in 2.6 s with it. That is gotcha 21's knob and
     docs/UNPROVEN.md's bf16 mechanism, seen on llama.cpp rather than parakeet.cpp.
 
-    Digests: the cuda-13.3 library zip's SHA-256 is recorded (read on 2026-08-16); a mismatch fails
-    the run. Archives whose digest is not yet recorded — the cudart zip, the vulkan and cpu zips —
-    are printed as a first reading and the run continues; that is the point of a spike. Byte
-    counts from the releases API are checked for all four.
+    Digests: the SHA-256 of both cuda-13.3 zips is recorded; a mismatch fails the run. Archives whose
+    digest is not yet recorded — the cuda-12.4, vulkan and cpu zips — are printed as a first reading
+    and the run continues; that is the point of a spike. Byte counts from the releases API are checked
+    for all of them.
 
 .PARAMETER ModelPath
     The GGUF to load. Not downloaded here — the first file is 9.5 GB and the pinning procedure in
@@ -111,7 +111,8 @@ param(
     # Where the release zips are kept between runs. Defaults to runs/llama-<release>/archives.
     [string] $ArchiveDirectory,
 
-    # Where the release is unpacked, flat. Defaults to runs/llama-<release>/<backend>.
+    # Where the release is unpacked, flat. Defaults to runs/llama-<release>/<backend>, which is where
+    # measure-answers.ps1 looks, or to <backend>-<version> beside it for another CUDA toolkit.
     [string] $Destination,
 
     # Where this run's logs, samples and summary go. Defaults to runs/<timestamp>-spike-<backend>.
@@ -158,7 +159,11 @@ $repo = Split-Path -Parent $PSScriptRoot
 $startedAt = Get-Date
 
 if (-not $ArchiveDirectory) { $ArchiveDirectory = Join-Path $repo "runs/llama-$Release/archives" }
-if (-not $Destination)      { $Destination      = Join-Path $repo "runs/llama-$Release/$Backend" }
+if (-not $Destination) {
+    # Two toolkits in one directory would leave the DLLs of both beside llama-server.exe.
+    $folder = if ($Backend -eq 'cuda' -and $CudaVersion -ne '13.3') { "cuda-$CudaVersion" } else { $Backend }
+    $Destination = Join-Path $repo "runs/llama-$Release/$folder"
+}
 if (-not $OutputDirectory)  { $OutputDirectory  = Join-Path $repo ("runs/{0}-spike-{1}" -f $startedAt.ToString('yyyyMMdd-HHmmss'), $Backend) }
 
 foreach ($dir in @($ArchiveDirectory, $Destination, $OutputDirectory)) {
@@ -183,13 +188,13 @@ function Fmt {
 
 # ── What upstream ships for this release, as read from the releases API on 2026-08-16 ────────────
 #
-# Byte counts are checked for every archive. The digest is recorded for the one archive that has
-# been scanned; the others are first readings and are printed as such. Add rows here when a run
-# on any machine has produced them.
+# Byte counts are checked for every archive. Digests are recorded for the cuda-13.3 pair, where the
+# cudart one is the pin in vendor-llm-natives.ps1; the others are first readings and are printed as
+# such. Add rows here when a run on any machine has produced them.
 
 $known = @{
     'llama-b10448-bin-win-cuda-13.3-x64.zip'   = @{ Bytes = 146699660; Sha256 = '56bef9038109ccae82e1c3843d400d6ca51aee406649a69c206769c8cbc7c89c' }
-    'cudart-llama-bin-win-cuda-13.3-x64.zip'   = @{ Bytes = 390970417; Sha256 = $null }
+    'cudart-llama-bin-win-cuda-13.3-x64.zip'   = @{ Bytes = 390970417; Sha256 = '1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e' }
     'llama-b10448-bin-win-cuda-12.4-x64.zip'   = @{ Bytes = 250791166; Sha256 = $null }
     'cudart-llama-bin-win-cuda-12.4-x64.zip'   = @{ Bytes = 391443627; Sha256 = $null }
     'llama-b10448-bin-win-vulkan-x64.zip'      = @{ Bytes = 34807759;  Sha256 = $null }
@@ -268,11 +273,10 @@ foreach ($name in $archives) {
 
 # Flatten: the loader and the scan both want every DLL beside llama-server.exe. The library zips
 # are flat already; the cudart zip's layout was not read before this ran, so a nested file is
-# moved up rather than assumed absent.
+# moved up rather than assumed absent, over any copy that an earlier run left there.
 $nested = @(Get-ChildItem -LiteralPath $Destination -Recurse -File | Where-Object { $_.DirectoryName -ne (Resolve-Path -LiteralPath $Destination).Path })
 foreach ($file in $nested) {
-    $target = Join-Path $Destination $file.Name
-    if (-not (Test-Path -LiteralPath $target)) { Move-Item -LiteralPath $file.FullName -Destination $target }
+    Move-Item -LiteralPath $file.FullName -Destination (Join-Path $Destination $file.Name) -Force
 }
 
 $exe = Join-Path $Destination 'llama-server.exe'
@@ -301,7 +305,8 @@ if ($Backend -eq 'cuda' -and -not $SkipScan) {
 Write-Heading 'model'
 Write-Host ("  {0}" -f $ModelPath)
 Write-Host ("  {0} bytes" -f (Fmt $summary.model.bytes))
-if (-not $SkipModelHash) {
+# An expected digest is a request to check it, so it outranks -SkipModelHash.
+if ($ExpectedModelSha256 -or -not $SkipModelHash) {
     $summary.model.sha256 = (Get-FileHash -LiteralPath $ModelPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Host ("  sha256 {0}" -f $summary.model.sha256)
     if ($ExpectedModelSha256 -and $summary.model.sha256 -ne $ExpectedModelSha256.ToLowerInvariant()) {

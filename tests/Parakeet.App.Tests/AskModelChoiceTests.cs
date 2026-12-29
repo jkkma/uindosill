@@ -1,4 +1,5 @@
 using Parakeet.App.Services;
+using Parakeet.App.ViewModels;
 using Parakeet.Core.Models;
 
 namespace Parakeet.App.Tests;
@@ -32,6 +33,30 @@ public class AskModelChoiceTests
 
     private static void Write(string directory, string name, int bytes) =>
         File.WriteAllBytes(Path.Combine(directory, name), new byte[bytes]);
+
+    [Fact]
+    public void ThePickerSelectsTheResolvedFileForALegacyNameAndKeepsExplicitPaths()
+    {
+        var root = TestTemp.NewDirectory("uindosill-ask-model-collision");
+        var nested = Directory.CreateDirectory(Path.Combine(root, "nested")).FullName;
+        Write(root, "unit.gguf", 10);
+        Write(nested, "unit.gguf", 20);
+        var settings = new AppSettingsStore(Path.Combine(root, "settings.json"));
+        Assert.True(settings.Save(new AppSettings { AskModelFileName = "unit.gguf" }));
+        var main = new MainWindowViewModel(new FakeEngineProvider(), new LocalModelStore(root),
+            ModelCatalog.Default, settings: settings, player: new FakeMediaPlayer());
+
+        Assert.Equal("nested/unit.gguf", main.SelectedAskModel.FileName);
+        Assert.Contains(main.AskModels, row => row.FileName == "./unit.gguf");
+        Assert.DoesNotContain(main.AskModels, row => row.FileName == "unit.gguf");
+
+        main.SelectedAskModel = main.AskModels.Single(row => row.FileName == "./unit.gguf");
+        Assert.Equal("./unit.gguf", settings.Load().AskModelFileName);
+        File.Delete(Path.Combine(nested, "unit.gguf"));
+
+        Assert.Equal("unit.gguf", main.SelectedAskModel.FileName);
+        Assert.Equal("unit.gguf", main.SelectedAskModel.Label);
+    }
 
     [Fact]
     public void TheFilesAreOfferedLargestFirst()

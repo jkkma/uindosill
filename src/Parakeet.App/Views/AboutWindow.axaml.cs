@@ -14,6 +14,8 @@ namespace Parakeet.App.Views;
 /// </remarks>
 public partial class AboutWindow : Window
 {
+    private int _copyAttempt;
+
     /// <summary>
     /// Wires the three buttons, in the same shape and for the same reason the main window's
     /// constructor does: by name, and null-tolerant, so that renaming a control in the markup fails
@@ -62,6 +64,13 @@ public partial class AboutWindow : Window
     /// </remarks>
     private async void OnCopySystemReport(object? sender, RoutedEventArgs e)
     {
+        var attempt = ++_copyAttempt;
+        var notice = this.FindControl<TextBlock>("CopyNotice");
+        if (notice is not null)
+        {
+            notice.IsVisible = false;
+        }
+
         if (DataContext is not AboutViewModel about || Clipboard is not { } clipboard)
         {
             return;
@@ -88,7 +97,7 @@ public partial class AboutWindow : Window
 
         // Said rather than assumed. A copy button with no acknowledgement is one people press
         // twice, and the second press is the one that makes them wonder whether either worked.
-        if (this.FindControl<TextBlock>("CopyNotice") is { } notice)
+        if (attempt == _copyAttempt && notice is not null)
         {
             notice.IsVisible = true;
         }

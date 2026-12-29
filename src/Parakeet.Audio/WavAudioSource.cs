@@ -157,6 +157,7 @@ public sealed class WavAudioSource : IAudioSource
         long rf64DataSize = -1;
 
         Span<byte> chunkHeader = stackalloc byte[8];
+        Span<byte> ds64 = stackalloc byte[24];
 
         while (stream.Position + 8 <= stream.Length)
         {
@@ -170,7 +171,11 @@ public sealed class WavAudioSource : IAudioSource
                 case "ds64":
                 {
                     // RF64 puts the real 64-bit sizes here because the RIFF fields max out at 4 GB.
-                    Span<byte> ds64 = stackalloc byte[24];
+                    if (size < ds64.Length)
+                    {
+                        throw new AudioDecodeException($"WAVE ds64 chunk is too short ({size} bytes).");
+                    }
+
                     ReadExactly(stream, ds64, "ds64 chunk");
                     rf64DataSize = BinaryPrimitives.ReadInt64LittleEndian(ds64[8..16]);
                     break;

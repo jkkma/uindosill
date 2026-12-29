@@ -179,6 +179,38 @@ public class WavAudioSourceTests
         Assert.Equal(128, samples.Length);
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-1, 1)]
+    [InlineData(768_001, 2)]
+    [InlineData(16_000, 0)]
+    [InlineData(48_000, 65)]
+    [InlineData(int.MaxValue, int.MaxValue)]
+    public void InvalidWaveFormatsAreRejectedBeforeAnyOutput(int sampleRate, int channels)
+    {
+        using var stream = new MemoryStream();
+        Assert.Throws<ArgumentOutOfRangeException>(() => WavWriter.WriteFloat32(stream, [1], sampleRate, channels));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WavWriter.WritePcm16(stream, [1], sampleRate, channels));
+        Assert.Equal(0, stream.Length);
+
+        var path = Path.Combine(TestTemp.NewDirectory("uindosill-wave"), "existing.wav");
+        File.WriteAllText(path, "existing");
+        Assert.Throws<ArgumentOutOfRangeException>(() => WavWriter.WriteFloat32File(path, [1], sampleRate, channels));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Float32WavFileWriter(path, sampleRate, channels));
+        Assert.Equal("existing", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void AShortDs64CannotBorrowBytesFromTheNextChunk()
+    {
+        using var stream = WavFixtures.Rf64(frames: 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(stream.GetBuffer().AsSpan(16), 8);
+        var failure = Assert.Throws<AudioDecodeException>(() => WavAudioSource.Create(stream));
+
+        Assert.Contains("ds64", failure.Message, StringComparison.Ordinal);
+        Assert.True(stream.Position <= 28);
+    }
+
     [Fact]
     public async Task Rf64UsesTheDs64DataSize()
     {

@@ -121,6 +121,10 @@ public sealed class FfmpegSubtitleMuxer : ISubtitleMuxer
             File.Move(staging, output);
             return output;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new SubtitleMuxException($"Could not save the recording with subtitles: {ex.Message}", ex);
+        }
         finally
         {
             Discard(staging);

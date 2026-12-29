@@ -566,7 +566,7 @@ try {
         else { 'unreadable' }),
         $(if ($werSwitches.Count -gt 0) { $werSwitches -join ', ' } else { 'none' })))
     $lines.Add('')
-    $header = '| Model | ' + (($Styles | ForEach-Object { "$metricName vs $_" }) -join ' | ') + ' | S / D / I (verbatim) | RTF (' + $Backend + ') |'
+    $header = '| Model | ' + (($Styles | ForEach-Object { "$metricName vs $_" }) -join ' | ') + " | S / D / I ($($Styles[0])) | RTF (" + $Backend + ') |'
     $lines.Add($header)
     $lines.Add('|---|' + (($Styles | ForEach-Object { '---|' }) -join '') + '---|---|')
     foreach ($row in $modelRows) {
@@ -640,6 +640,11 @@ try {
     Write-Host ''
     Write-Host ("written: {0}" -f $summaryJson)
     Write-Host ("         {0}" -f $summaryMd)
+
+    $succeededModels = @($modelRows | Where-Object { -not $_.failed }).Count
+    if ($succeededModels -eq 0) {
+        throw "All $($modelRows.Count) model run(s) failed; see $summaryMd."
+    }
 }
 finally {
     Pop-Location

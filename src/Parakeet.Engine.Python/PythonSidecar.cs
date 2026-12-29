@@ -155,9 +155,6 @@ public sealed class PythonSidecar : IAsyncDisposable
         public volatile bool Abandoned;
     }
 
-    /// <summary>How many requests are <see cref="Pending.Abandoned"/> right now.</summary>
-    private int _abandoned;
-
     /// <summary>
     /// True when the child was put in a job the operating system kills when this process ends,
     /// however it ends. False off Windows, or when the job could not be created or joined.
@@ -281,9 +278,7 @@ public sealed class PythonSidecar : IAsyncDisposable
             var hello = await SendAsync("hello", _ => { }, null, ct).ConfigureAwait(false);
             Hello = hello;
 
-            var protocol = hello.TryGetProperty("protocol", out var value) && value.ValueKind == JsonValueKind.Number
-                ? value.GetInt32()
-                : -1;
+            var protocol = Int32Field(hello, "protocol") ?? -1;
             if (protocol != ProtocolVersion)
             {
                 throw new PythonSidecarException(
@@ -435,13 +430,9 @@ public sealed class PythonSidecar : IAsyncDisposable
         {
             // The caller stopped waiting while the line was still crossing the pipe. The write
             // finishes without it — see above — so this request is abandoned exactly as one
-            // cancelled after the write: the entry stays for the late reply, and the count tells
+            // cancelled after the write: the entry stays for the late reply, and the flag tells
             // disposal to kill a child working on something nobody wants.
-            if (_pending.ContainsKey(id) && !pending.Abandoned)
-            {
-                pending.Abandoned = true;
-                Interlocked.Increment(ref _abandoned);
-            }
+            pending.Abandoned = true;
 
             throw;
         }
@@ -454,13 +445,9 @@ public sealed class PythonSidecar : IAsyncDisposable
         {
             // The request reached the child and the caller has stopped waiting. The entry stays, so
             // the late reply is consumed and discarded rather than read as some other request's —
-            // and it is counted, because a child still working on something nobody wants is a child
+            // and it is marked, because a child still working on something nobody wants is a child
             // a disposal should kill at once rather than wait five seconds for.
-            if (_pending.ContainsKey(id) && !pending.Abandoned)
-            {
-                pending.Abandoned = true;
-                Interlocked.Increment(ref _abandoned);
-            }
+            pending.Abandoned = true;
 
             throw;
         }
@@ -560,16 +547,15 @@ public sealed class PythonSidecar : IAsyncDisposable
                 return;
             }
 
-            if (!_pending.TryRemove(id, out var pending))
+            if (type is not ("result" or "error"))
             {
+                RecordStandardError("protocol message with unknown type: " + Truncate(line));
                 return;
             }
 
-            if (pending.Abandoned)
+            if (!_pending.TryRemove(id, out var pending))
             {
-                // The late reply to a request its caller stopped waiting for: consumed, discarded by
-                // the cancelled completion below, and no longer a reason to kill the child at dispose.
-                Interlocked.Decrement(ref _abandoned);
+                return;
             }
 
             if (type == "error")
@@ -680,7 +666,7 @@ public sealed class PythonSidecar : IAsyncDisposable
         // through work nobody wants and cannot read the shutdown line until it finishes, so the
         // five seconds would be paid in full for nothing. Until 2026-08-22 every cancel-then-close
         // paid them.
-        if (Volatile.Read(ref _abandoned) > 0)
+        if (_pending.Values.Any(p => p.Abandoned))
         {
             TryKill();
         }

@@ -70,6 +70,44 @@ public sealed class PythonSidecarTests
         Assert.Contains("protocol -1", failure.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("1.5")]
+    [InlineData("99999999999")]
+    public async Task ANonIntegralOrOversizedProtocolIsAHandshakeFailure(string value)
+    {
+        var reply = """{"id":{id},"type":"result","protocol":VALUE}""".Replace("VALUE", value);
+        using var fake = FakeSidecarProcess.Scripted(new
+        {
+            rules = new[] { new { op = "hello", emit = new[] { reply } } },
+        });
+        await using var sidecar = new PythonSidecar(fake.Resolution);
+
+        var failure = await Assert.ThrowsAsync<PythonSidecarException>(() => sidecar.StartAsync());
+        Assert.Contains("protocol -1", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUnrecognisedEnvelopeCannotStealTheRealReply()
+    {
+        var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly(new
+        {
+            op = "ping",
+            emit = new[]
+            {
+                """{"id":{id}}""",
+                """{"id":{id},"type":"notice"}""",
+                """{"id":{id},"type":"result","said":"here"}""",
+            },
+        }));
+        using var staged = fake;
+        await using var child = sidecar;
+
+        var reply = await sidecar.SendAsync("ping", _ => { }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("here", reply.GetProperty("said").GetString());
+        Assert.Contains("unknown type", sidecar.DescribeStandardError(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task RepliesAreMatchedByIdRatherThanByArrivalOrder()
     {
@@ -282,6 +320,7 @@ public sealed class PythonSidecarTests
                 delayMilliseconds = 5000,
                 emit = new[] { """{"id":{id},"type":"result"}""" },
             },
+            new { op = "shutdown", stderr = new[] { "graceful shutdown" } },
             new { op = "ping", emit = new[] { """{"id":{id},"type":"result","said":"fine"}""" } }));
         using var staged = fake;
         await using var child = sidecar;
@@ -305,6 +344,10 @@ public sealed class PythonSidecarTests
         // line. A channel that could not be used afterwards would turn one cancelled file into a
         // dead sidecar for the rest of a batch.
         Assert.Equal("fine", (await sidecar.SendAsync("ping", _ => { })).GetProperty("said").GetString());
+
+        // The late reply has now been consumed. There is no work left for disposal to kill.
+        await sidecar.DisposeAsync();
+        Assert.Contains("graceful shutdown", sidecar.DescribeStandardError(), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -470,6 +470,24 @@ public sealed class SidecarEngineTests
         Assert.Contains("out of step", failure.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("\"supportsFixedSpeakerCount\":false,", "", "supportsFixedSpeakerCount")]
+    [InlineData("\"maxSpeakers\":null,", "", "maxSpeakers")]
+    [InlineData("\"maxSpeakers\":null", "\"maxSpeakers\":\"8\"", "maxSpeakers")]
+    [InlineData("\"reliableUpToSeconds\":null", "\"reliableUpToSeconds\":false", "reliableUpToSeconds")]
+    [InlineData("\"supportsFixedSpeakerCount\":false", "\"supportsFixedSpeakerCount\":true", "Fixed speaker count")]
+    public async Task TheDiariserMustExplicitlyReportEachLimit(string field, string replacement, string diagnostic)
+    {
+        using var fake = FakeSidecarProcess.Scripted(Script(
+            new { op = "load", emit = new[] { DiariserCapabilities.Replace(field, replacement) } }));
+        await using var sidecar = new PythonSidecar(fake.Resolution);
+        await using var labeller = new SidecarSpeakerLabeller(
+            new SidecarLabellerOptions { ModelPath = "unread-directory" }, sidecar);
+
+        var failure = await Assert.ThrowsAsync<PythonSidecarException>(async () => await labeller.LoadAsync());
+        Assert.Contains(diagnostic, failure.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task TheDiarisersCapabilitiesAreNotAvailableBeforeItHasLoaded()
     {

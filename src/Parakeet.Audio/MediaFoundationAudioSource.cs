@@ -54,10 +54,12 @@ public sealed class MediaFoundationAudioSource : IAudioSource
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
         {
+            var reason = detection.Container == AudioContainer.Unknown
+                ? "The file's container was not recognised."
+                : "The container is recognised but this machine has no decoder for it.";
             throw new UnsupportedAudioFormatException(
                 $"Media Foundation could not open '{Path.GetFileName(path)}' ({detection.Container}). " +
-                "The container is recognised but this machine has no decoder for it. " +
-                $"Underlying error: {ex.Message}",
+                $"{reason} Underlying error: {ex.Message}",
                 ex);
         }
     }

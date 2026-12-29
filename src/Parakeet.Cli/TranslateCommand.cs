@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using Parakeet.Core.Formatting;
+using Parakeet.Core.Jobs;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
 using Parakeet.Engine.Python;
@@ -61,6 +62,9 @@ internal static class TranslateCommand
             }
         }
 
+        var outputDirectory = parsed.Value("out");
+        var files = PlanFiles(parsed.Positionals, outputDirectory, id, ct);
+
         await using var translator = await TranslatorFactory.CreateAsync(
             context,
             new TranslatorRequest
@@ -93,8 +97,55 @@ internal static class TranslateCommand
             context.WriteError($"Decode: {decode}.");
         }
 
-        return await TranslateFilesAsync(
-            context, translator, parsed.Positionals, parsed.Value("out"), id, ct).ConfigureAwait(false);
+        if (outputDirectory is { Length: > 0 })
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        return await TranslateFilesAsync(context, translator, files, ct).ConfigureAwait(false);
+    }
+
+    internal readonly record struct TranslationFile(string Input, string Destination, string Stem);
+
+    internal static IReadOnlyList<TranslationFile> PlanFiles(
+        IReadOnlyList<string> inputs, string? outputDirectory, string? id, CancellationToken ct)
+    {
+        // Reserve both an input's directory entry and its resolved target. Replacing an output
+        // directory entry atomically leaves an existing file link's target and hard links intact.
+        var inputPaths = inputs.SelectMany(input => TranscriptOutputPath.ForRead(input)
+                .Select(path => (Path: path, Input: input)))
+            .ToLookup(input => input.Path, TranscriptOutputPath.Comparer);
+        var destinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<TranslationFile>(inputs.Count);
+
+        foreach (var input in inputs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stem = id is { Length: > 0 } ? id : Path.GetFileNameWithoutExtension(input);
+            var destination = Path.Combine(
+                outputDirectory is { Length: > 0 } ? outputDirectory : Path.GetDirectoryName(input) ?? ".",
+                stem + ".en.txt");
+
+            var outputPath = TranscriptOutputPath.ForWrite(destination);
+            if (destinations.TryGetValue(outputPath, out var earlier))
+            {
+                throw new CliUsageException(
+                    $"{input} and {earlier} would both be written to {destination}. Give them different names, " +
+                    "run them separately, or use --id on one file at a time.");
+            }
+
+            if (inputPaths[outputPath].FirstOrDefault().Input is { } clobbered)
+            {
+                throw new CliUsageException(
+                    $"{input} would be written to {destination}, which is also an input ({clobbered}). " +
+                    "Rename it, leave it out, or use --id or --out to put the output somewhere else.");
+            }
+
+            destinations.Add(outputPath, input);
+            files.Add(new TranslationFile(input, destination, stem));
+        }
+
+        return files;
     }
 
     /// <summary>
@@ -108,59 +159,19 @@ internal static class TranslateCommand
     internal static async Task<int> TranslateFilesAsync(
         CliContext context,
         ITranscriptTranslator translator,
-        IReadOnlyList<string> inputs,
-        string? outputDirectory,
-        string? id,
+        IReadOnlyList<TranslationFile> files,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(translator);
-        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(files);
 
-        if (outputDirectory is { Length: > 0 })
-        {
-            Directory.CreateDirectory(outputDirectory);
-        }
-
-        // Two inputs can name one output — a/es.txt and b/es.txt with -o, which is the shape a
-        // corpus takes. Overwriting an output from an earlier run is ordinary and stays allowed;
-        // overwriting one written moments ago in this run is a file the user asked for and will not
-        // get, so it stops here rather than leaving a scorer to report n-1 files as a complete set.
-        var written = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var totalLines = 0;
         var totalElapsed = TimeSpan.Zero;
 
-        foreach (var path in inputs)
+        foreach (var (path, destination, stem) in files)
         {
             ct.ThrowIfCancellationRequested();
-
-            var stem = id is { Length: > 0 } ? id : Path.GetFileNameWithoutExtension(path);
-            var destination = Path.Combine(
-                outputDirectory is { Length: > 0 } ? outputDirectory : Path.GetDirectoryName(path) ?? ".",
-                stem + ".en.txt");
-
-            if (written.TryGetValue(destination, out var earlier))
-            {
-                context.WriteError(
-                    $"{path} and {earlier} would both be written to {destination}. Give them different names, " +
-                    "run them separately, or use --id on one file at a time.");
-                return ExitCodes.UsageError;
-            }
-
-            // A destination that is also an input — `translate a.txt a.en.txt`, where the second
-            // input is the first one's output name — would be overwritten before it is read. Until
-            // 2026-08-22 only a second destination was checked against, not the inputs.
-            var destinationFull = Path.GetFullPath(destination);
-            if (inputs.FirstOrDefault(input => string.Equals(Path.GetFullPath(input), destinationFull, PathComparison)) is { } clobbered)
-            {
-                context.WriteError(
-                    $"{path} would be written to {destination}, which is also an input ({clobbered}) and would be " +
-                    "overwritten before it is read. Rename it, leave it out, or use --id or --out to put the output " +
-                    "somewhere else.");
-                return ExitCodes.UsageError;
-            }
-
-            written.Add(destination, path);
 
             var lines = File.ReadAllLines(path);
             var segments = ToSegments(lines);
@@ -174,6 +185,18 @@ internal static class TranslateCommand
                     .TranslateAsync(segments, TranslationOptions.Default, progress: null, ct)
                     .ConfigureAwait(false))
                 {
+                    if (english.Count < segments.Count)
+                    {
+                        var source = segments[english.Count];
+                        if (segment.SourceSegmentIndex != source.SourceSegmentIndex
+                            || segment.Start != source.Start || segment.End != source.End)
+                        {
+                            throw new InvalidOperationException(
+                                $"The translator changed the line order or identity at line {english.Count + 1}. " +
+                                "Nothing was written for this file.");
+                        }
+                    }
+
                     english.Add(segment.Text);
                 }
             }
@@ -210,7 +233,8 @@ internal static class TranslateCommand
                 return ExitCodes.RuntimeError;
             }
 
-            File.WriteAllLines(destination, english, TextOutput.Utf8NoBom);
+            var text = english.Count == 0 ? string.Empty : string.Join(Environment.NewLine, english) + Environment.NewLine;
+            await TextOutput.WriteAtomicallyAsync(destination, text, overwrite: true, ct).ConfigureAwait(false);
 
             // The same flag `transcribe --translate` carries, because the failure it points at is a
             // property of the translation and not of where the text came from. Reported per line
@@ -245,11 +269,11 @@ internal static class TranslateCommand
                 $"({elapsed.TotalSeconds / Math.Max(1, lines.Length):F3} s/line) -> {destination}"));
         }
 
-        if (inputs.Count > 1)
+        if (files.Count > 1)
         {
             context.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"{inputs.Count} files: {totalLines} lines in {totalElapsed.TotalMinutes:F1} min = " +
+                $"{files.Count} files: {totalLines} lines in {totalElapsed.TotalMinutes:F1} min = " +
                 $"{totalElapsed.TotalSeconds / Math.Max(1, totalLines):F3} s/line"));
         }
 
@@ -265,10 +289,6 @@ internal static class TranslateCommand
     /// start and an end, and the translator is required to hand them back untouched, which this
     /// command relies on to keep the output in the input's order.
     /// </remarks>
-    /// <summary>Windows paths compare without case; elsewhere they do not.</summary>
-    private static StringComparison PathComparison =>
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     private static IReadOnlyList<TranscriptSegment> ToSegments(IReadOnlyList<string> lines)
     {
         var segments = new List<TranscriptSegment>(lines.Count);

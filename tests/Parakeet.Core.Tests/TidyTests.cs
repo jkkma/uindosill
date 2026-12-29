@@ -110,6 +110,73 @@ public class TidyContractTests
     }
 
     [Fact]
+    public void BracketedInsertionsCannotBypassAlignmentWhileExistingAnnotationsRemainValid()
+    {
+        var spoken = Spoken("we agreed");
+        foreach (var rewrite in new[] { "we [never] agreed", "we (never) agreed", "we <never> agreed", "we[never] agreed" })
+        {
+            var outcome = TidyContract.Apply(spoken, rewrite, 0.45f);
+            Assert.False(outcome.Accepted);
+            Assert.Same(spoken, outcome.Segment);
+        }
+
+        var annotated = Spoken("we [laugh] agreed");
+        Assert.True(TidyContract.Apply(annotated, "We [laugh] agreed.", 0.45f).Accepted);
+        Assert.True(TidyContract.Apply(annotated, "We agreed.", 0.45f).Accepted);
+        Assert.True(TidyContract.Apply(spoken, "We (agreed).", 0.45f).Accepted);
+    }
+
+    [Theory]
+    [InlineData("well-knon", "well-known")]
+    [InlineData("wll-knon", "well-known")]
+    public void AHyphenatedReplacementCarriesEachSpokenWordOnce(string original, string candidate)
+    {
+        var outcome = TidyContract.Apply(Spoken(original, 0.2f), candidate, 0.45f);
+        Assert.True(outcome.Accepted, outcome.Refusal);
+        Assert.Equal(original, Assert.Single(outcome.Segment.Words).ReplacedFrom);
+        Assert.Equal(original, Assert.Single(outcome.Replacements).Spoken);
+    }
+
+    [Fact]
+    public void RepetitionsLookPastOtherDroppedWordsButStillCountTowardsTheRunCeiling()
+    {
+        var outcome = TidyContract.Apply(Spoken("I I I I I"), "I", 0.45f);
+        Assert.True(outcome.Accepted, outcome.Refusal);
+        Assert.Equal(4, outcome.DeletedWords);
+        Assert.True(TidyContract.Apply(Spoken("y y y y you"), "You", 0.45f).Accepted);
+        Assert.False(TidyContract.Apply(Spoken("I I I I I I"), "I", 0.45f).Accepted);
+        Assert.False(TidyContract.Apply(Spoken("I had a blue car"), "I", 0.45f).Accepted);
+    }
+
+    [Theory]
+    [InlineData("not ever notify", "Notify.", TidyOptions.DefaultMaxDeletedFraction)]
+    [InlineData("not really notice", "Notice.", TidyOptions.DefaultMaxDeletedFraction)]
+    [InlineData("no no notify", "Notify.", TidyOptions.DefaultMaxDeletedFraction)]
+    [InlineData("we did not ever notify", "We did notify.", 0.3)]
+    [InlineData("we did not really notice", "We did notice.", 0.3)]
+    [InlineData("we go home go", "We go.", 0.3)]
+    public void ADeletionExemptionNeedsAnUninterruptedRepetitionOrFalseStart(
+        string text, string candidate, double fraction)
+    {
+        var spoken = Spoken(text);
+        var result = TidyContract.Apply(spoken, candidate, 0.45f, maxDeletedFraction: fraction);
+        Assert.False(result.Accepted);
+        Assert.Same(spoken, result.Segment);
+        Assert.Contains("past the ceiling", result.Refusal, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("w wo wor words", "Words.")]
+    [InlineData("no no no no", "No.")]
+    [InlineData("y um y you", "You.")]
+    public void AChainOfNearbyFragmentsAndExactRepetitionsStillTidies(string text, string candidate)
+    {
+        var result = TidyContract.Apply(Spoken(text), candidate, 0.45f);
+        Assert.True(result.Accepted, result.Refusal);
+        Assert.Equal(candidate, result.Segment.Text);
+    }
+
+    [Fact]
     public void AnInsertedWordIsRefusedAndTheSpokenLineIsKept()
     {
         var spoken = Spoken("gonna have to worry about it");
@@ -419,6 +486,75 @@ public class TidyStageTests
     }
 
     [Fact]
+    public async Task AFailedRequestStopsItsBlockedPeerBeforeTheNextUnit()
+    {
+        await using var tidier = new BlockingTidier();
+        await using var stage = new TidyStage(tidier, new TidyOptions { Unit = TidyUnitKind.Segment, Concurrency = 2 });
+        stage.Enqueue(Segment(0, "wait"));
+        stage.Enqueue(Segment(1, "fail"));
+        stage.Enqueue(Segment(2, "later"));
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => stage.CompleteAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal("failed request", failure.Message);
+        Assert.True(tidier.Cancelled);
+        Assert.False(tidier.StartedLater);
+    }
+
+    private sealed class BlockingTidier : ITranscriptTidier
+    {
+        private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Cancelled { get; private set; }
+        public bool StartedLater { get; private set; }
+        public TidierCapabilities Capabilities { get; } = new() { EngineName = "test", ModelId = "test" };
+        public ValueTask LoadAsync(CancellationToken ct = default) => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public async Task<string> TidyLineAsync(string line, CancellationToken ct = default)
+        {
+            if (line == "wait")
+            {
+                _waiting.SetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                finally
+                {
+                    Cancelled = ct.IsCancellationRequested;
+                }
+            }
+            else if (line == "fail")
+            {
+                await _waiting.Task.WaitAsync(ct);
+                throw new InvalidOperationException("failed request");
+            }
+            else
+            {
+                StartedLater = true;
+            }
+
+            return line;
+        }
+    }
+
+    [Fact]
+    public async Task AStaleWordListDoesNotDetermineTheTraceCount()
+    {
+        await using var tidier = new FakeTranscriptTidier();
+        await using var stage = new TidyStage(tidier);
+        stage.Enqueue(Segment(0, "we decided to go home") with
+        {
+            Words = [new TranscriptWord { Text = "stale", Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1) }],
+        });
+        var result = Assert.Single(await stage.CompleteAsync());
+        Assert.True(result.Accepted, result.Refusal);
+        Assert.Empty(result.Segment.Words);
+        Assert.Equal(5, Assert.Single(stage.Trace).Words);
+    }
+
+    [Fact]
     public async Task CancellationStopsTheLinesInFlight()
     {
         await using var tidier = new FakeTranscriptTidier(new FakeTidierOptions { PerLineDelay = TimeSpan.FromSeconds(10) });
@@ -491,7 +627,7 @@ public class TranscriptTidyTests
         Assert.Equal(["um so we we went", "", "and then home"], tidied.Segments.Select(s => s.Text));
         Assert.Equal(2, tidied.TidyRefusedSegments);
         Assert.Equal(2, summary.Refused);
-        Assert.Equal("Tidy: 2 of 3 lines kept as spoken because the rewrite changed or added words.", summary.Describe());
+        Assert.Equal("Tidy: 2 of 3 lines kept as spoken because the rewrite was refused.", summary.Describe());
     }
 
     [Fact]

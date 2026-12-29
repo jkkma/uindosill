@@ -5,6 +5,7 @@ import ctypes
 import hashlib
 import itertools
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -360,6 +361,8 @@ def evaluate_memory_preflight(models, *, backend, draft, min_available_ram_gib=N
         draft_bytes = draft_path.stat().st_size if draft_path else 0
         weights_bytes = model_bytes + draft_bytes
         if min_available_ram_gib is not None:
+            if not math.isfinite(min_available_ram_gib * GIB) or min_available_ram_gib <= 0:
+                raise ValueError(f"min_available_ram_gib must be a finite positive number, got {min_available_ram_gib!r}")
             min_required = int(min_available_ram_gib * GIB)
         elif backend == "Cpu":
             min_required = int(weights_bytes * CPU_RAM_WEIGHT_MULTIPLIER) + CPU_RAM_OVERHEAD_BYTES
@@ -664,8 +667,10 @@ def main():
     parser.add_argument("--fixtures-only", action="store_true", help="write pinned transcript and gold JSON for RecallOnly")
     parser.add_argument("--verify", action="store_true", help="assert selected candidate scripted regressions")
     args = parser.parse_args()
-    if args.min_available_ram_gib is not None and args.min_available_ram_gib <= 0:
-        parser.error("--min-available-ram-gib must be positive")
+    if args.min_available_ram_gib is not None and (
+        not math.isfinite(args.min_available_ram_gib * GIB) or args.min_available_ram_gib <= 0
+    ):
+        parser.error("--min-available-ram-gib must be a finite positive number")
     if args.reuse_loaded_model and not args.model:
         parser.error("--reuse-loaded-model requires --model")
     server = None

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Check the curated Codex memory export route with a fake rclone; no network or user memory.
+    Check the curated Codex memory and research routes with a fake rclone; no network or user memory.
 .DESCRIPTION
     Copies the two entry points into runs/check-drive-memory/<unique>/repo/scripts and places
     synthetic export folders beside that fixture repository. Each child process has a PATH that
@@ -147,6 +147,13 @@ foreach ($entryPoint in @('sync-drive.ps1', 'lab.ps1')) {
         }
     }
 }
+
+# Research travels as markdown too; recordings and data files beside the notes stay here.
+$result = Invoke-Fixture 'sync-drive.ps1' @('-Research', $export, '-Remote', 'fixture', '-DriveFolder', 'project')
+Assert-That ($result.ExitCode -eq 0) "The research route failed: $($result.Output)"
+$expected = @('copy', $export, 'fixture:project/curated notes', '--checksum', '-v', '--stats-one-line',
+    '--stats', '30s', '--include', '*.md')
+Assert-That (($result.Calls[1].arguments -join '|') -eq ($expected -join '|')) 'Unexpected copy arguments for research.'
 
 Write-Host "PASS: $script:caseNumber isolated CLI checks; no network or user memory accessed."
 Write-Host "Fixtures retained at $fixture"

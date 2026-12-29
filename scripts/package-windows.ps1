@@ -164,6 +164,40 @@ function Remove-StagedDirectory([string] $Path) {
     Remove-Item -LiteralPath $directory.FullName -Recurse -Force
 }
 
+# The path of a cached weight that is the one models.json pins, downloaded if it is not there yet. A
+# cached copy with the wrong bytes is fetched again: kept, it would fail every later run as well.
+function Resolve-BundledModel([object] $Entry, [string] $CacheDirectory) {
+    $pinned = $Entry.sha256.ToUpperInvariant()
+    $cached = Join-Path $CacheDirectory $Entry.fileName
+    if (Test-Path -LiteralPath $cached -PathType Leaf) {
+        if ((Get-Item -LiteralPath $cached).Length -eq $Entry.sizeBytes -and
+            (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -eq $pinned) {
+            Write-Note "$($Entry.fileName): cached"
+            return $cached
+        }
+        Write-Note "$($Entry.fileName): the cached copy is not the pinned file, so it is downloaded again"
+    }
+
+    Write-Note ("$($Entry.fileName): downloading {0:N1} MB" -f ($Entry.sizeBytes / 1MB))
+    $partial = "$cached.partial"
+    $previous = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'   # Write-Progress costs more than the download
+    try { Invoke-WebRequest -Uri $Entry.url -OutFile $partial }
+    finally { $ProgressPreference = $previous }
+
+    $size = (Get-Item -LiteralPath $partial).Length
+    if ($size -ne $Entry.sizeBytes) {
+        throw "$($Entry.fileName) is $size bytes and models.json pins $($Entry.sizeBytes). Refusing to " +
+              "bundle a file that is not the pinned one."
+    }
+    $hash = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
+    if ($hash -ne $pinned) {
+        throw "$($Entry.fileName) hashes to $hash and models.json pins $pinned. Refusing to bundle it."
+    }
+    Move-Item -LiteralPath $partial -Destination $cached -Force
+    return $cached
+}
+
 Write-Step 'Identity'
 
 $identity = & dotnet msbuild $appProject '-getProperty:InstallerPackageId,InstallerPackageTitle,AssemblyName' -nologo
@@ -526,32 +560,9 @@ foreach ($channel in $Channels) {
                   "file nothing reads."
         }
 
-        $cached = Join-Path $cacheDir $entry.fileName
-        if ((Test-Path -LiteralPath $cached) -and ((Get-Item -LiteralPath $cached).Length -eq $entry.sizeBytes)) {
-            Write-Note "$($entry.fileName): cached"
-        }
-        else {
-            Write-Note ("$($entry.fileName): downloading {0:N1} MB" -f ($entry.sizeBytes / 1MB))
-            $previous = $ProgressPreference
-            $ProgressPreference = 'SilentlyContinue'   # Write-Progress costs more than the download
-            try { Invoke-WebRequest -Uri $entry.url -OutFile $cached }
-            finally { $ProgressPreference = $previous }
-        }
-
-        $size = (Get-Item -LiteralPath $cached).Length
-        if ($size -ne $entry.sizeBytes) {
-            throw "$($entry.fileName) is $size bytes and models.json pins $($entry.sizeBytes). Refusing to " +
-                  "bundle a file that is not the pinned one."
-        }
-
-        $hash = (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash
-        if ($hash -ne $entry.sha256.ToUpperInvariant()) {
-            throw "$($entry.fileName) hashes to $hash and models.json pins $($entry.sha256.ToUpperInvariant()). " +
-                  "Refusing to bundle it."
-        }
-
+        $cached = Resolve-BundledModel $entry $cacheDir
         Copy-Item -LiteralPath $cached -Destination (Join-Path $bundledDir $entry.fileName) -Force
-        Write-Note ("$($entry.fileName): {0:N1} MB, sha256 matches the catalogue" -f ($size / 1MB))
+        Write-Note ("$($entry.fileName): {0:N1} MB, sha256 matches the catalogue" -f ($entry.sizeBytes / 1MB))
     }
 
     # The notices that must be on disk before anything is packed. ONNX Runtime is MIT and has to

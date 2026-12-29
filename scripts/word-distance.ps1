@@ -159,13 +159,13 @@ function Get-Tokens {
 # docs/UNPROVEN.md quotes from here still reproduces.
 function ConvertTo-Normalised {
     param([string[]] $Tokens)
-    return [string[]] [Parakeet.Core.Text.TranscriptNormalizer]::AlphanumericTokens($Tokens)
+    return , ([string[]] [Parakeet.Core.Text.TranscriptNormalizer]::AlphanumericTokens($Tokens))
 }
 
 # ── report ──────────────────────────────────────────────────────────────────────────────────────
 
 $referenceRead = Get-Tokens -Path $Reference
-$referenceRaw = $referenceRead.Tokens
+$referenceRaw = [string[]] $referenceRead.Tokens
 $referenceNormalised = ConvertTo-Normalised -Tokens $referenceRaw
 
 Write-Host ''
@@ -178,7 +178,7 @@ Write-Host ("{0,-34} {1,10} {2,10} {3,9} {4,10} {5,9}" -f
 
 foreach ($path in $Candidates) {
     $read = Get-Tokens -Path $path
-    $raw = $read.Tokens
+    $raw = [string[]] $read.Tokens
     $normalised = ConvertTo-Normalised -Tokens $raw
 
     if ($read.Mode -ne $referenceRead.Mode) {
@@ -192,15 +192,19 @@ foreach ($path in $Candidates) {
     $normalisedEdits = [Parakeet.Core.Text.WordAlignment]::Distance([string[]] $referenceNormalised, [string[]] $normalised)
 
     $rawShare = 100.0 * $rawEdits / $referenceRaw.Count
-    $normalisedShare = 100.0 * $normalisedEdits / $referenceNormalised.Count
+    $normalisedShareText = if ($referenceNormalised.Count -gt 0) {
+        '{0,8:F3}%' -f (100.0 * $normalisedEdits / $referenceNormalised.Count)
+    } else {
+        '{0,9}' -f 'n/a'
+    }
 
     # Long paths are the norm here (runs/<something>/<stem>.json); the leaf alone is usually the
     # same name for every candidate, so show the directory that distinguishes them.
     $label = Join-Path (Split-Path -Leaf (Split-Path -Parent $path)) (Split-Path -Leaf $path)
     if ($label.Length -gt 34) { $label = $label.Substring($label.Length - 34) }
 
-    Write-Host ("{0,-34} {1,10:N0} {2,10:N0} {3,8:F3}% {4,10:N0} {5,8:F3}%" -f
-        $label, $raw.Count, $rawEdits, $rawShare, $normalisedEdits, $normalisedShare)
+    Write-Host ("{0,-34} {1,10:N0} {2,10:N0} {3,8:F3}% {4,10:N0} {5}" -f
+        $label, $raw.Count, $rawEdits, $rawShare, $normalisedEdits, $normalisedShareText)
 }
 
 Write-Host ''

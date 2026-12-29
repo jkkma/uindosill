@@ -172,6 +172,31 @@ public class AboutWindowTests
         Assert.False(notice.IsVisible);
     }
 
+    [AvaloniaFact]
+    public void ACopyThatCannotStartClearsThePreviousConfirmation()
+    {
+        var window = Open(out var viewModel);
+        try
+        {
+            viewModel.SelectedTab = 2;
+            window.UpdateLayout();
+            var notice = Drawn<TextBlock>(window, "CopyNotice");
+            var copy = Drawn<Button>(window, "CopySystemReport");
+
+            copy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(notice.IsVisible);
+
+            window.DataContext = null;
+            copy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.False(notice.IsVisible);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     /// <summary>
     /// The dialog wears the application's chrome rather than the platform's.
     /// </summary>

@@ -249,7 +249,9 @@ switch ($PSCmdlet.ParameterSetName) {
                   'there is nothing here for the next session to read.'
         }
 
-        Invoke-Rclone -What "$name → Drive" -Arguments (@('copy', $source, $target) + $common)
+        Invoke-Rclone -What "$name → Drive" -Arguments (
+            @('copy', $source, $target) + $common + @('--include', '*.md')
+        )
     }
 
     'Memory' {

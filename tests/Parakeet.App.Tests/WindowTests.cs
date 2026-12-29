@@ -2249,15 +2249,20 @@ public class ModelsViewModelTests
     public async Task DownloadingAnInstalledModelDoesNothing()
     {
         var directory = TestTemp.NewDirectory("uindosill-models");
-        var viewModel = new ModelsViewModel(new LocalModelStore(directory), ModelCatalog.Default);
+        var installerAttempts = 0;
+        var viewModel = new ModelsViewModel(new LocalModelStore(directory), ModelCatalog.Default,
+            installerFactory: () =>
+            {
+                installerAttempts++;
+                throw new InvalidOperationException("Unexpected installer creation for an installed model.");
+            });
 
         viewModel.Selected = viewModel.Models.First();
         viewModel.Selected.IsInstalled = true;
 
-        // No installer factory is supplied, so a real InstallAsync would try to reach the network.
-        // Returning early is what keeps this test offline, which is the point being asserted.
         await viewModel.DownloadCommand.ExecuteAsync(null);
 
+        Assert.Equal(0, installerAttempts);
         Assert.Null(viewModel.StatusMessage);
         Assert.False(viewModel.Selected.IsBusy);
     }

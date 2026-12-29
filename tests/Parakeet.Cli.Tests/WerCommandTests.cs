@@ -76,6 +76,7 @@ public class WerCommandTests
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("0.00%", output, StringComparison.Ordinal);
         Assert.Contains("not the leaderboard normaliser", output, StringComparison.Ordinal);
+        Assert.Contains("English cardinal number words are converted to digits", output, StringComparison.Ordinal);
         Assert.Contains("fillers (uh, um, hmm, mm, mhm, mmm) dropped", output, StringComparison.Ordinal);
     }
 
@@ -254,6 +255,33 @@ public class WerCommandTests
     }
 
     [Fact]
+    public async Task MalformedTranscriptJsonIsAFileSpecificUsageError()
+    {
+        using var harness = new Harness();
+        var reference = harness.Write("ref.txt", "the reference");
+        var hypothesis = harness.Write("broken.json", "{\"text\":");
+
+        var exit = await harness.RunAsync("wer", "--reference", reference, hypothesis);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains(hypothesis, harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("invalid transcript JSON", harness.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CerErrorSitesUseCharacterPositions()
+    {
+        using var harness = new Harness();
+        var reference = harness.Write("ref.txt", "abc");
+        var hypothesis = harness.WriteHypothesisJson("hyp.json", "axc");
+
+        var exit = await harness.RunAsync("wer", "--cer", "--show", "1", "--reference", reference, hypothesis);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Contains("at reference character 1", harness.Out.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task TheCommandIsListedInUsageAndHasHelp()
     {
         using var harness = new Harness();
@@ -265,7 +293,7 @@ public class WerCommandTests
         var exit = await harness.RunAsync("wer", "--help");
         Assert.Equal(ExitCodes.Success, exit);
         Assert.Contains("--reference-dir", harness.Out.ToString(), StringComparison.Ordinal);
-        Assert.Contains("spells numbers out", harness.Out.ToString(), StringComparison.Ordinal);
+        Assert.Contains("English cardinal number words are converted to digits", harness.Out.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

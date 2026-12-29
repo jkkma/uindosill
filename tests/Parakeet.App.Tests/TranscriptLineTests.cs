@@ -5,6 +5,29 @@ namespace Parakeet.App.Tests;
 
 public class TranscriptLineTests
 {
+    [Theory]
+    [InlineData("你好世界", "你好", "世界", 0, 2)]
+    [InlineData("𠮷野さん", "𠮷野", "さん", 0, 3)]
+    [InlineData("within in end", "in", "end", 7, 10)]
+    public void LocatesUnspacedWordsWithoutMatchingInsideLatinWords(
+        string text, string first, string second, int firstStart, int secondStart)
+    {
+        var words = new[]
+        {
+            new TranscriptWord { Text = first, Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1) },
+            new TranscriptWord { Text = second, Start = TimeSpan.FromSeconds(1), End = TimeSpan.FromSeconds(2) },
+        };
+        var line = new TranscriptLineViewModel(null, text, TimeSpan.Zero, TimeSpan.FromSeconds(2), words);
+
+        line.SpokenWord = line.WordAt(TimeSpan.FromSeconds(0.5));
+        Assert.Equal(firstStart, line.Marked.SpokenStart);
+        Assert.Equal(first.Length, line.Marked.SpokenLength);
+
+        line.SpokenWord = line.WordAt(TimeSpan.FromSeconds(1.5));
+        Assert.Equal(secondStart, line.Marked.SpokenStart);
+        Assert.Equal(second.Length, line.Marked.SpokenLength);
+    }
+
     [Fact]
     public void ALineIsDrawnWithoutItsFinalFullStopAndItsLastWordStillLightsUp()
     {

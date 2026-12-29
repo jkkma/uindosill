@@ -438,12 +438,11 @@ public sealed class EngineProvider : IEngineProvider
     /// two sidecar opt-ins: the detector runs in this process on ONNX Runtime, so there is no
     /// interpreter to be missing.
     /// </summary>
-    public bool SupportsNeuralSpeechDetection => VoiceActivityModel is not null;
+    public bool SupportsNeuralSpeechDetection => VoiceActivityPath is not null;
 
-    private ModelDescriptor? VoiceActivityModel =>
+    private string? VoiceActivityPath =>
         ModelCatalog.Default.VoiceActivityModels.FirstOrDefault() is { } model
-        && PathForInstalledOrBundled(model) is not null
-            ? model
+            ? PathForInstalledOrBundled(model)
             : null;
 
     /// <summary>
@@ -462,7 +461,7 @@ public sealed class EngineProvider : IEngineProvider
 
     /// <inheritdoc />
     public ISpeechDetector? CreateSpeechDetector() =>
-        VoiceActivityModel is { } model && PathForInstalledOrBundled(model) is { } path
+        VoiceActivityPath is { } path
             ? new SileroSpeechDetector(path)
             : null;
 
@@ -563,7 +562,7 @@ public sealed class EngineProvider : IEngineProvider
                 "Download Nemotron or pyannote in Models. Only pyannote requires a Hugging Face account."),
             // Translation is answered by DescribeUnavailableTranslation, because its answer depends
             // on which recogniser is selected and none of these do.
-            ModelTask.VoiceActivity => (VoiceActivityModel is not null,
+            ModelTask.VoiceActivity => (VoiceActivityPath is not null,
                 "Download the speech detection model in Models."),
             ModelTask.Tidying => (TidyingModel is not null,
                 "Download the transcript cleanup model in Models."),
@@ -626,16 +625,17 @@ public sealed class EngineProvider : IEngineProvider
     {
         ArgumentNullException.ThrowIfNull(labeller);
 
-        // **Four sentences stood here and went with the diariser on 2026-08-27**, matching the
-        // command line's: a fallback report, a measured warning about cuda and DirectML, one about
-        // an ONNX speaker embedder, and a parity result. All four described the ONNX diariser now in
-        // `attic/sortformer/`, and this pipeline is torch on both stages — nothing to fall back
-        // from, no provider measured to move the answer, no second path to compare against.
-        //
-        // There is nothing left to say, and the window says nothing rather than saying that
-        // nothing is wrong: no figure of any kind has been produced on this engine.
-        // `docs/UNPROVEN.md` is where that is kept visible.
-        return null;
+        if (labeller is not SidecarSpeakerLabeller { FellBackFrom.Count: > 0 } sidecar)
+        {
+            return null;
+        }
+
+        var capabilities = sidecar.Capabilities;
+        var route = capabilities.EmbeddingBackend.StartsWith("onnx:", StringComparison.Ordinal)
+            ? $"CPU segmentation and {capabilities.EmbeddingBackend} speaker embeddings"
+            : capabilities.Backend.ToString().ToLowerInvariant();
+        return $"Speaker labelling could not use its preferred backends ({string.Join("; ", sidecar.FellBackFrom)}) "
+            + $"and used {route}.";
     }
 
     /// <summary>

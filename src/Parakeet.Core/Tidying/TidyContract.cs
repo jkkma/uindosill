@@ -347,6 +347,8 @@ public static class TidyContract
         /// <summary>The spoken words themselves, so the fraction ceiling can tell a repetition from a loss.</summary>
         public string[] SpokenWords { get; init; } = [];
 
+        public bool KeepBracketed { get; init; }
+
         public int[] SpokenOwners { get; init; } = [];
 
         public int SpokenTokens => SpokenOwners.Length;
@@ -382,8 +384,8 @@ public static class TidyContract
         /// whole joined run with it.
         /// </para>
         /// <para>
-        /// So a dropped word is transparent here when it repeats the nearest word the rewrite kept
-        /// on either side, or is a false start of it — <c>y y you</c>, where the fragment is a
+        /// So a dropped word is transparent here when it repeats a neighboring word the rewrite kept
+        /// or is a false start of it — <c>y y you</c>, where the fragment is a
         /// prefix of the word that follows. Both directions are asked because which copy of a
         /// stutter the alignment keeps is its own business: it keeps the first in
         /// <c>I I I I think</c> and the last in <c>y y you</c>.
@@ -413,7 +415,7 @@ public static class TidyContract
 
         /// <summary>
         /// Whether the dropped word at <paramref name="s"/> repeats — or is a false start of — the
-        /// nearest kept content word before or after it within [from, to).
+        /// retained content word in the same uninterrupted repetition within [from, to).
         /// </summary>
         private bool RepeatsAKeptNeighbour(int s, int from, int to)
         {
@@ -423,54 +425,55 @@ public static class TidyContract
                 return false;
             }
 
-            for (var before = s - 1; before >= from; before--)
-            {
-                if (!OwnsAToken(SpokenOwners, before))
-                {
-                    continue;
-                }
+            return ReachesRetainedWord(-1) || ReachesRetainedWord(1);
 
-                if (Kept[before])
+            bool ReachesRetainedWord(int step)
+            {
+                var fragment = word;
+                for (var index = s + step; index >= from && index < to; index += step)
                 {
-                    if (IsRepetitionOf(word, NormalisedWord(before)))
+                    var neighbor = NormalisedWord(index);
+                    if (neighbor.Length == 0)
                     {
-                        return true;
+                        continue;
+                    }
+
+                    if (Kept[index])
+                    {
+                        return IsRepetitionOf(fragment, neighbor);
+                    }
+
+                    // A stutter may repeat the same fragment or grow toward a complete word.
+                    // A different deleted word breaks the run, even if the next retained word
+                    // happens to share a prefix with the first fragment.
+                    if (IsRepetitionOf(fragment, neighbor))
+                    {
+                        fragment = neighbor;
+                    }
+                    else if (!IsRepetitionOf(neighbor, fragment))
+                    {
+                        return false;
                     }
                 }
 
-                break;
+                return false;
             }
-
-            for (var after = s + 1; after < to; after++)
-            {
-                if (!OwnsAToken(SpokenOwners, after))
-                {
-                    continue;
-                }
-
-                if (Kept[after])
-                {
-                    return IsRepetitionOf(word, NormalisedWord(after));
-                }
-
-                break;
-            }
-
-            return false;
         }
 
         /// <summary>The spoken word at <paramref name="s"/> as the normaliser sees it, tokens joined.</summary>
         private string NormalisedWord(int s) =>
             s < SpokenWords.Length
-                ? string.Concat(TranscriptNormalizer.WordErrorRateTokens(SpokenWords[s], keepFillers: false))
+                ? string.Concat(TranscriptNormalizer.WordTokens(SpokenWords[s], keepFillers: false, removeBracketed: !KeepBracketed))
                 : string.Empty;
 
         /// <summary>
         /// Whether <paramref name="dropped"/> is the same word as <paramref name="kept"/> or a
-        /// false start of it. A proper prefix is the false start: <c>y</c> before <c>you</c>.
+        /// false start of it. A complete negation such as <c>not</c> before <c>notice</c>
+        /// stays subject to the ordinary deletion limit.
         /// </summary>
         private static bool IsRepetitionOf(string dropped, string kept) =>
-            kept.Length > 0 && kept.StartsWith(dropped, StringComparison.Ordinal);
+            string.Equals(dropped, kept, StringComparison.Ordinal)
+            || (dropped is not ("no" or "not" or "never") && kept.StartsWith(dropped, StringComparison.Ordinal));
 
         /// <summary>Spoken words in [from, to) the normaliser can see: the denominator the ceiling reads.</summary>
         public int CountContent(int from, int to)
@@ -562,8 +565,11 @@ public static class TidyContract
     {
         var candidateWords = SplitWords(candidate);
 
-        var spokenTokens = Tokenise(spokenWords, out var spokenOwners);
-        var candidateTokens = Tokenise(candidateWords, out var candidateOwners);
+        // WER ignores transcriber annotations. If the rewrite contains brackets, align their
+        // contents too, so a new word cannot disappear from the check and survive in the text.
+        var keepBracketed = candidate.AsSpan().IndexOfAny('[', '(', '<') >= 0;
+        var spokenTokens = Tokenise(spokenWords, keepBracketed, out var spokenOwners);
+        var candidateTokens = Tokenise(candidateWords, keepBracketed, out var candidateOwners);
 
         if (candidateTokens.Length == 0 && spokenTokens.Length > 0)
         {
@@ -582,15 +588,6 @@ public static class TidyContract
         {
             switch (op.Kind)
             {
-                case AlignmentOpKind.Match:
-                {
-                    var c = candidateOwners[op.HypothesisIndex];
-                    var s = spokenOwners[op.ReferenceIndex];
-                    (mapped[c] ??= []).Add(s);
-                    kept[s] = true;
-                    break;
-                }
-
                 case AlignmentOpKind.Delete:
                     break;
 
@@ -601,10 +598,22 @@ public static class TidyContract
                         SpokenOwners = spokenOwners,
                     };
 
+                case AlignmentOpKind.Match:
                 case AlignmentOpKind.Substitute:
                 {
                     var c = candidateOwners[op.HypothesisIndex];
                     var s = spokenOwners[op.ReferenceIndex];
+                    var sources = mapped[c] ??= [];
+                    if (sources.Count == 0 || sources[^1] != s)
+                    {
+                        sources.Add(s);
+                    }
+
+                    kept[s] = true;
+                    if (op.Kind == AlignmentOpKind.Match)
+                    {
+                        break;
+                    }
 
                     // The door: only a timed word carries a confidence, and only one the
                     // recogniser doubted may be replaced.
@@ -618,10 +627,12 @@ public static class TidyContract
                         };
                     }
 
-                    (mapped[c] ??= []).Add(s);
-                    kept[s] = true;
+                    if (!replaced[c] || replacements[^1].SpokenWordIndex != s)
+                    {
+                        replacements.Add(new TidyReplacement(s, spokenWords[s], candidateWords[c], doubted));
+                    }
+
                     replaced[c] = true;
-                    replacements.Add(new TidyReplacement(s, spokenWords[s], candidateWords[c], doubted));
                     break;
                 }
 
@@ -637,6 +648,7 @@ public static class TidyContract
             Replaced = replaced,
             Kept = kept,
             SpokenWords = spokenWords,
+            KeepBracketed = keepBracketed,
             SpokenOwners = spokenOwners,
             Replacements = replacements,
         };
@@ -659,14 +671,14 @@ public static class TidyContract
     /// The harness's normalisation applied to each word on its own, with every token knowing the
     /// word it came from. A word can be several tokens (a hyphenation) or none (a filler, a dash).
     /// </summary>
-    private static string[] Tokenise(string[] words, out int[] owners)
+    private static string[] Tokenise(string[] words, bool keepBracketed, out int[] owners)
     {
         var tokens = new List<string>(words.Length);
         var owning = new List<int>(words.Length);
 
         for (var i = 0; i < words.Length; i++)
         {
-            foreach (var token in TranscriptNormalizer.WordErrorRateTokens(words[i], keepFillers: false))
+            foreach (var token in TranscriptNormalizer.WordTokens(words[i], keepFillers: false, removeBracketed: !keepBracketed))
             {
                 tokens.Add(token);
                 owning.Add(i);

@@ -208,10 +208,14 @@ public sealed class LocalModelStore : IModelStore
         //
         // TopDirectoryOnly is also what keeps a multi-file entry from being reported nine times:
         // its graphs live one level down, and they are listed below as the one thing they are.
-        foreach (var path in ModelExtensions
-            .SelectMany(extension => Directory.EnumerateFiles(RootDirectory, extension, SearchOption.TopDirectoryOnly))
-            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        foreach (var path in AvailableEntries(() => ModelExtensions
+            .SelectMany(extension => Directory.EnumerateFiles(RootDirectory, extension, SearchOption.TopDirectoryOnly))))
         {
+            if (FileSize(path) is not { } size)
+            {
+                continue;
+            }
+
             var name = Path.GetFileName(path);
             singleFileEntries.TryGetValue(name, out var descriptor);
 
@@ -219,7 +223,7 @@ public sealed class LocalModelStore : IModelStore
             {
                 Id = descriptor?.Id ?? Path.GetFileNameWithoutExtension(name),
                 Path = path,
-                SizeBytes = new FileInfo(path).Length,
+                SizeBytes = size,
                 Descriptor = descriptor,
             });
         }
@@ -233,21 +237,59 @@ public sealed class LocalModelStore : IModelStore
         foreach (var model in catalog.Models.Where(m => m.IsMultiFile).OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
         {
             var directory = PathFor(model);
-            if (!Directory.Exists(directory) || !IsInstalled(model))
+            if (!Directory.Exists(directory))
             {
                 continue;
             }
+
+            long size = 0;
+            var complete = true;
+            foreach (var file in model.Files)
+            {
+                if (FileSize(PathFor(model, file)) is not { } length)
+                {
+                    complete = false;
+                    break;
+                }
+
+                size += length;
+            }
+
+            if (!complete) continue;
 
             installed.Add(new InstalledModel
             {
                 Id = model.Id,
                 Path = directory,
-                SizeBytes = model.Files.Sum(file => new FileInfo(PathFor(model, file)).Length),
+                SizeBytes = size,
                 Descriptor = model,
             });
         }
 
         return [.. installed.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private static long? FileSize(string path)
+    {
+        // Exists and Length share one FileInfo snapshot. Never price a file using a
+        // second lookup after it may have disappeared.
+        var file = new FileInfo(path);
+        return file.Exists ? file.Length : null;
+    }
+
+    private static IEnumerable<string> AvailableEntries(Func<IEnumerable<string>> enumerate)
+    {
+        var entries = new List<string>();
+        try
+        {
+            entries.AddRange(enumerate());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A drive can disappear during enumeration. Preserve the entries already read.
+        }
+
+        return entries.OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
     }
 
     public bool Remove(ModelDescriptor model)
@@ -342,8 +384,7 @@ public sealed class LocalModelStore : IModelStore
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var found = new List<SideloadedDirectory>();
-        foreach (var path in Directory.EnumerateDirectories(RootDirectory)
-            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        foreach (var path in AvailableEntries(() => Directory.EnumerateDirectories(RootDirectory)))
         {
             var name = Path.GetFileName(path);
 
@@ -388,7 +429,9 @@ public sealed class LocalModelStore : IModelStore
 
         // A bare name and nothing else, on the same reasoning as the file path: this deletes, and
         // recursively, so the only safe reading of an unexpected shape is "not mine".
-        if (!string.Equals(Path.GetFileName(directoryName), directoryName, StringComparison.Ordinal))
+        if (directoryName is "." or ".."
+            || !string.Equals(Path.GetFileName(directoryName), directoryName, StringComparison.Ordinal)
+            || (OperatingSystem.IsWindows() && directoryName[^1] is '.' or ' '))
         {
             return false;
         }
@@ -406,8 +449,9 @@ public sealed class LocalModelStore : IModelStore
             return false;
         }
 
-        var path = Path.Combine(RootDirectory, directoryName);
-        if (!Directory.Exists(path))
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(RootDirectory));
+        var path = Path.GetFullPath(Path.Combine(root, directoryName));
+        if (!string.Equals(Path.GetDirectoryName(path), root, StringComparison.Ordinal) || !Directory.Exists(path))
         {
             return false;
         }

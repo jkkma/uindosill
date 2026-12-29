@@ -20,8 +20,7 @@ public sealed class Float32WavFileWriter : IDisposable
     public Float32WavFileWriter(string path, int sampleRate, int channels = 1)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        ArgumentOutOfRangeException.ThrowIfLessThan(sampleRate, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
+        WavWriter.ValidateFormat(sampleRate, channels);
 
         _sampleRate = sampleRate;
         _channels = channels;

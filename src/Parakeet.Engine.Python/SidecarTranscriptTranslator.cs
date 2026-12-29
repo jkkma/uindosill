@@ -504,7 +504,8 @@ public sealed class SidecarTranscriptTranslator : ITranscriptTranslator
 
         // Built here rather than inline so that no translator can forget the target token: a source
         // without it comes back as fluent German rather than as an error.
-        var requests = TranslationRequest.Build(segments, options, Capabilities.TargetToken);
+        // Marian only receives source text. Do not allocate or normalise history it cannot use.
+        var requests = TranslationRequest.Build(segments, options with { ContextSegments = 0 }, Capabilities.TargetToken);
         var total = segments.Count > 0 ? segments[^1].End : TimeSpan.Zero;
 
         for (var i = 0; i < requests.Count; i++)

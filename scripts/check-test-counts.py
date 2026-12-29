@@ -1,25 +1,12 @@
 #!/usr/bin/env python3
 """Hold the test counts written into the documentation against the counts the suite reports.
 
-Three documents originally quoted a test total, and all three drifted: they said 258 for several
-commits after the suite reached 265, including one commit whose own message said 264. A number nobody
-checks is a number that goes stale, and this repository's whole claim is that its figures are
-measured. So the figures get measured here.
+Compare current README and phase status counts to the whole suite and the CLI assembly.
+On Linux, check the documented Linux result. On Windows, check the distinct Windows CI
+expectation. Missing or duplicate current claims fail the guard.
 
-What is checked, and against what:
-
-  README.md, docs/PHASES.md              "N tests"   the whole suite's total
-  docs/PHASES.md                         "N CLI tests"   Parakeet.Cli.Tests alone
-  docs/PHASES.md                         "N passed and M skipped"   Linux and other non-Windows runs
-  docs/PHASES.md                         "Windows run recorded N passed, M skipped"   Windows runs
-
-A claim that matches nothing is a failure too, not a pass. Rewording a sentence out of the reach
-of these patterns would otherwise silently retire the check, which is the failure mode that makes
-a stale-number guard worse than none.
-
-`docs/UNPROVEN.md` is deliberately not scanned. Its counts (247, 215) are dated records of one run
-on one machine, in sections that are retrospective by construction; updating them to match today
-would destroy the measurement rather than refresh it.
+Dated milestone records in PHASES and UNPROVEN describe runs at earlier revisions. They
+keep those results even as the current suite grows.
 
 Reads the TRX files `dotnet test --logger trx` leaves under `tests/*/TestResults/`, and runs the
 suite itself if none are there — or if the ones there are older than the assemblies they would be
@@ -52,19 +39,23 @@ TRX_GLOB = "tests/*/TestResults/*.trx"
 PROJECT_GLOB = "tests/*/*.csproj"
 TRX_NS = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
 
-# (file, pattern, the counter each capture group must equal). The patterns tolerate a line break
-# inside the phrase because these documents wrap at 100 columns and the numbers land wherever the
-# wrapping puts them.
-CLAIMS: list[tuple[str, str, tuple[str, ...]]] = [
-    ("README.md", r"(\d+)\s+tests\b", ("total",)),
-    ("docs/PHASES.md", r"(\d+)\s+tests\b", ("total",)),
-    ("docs/PHASES.md", r"(\d+)\s+CLI\s+tests\b", ("Parakeet.Cli.Tests",)),
-]
-LINUX_PASS_SKIP = ("docs/PHASES.md", r"(\d+)\s+passed\s+and\s+(\d+)\s+skipped", ("passed", "skipped"))
+# Each claim names its file, optional level-two heading prefix, and the TRX counters captured.
+README = "README.md"
+PHASES = "docs/PHASES.md"
+CORE = "Phase 1 — core"
+CLI = "Phase 3 — CLI"
+CLAIMS = (
+    (README, None, r"(?m)^\| \*\*Current source: (\d+) tests\*\* \|", ("total",)),
+    (PHASES, CORE, r"The current Release suite has (\d+) tests\.", ("total",)),
+    (PHASES, CLI, r"The suite includes (\d+) CLI tests\.", ("Parakeet.Cli.Tests",)),
+)
+PASS_SKIP = ("passed", "skipped")
+LINUX_PASS_SKIP = (
+    (README, None, r"(?m)^\| \*\*Current source:[^\n]*? (\d+) passed and (\d+) skipped on Linux", PASS_SKIP),
+    (PHASES, CORE, r"In the offline Linux run,\s+(\d+) passed and (\d+) skipped\.", PASS_SKIP),
+)
 WINDOWS_PASS_SKIP = (
-    "docs/PHASES.md",
-    r"Windows run recorded\s+(\d+)\s+passed,\s+(\d+)\s+skipped",
-    ("passed", "skipped"),
+    (PHASES, CORE, r"The Windows CI expectation is (\d+) passed,\s+(\d+) skipped\.", PASS_SKIP),
 )
 
 
@@ -258,11 +249,25 @@ def self_check() -> int:
 
         (root / "docs").mkdir()
         phases = root / "docs/PHASES.md"
-        linux_claim = "7 tests, 3 CLI tests, 6 passed and 1 skipped."
-        phases.write_text(linux_claim + "\nThe Windows run recorded 7 passed, 0 skipped.", encoding="utf-8")
+        live_readme = "| **Current source: 7 tests** | 6 passed and 1 skipped on Linux. |"
+        historical = ("## The honest summary\nOn 2026-08-25, 900 tests ran, with 895 passed and 5 skipped.\n"
+                      "At the time the suite included 100 CLI tests. Windows run recorded 894 passed, 6 skipped.\n")
+        current = (
+            "## Phase 1 — core — **DONE**\n"
+            "The current Release suite has 7 tests. In the offline Linux run,\n6 passed and 1 skipped. "
+            "The Windows CI expectation is 7 passed, 0 skipped.\n"
+            "## Phase 3 — CLI — **DONE**\nThe suite includes 3 CLI tests.\n"
+        )
+        phases.write_text(current + historical, encoding="utf-8")
         expected = {**totals, "Parakeet.Cli.Tests": 3}
-        for text, status in [("7 tests", 0), ("6 tests", 1), ("no count", 1)]:
-            (root / "README.md").write_text(text, encoding="utf-8")
+        readme = root / "README.md"
+        for text, status in [
+            (live_readme, 0),
+            (live_readme.replace("7 tests", "6 tests"), 1),
+            (live_readme.replace("6 passed", "5 passed"), 1),
+            ("no count", 1),
+        ]:
+            readme.write_text(text, encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 result = check_claims(root, expected, windows=False)
             expect(
@@ -270,14 +275,20 @@ def self_check() -> int:
                 result == status and "README.md" in output.getvalue(),
             )
 
-        (root / "README.md").write_text("7 tests", encoding="utf-8")
+        readme.write_text(live_readme, encoding="utf-8")
         windows_expected = {**expected, "passed": 7, "skipped": 0}
         with contextlib.redirect_stdout(io.StringIO()):
-            expect("Windows checks its own pass and skip counts", check_claims(root, windows_expected, windows=True) == 0)
+            expect("Windows checks its own pass and skip expectation", check_claims(root, windows_expected, windows=True) == 0)
             expect("Windows rejects Linux counts", check_claims(root, expected, windows=True) == 1)
             expect("Linux rejects Windows counts", check_claims(root, windows_expected, windows=False) == 1)
-            phases.write_text(linux_claim, encoding="utf-8")
-            expect("Windows requires its own count claim", check_claims(root, windows_expected, windows=True) == 1)
+            phases.write_text(current.replace("The Windows CI expectation is 7 passed, 0 skipped.", "") + historical, encoding="utf-8")
+            expect("Windows requires its own current expectation", check_claims(root, windows_expected, windows=True) == 1)
+            phases.write_text(current.replace("Phase 3 — CLI", "Unrelated section") + historical, encoding="utf-8")
+            expect("A historical CLI count cannot replace a removed current status section", check_claims(root, expected, windows=False) == 1)
+            phases.write_text(current.replace("The suite includes 3 CLI tests.", "The suite includes 2 CLI tests.") + historical, encoding="utf-8")
+            expect("A stale current CLI count fails even with archival figures present", check_claims(root, expected, windows=False) == 1)
+            phases.write_text(current.replace("The suite includes 3 CLI tests.", "The suite includes 3 CLI tests. The suite includes 4 CLI tests.") + historical, encoding="utf-8")
+            expect("Two competing claims in the same live section fail", check_claims(root, expected, windows=False) == 1)
 
         expect("results newer than their assembly are not stale", stale_trx(files) == [])
 
@@ -388,43 +399,51 @@ def check_claims(root: Path, expected: dict[str, int], *, windows: bool) -> int:
     failures = 0
     pass_skip = WINDOWS_PASS_SKIP if windows else LINUX_PASS_SKIP
 
-    for relative, pattern, counters in (*CLAIMS, pass_skip):
-        path = root / relative
-        text = path.read_text(encoding="utf-8")
-        matches = list(re.finditer(pattern, text))
+    for relative, heading, pattern, counters in (*CLAIMS, *pass_skip):
+        text = (root / relative).read_text(encoding="utf-8")
+        scope, offset = text, 0
+        if heading is not None:
+            headings = list(re.finditer(
+                rf"^## {re.escape(heading)}(?= —|$)[^\n]*\n(.*?)(?=^## |\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            ))
+            if len(headings) != 1:
+                failures += 1
+                message = f"{relative} requires one current section for {heading}, found {len(headings)}."
+                print(f"::error file={relative}::{message}" if annotate else f"FAIL  {message}")
+                continue
+            scope, offset = headings[0].group(1), headings[0].start(1)
 
-        if not matches:
+        matches = list(re.finditer(pattern, scope))
+        if len(matches) != 1:
             failures += 1
-            message = (
-                f"{relative} states no /{pattern}/ any more. Either the sentence lost its count "
-                f"or the wording moved out of reach of this check; fix the document, or fix the "
-                f"pattern in scripts/check-test-counts.py so the count stays checked."
-            )
+            message = f"{relative} requires one current claim matching /{pattern}/, found {len(matches)}."
             print(f"::error file={relative}::{message}" if annotate else f"FAIL  {message}")
             continue
 
-        for match in matches:
-            line = line_of(text, match.start())
-            claimed = [int(group) for group in match.groups()]
-            want = [expected[counter] for counter in counters]
-            phrase = " ".join(match.group(0).split())
+        match = matches[0]
+        line = line_of(text, offset + match.start())
+        claimed = [int(group) for group in match.groups()]
+        want = [expected[counter] for counter in counters]
+        phrase = " ".join(match.group(0).split())
 
-            if claimed == want:
-                print(f"  ok    {relative}:{line}  \"{phrase}\"")
-                continue
+        if claimed == want:
+            print(f"  ok    {relative}:{line}  \"{phrase}\"")
+            continue
 
-            failures += 1
-            detail = ", ".join(
-                f"{counter} is {right}, document says {left}"
-                for counter, left, right in zip(counters, claimed, want)
-                if left != right  # a phrase can carry two numbers and get only one of them wrong
-            )
-            message = f"\"{phrase}\" is out of date: {detail}."
-            print(
-                f"::error file={relative},line={line}::{message}"
-                if annotate
-                else f"  FAIL  {relative}:{line}  {message}"
-            )
+        failures += 1
+        detail = ", ".join(
+            f"{counter} is {right}, document says {left}"
+            for counter, left, right in zip(counters, claimed, want)
+            if left != right
+        )
+        message = f"\"{phrase}\" is out of date: {detail}."
+        print(
+            f"::error file={relative},line={line}::{message}"
+            if annotate
+            else f"  FAIL  {relative}:{line}  {message}"
+        )
 
     if failures:
         print(f"\n{failures} stale test count(s). Update the documents to the numbers above.")

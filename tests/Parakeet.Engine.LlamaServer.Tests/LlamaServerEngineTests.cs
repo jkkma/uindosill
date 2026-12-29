@@ -358,6 +358,30 @@ public class LlamaServerArgumentTests
             MoeExpertPlacement.Device, Card(8), Model(14)));
     }
 
+    [Theory]
+    [InlineData(ComputeBackend.Vulkan)]
+    [InlineData(ComputeBackend.Cuda)]
+    public void AnExplicitPlacementReplacesInheritedFlagsButKeepsCallerOverrides(ComputeBackend backend)
+    {
+        var environment = new Dictionary<string, string?>
+        {
+            ["LLAMA_ARG_CPU_MOE"] = "1",
+            ["LLAMA_ARG_NO_HOST"] = "1",
+            ["LLAMA_ARG_N_CPU_MOE"] = "8",
+            ["LLAMA_ARG_THREADS"] = "4",
+        };
+        var options = new LlamaServerOptions { ModelPath = "model.gguf", ExpertPlacement = MoeExpertPlacement.Device };
+        LlamaServerProcess.ApplyEnvironment(environment, backend, options, null, 0);
+        Assert.DoesNotContain("LLAMA_ARG_CPU_MOE", environment.Keys);
+        Assert.DoesNotContain("LLAMA_ARG_N_CPU_MOE", environment.Keys);
+        Assert.DoesNotContain("LLAMA_ARG_NO_HOST", environment.Keys);
+        Assert.Equal("4", environment["LLAMA_ARG_THREADS"]);
+
+        options = options with { Environment = new Dictionary<string, string> { ["LLAMA_ARG_CPU_MOE"] = "1" } };
+        LlamaServerProcess.ApplyEnvironment(environment, backend, options, null, 0);
+        Assert.Equal("1", environment["LLAMA_ARG_CPU_MOE"]);
+    }
+
     [Fact]
     public void AnExplicitEnvironmentStillOutranksTheResolvedPlacement()
     {
@@ -1130,6 +1154,7 @@ public class DraftModelLocatorTests
             "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
             "gemma-4-26B-A4B-it-UD-IQ2_M.gguf",
             "gemma-4-26B-A4B-it-Q8_0.gguf",
+            "gemma-4-26B-A4B-it.Q8_0.gguf",
         })
         {
             Assert.Equal(Head, DraftModelLocator.Match(quantisation, [Head]));
@@ -1144,6 +1169,16 @@ public class DraftModelLocatorTests
         Assert.Null(DraftModelLocator.Match(Model, ["mtp-Qwen3.5-9B.gguf"]));
         Assert.Null(DraftModelLocator.Match(Model, ["mtp-gemma-4-31B-it.gguf"]));
         Assert.Null(DraftModelLocator.Match(Model, []));
+    }
+
+    [Theory]
+    [InlineData("model-30-Q4.gguf")]
+    [InlineData("model-3B-Q4.gguf")]
+    [InlineData("model-3.5-Q4.gguf")]
+    public void APartialFamilyNameCannotSelectTheDraft(string model)
+    {
+        Assert.Null(DraftModelLocator.Match(model, ["mtp-model-3.gguf"]));
+        Assert.Equal("mtp-model-3.gguf", DraftModelLocator.Match("model-3.gguf", ["mtp-model-3.gguf"]));
     }
 
     [Fact]

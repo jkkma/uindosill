@@ -302,7 +302,6 @@ def _sweep(seg_path, emb_path, segmentation, inner, resnet, num_samples, advance
             continue
 
         entry: dict[str, Any] = {
-            "provider_used": seg_session.get_providers()[0],
             "segmentation": {},
             "embedding": {},
         }
@@ -341,6 +340,22 @@ def _sweep(seg_path, emb_path, segmentation, inner, resnet, num_samples, advance
             except Exception as exc:  # noqa: BLE001
                 entry["embedding"][key] = {"error": f"{type(exc).__name__}: {exc}"}
 
+        # ORT can also retry on the CPU during run(). Check both sessions after the sweep.
+        # Registration identifies a fallback, but does not establish per-node placement.
+        registered = {
+            "segmentation": seg_session.get_providers(),
+            "embedding": emb_session.get_providers(),
+        }
+        failures = [
+            f"{stage} registered {actual} instead of {provider_list[0]}"
+            for stage, actual in registered.items() if not actual or actual[0] != provider_list[0]
+        ]
+        if failures:
+            results[name] = {"error": "; ".join(failures), "registered": registered}
+            advance()
+            continue
+        entry["provider_used"] = provider_list[0]
+        entry["registered"] = registered
         worst = [
             value["max_abs_diff_vs_torch"]
             for stage in ("segmentation", "embedding")

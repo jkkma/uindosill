@@ -225,20 +225,8 @@ public sealed class SystemAudioPlayer : IMediaPlayer
         {
             if (detection.Container == AudioContainer.Wav)
             {
-                // FileShare.Read explicitly, so playing a file that is being transcribed does not
-                // take the transcription's own read away from it. Both readers in Parakeet.Audio
-                // share the same way.
-                var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-
-                try
-                {
-                    return new WaveFileReader(stream);
-                }
-                catch
-                {
-                    stream.Dispose();
-                    throw;
-                }
+                // The filename overload opens with FileShare.Read and owns the stream.
+                return new WaveFileReader(path);
             }
 
             if (!OperatingSystem.IsWindows())

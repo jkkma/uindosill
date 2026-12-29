@@ -37,6 +37,48 @@ public class TranslationTests
         new() { Segments = segments, SourceName = "call.wav", ModelId = "tdt-0.6b-v3-f16" };
 
     [Fact]
+    public void ContextCannotExceedTheAvailableHistory()
+    {
+        var requests = TranslationRequest.Build(
+            [Spoken(0, 1, "uno"), Spoken(1, 2, "dos"), Spoken(2, 3, "tres")],
+            new TranslationOptions { ContextSegments = int.MaxValue }, targetToken: null);
+        Assert.Empty(requests[0].Context);
+        Assert.Equal(["uno"], requests[1].Context);
+        Assert.Equal(["uno", "dos"], requests[2].Context);
+    }
+
+    [Fact]
+    public async Task TranslationProvenanceUsesTheLazilyLoadedEngine()
+    {
+        await using var translator = new LazyTranslator();
+        var output = await TranscriptTranslation.TranslateAsync(Document(Spoken(0, 1, "hola")), translator);
+        Assert.Equal("loaded", output.TranslationModelId);
+        Assert.Equal(ComputeBackend.WebGpu, output.TranslationBackend);
+        Assert.Equal("beam 3", output.TranslationDecode);
+    }
+
+    private sealed class LazyTranslator : ITranscriptTranslator
+    {
+        public TranslatorCapabilities Capabilities { get; private set; } = new() { EngineName = "test", TargetToken = null };
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public ValueTask LoadAsync(CancellationToken ct = default)
+        {
+            Capabilities = Capabilities with { ModelId = "loaded", Backend = ComputeBackend.WebGpu, DecodeDescription = "beam 3" };
+            return ValueTask.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<TranscriptSegment> TranslateAsync(
+            IReadOnlyList<TranscriptSegment> segments, TranslationOptions options,
+            IProgress<TranscriptionProgress>? progress = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await LoadAsync(ct);
+            yield return segments.Single() with { Words = [], Text = "hello" };
+        }
+    }
+
+    [Fact]
     public async Task TheTargetTokenIsOnEverySourceTheTranslatorIsGiven()
     {
         // The invariant the spike found the hard way: the same Spanish segments without >>eng<<

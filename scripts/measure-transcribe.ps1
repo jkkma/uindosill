@@ -197,7 +197,14 @@ try {
     $runStart = (Get-Date).AddSeconds(-2)
 
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -PassThru
+    # ArgumentList on ProcessStartInfo passes each element verbatim without joining into an unquoted
+    # string, so audio or output paths containing spaces are never split into extra arguments.
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $exe
+    $psi.UseShellExecute = $false
+    foreach ($arg in $arguments) { $null = $psi.ArgumentList.Add([string]$arg) }
+    $process = [Diagnostics.Process]::Start($psi)
+    if ($null -eq $process) { throw "Could not start $exe." }
 
     # PeakWorkingSet64 has to be read while the process is still alive. Windows discards the
     # counter when the process exits, and the property then reads back as zero rather than
@@ -306,11 +313,16 @@ try {
         else {
             Write-Host ("settled             : {0:N0} MB given back after the peak" -f [Math]::Abs($fromPeak)) -ForegroundColor Green
         }
+    }
 
-        if ($MemoryCsv) {
+    if ($MemoryCsv) {
+        if ($samples.Count -gt 0) {
             $samples | Export-Csv -LiteralPath $MemoryCsv -NoTypeInformation
-            Write-Host ("samples written to $MemoryCsv ({0} rows)" -f $samples.Count)
         }
+        else {
+            'elapsedSeconds,workingSetMb' | Set-Content -LiteralPath $MemoryCsv -Encoding UTF8
+        }
+        Write-Host ("samples written to $MemoryCsv ({0} rows)" -f $samples.Count)
     }
 
     $stem = [IO.Path]::GetFileNameWithoutExtension($audio.Path)
@@ -482,7 +494,9 @@ try {
         if ($gap -gt $largestGap) { $largestGap = $gap }
     }
 
-    $words = @($segments | ForEach-Object { $_.words } | Where-Object { $_ })
+    $words = @($segments | ForEach-Object {
+        if ($_.PSObject.Properties['words'] -and $null -ne $_.words) { $_.words }
+    } | Where-Object { $_ })
     $nonMonotonic = 0
     $pastEnd = 0
     $previousStart = -1.0

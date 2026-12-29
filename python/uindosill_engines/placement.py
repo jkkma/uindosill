@@ -64,12 +64,12 @@ def end(session: Any) -> dict[str, int]:
     belongs rather than beside a model.
     """
     path = session.end_profiling()
-    if not path or not os.path.isfile(path):
+    if not path:
         return {}
     try:
         with open(path, encoding="utf-8") as fh:
             events = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
     finally:
         try:
@@ -79,11 +79,20 @@ def end(session: Any) -> dict[str, int]:
             # profile can still be held briefly after end_profiling returns.
             pass
 
+    if not isinstance(events, list):
+        raise ValueError("expected an array of ONNX Runtime profile events")
     counts: dict[str, int] = {}
     for event in events:
-        if not isinstance(event, dict) or event.get("cat") != "Node":
+        if not isinstance(event, dict):
+            raise ValueError("invalid ONNX Runtime profile event")
+        if event.get("cat") != "Node":
             continue
-        provider = (event.get("args") or {}).get("provider")
+        args = event.get("args", {})
+        if not isinstance(args, dict):
+            raise ValueError("invalid ONNX Runtime node arguments")
+        provider = args.get("provider")
+        if provider is not None and not isinstance(provider, str):
+            raise ValueError("invalid ONNX Runtime node provider")
         if provider:
             counts[provider] = counts.get(provider, 0) + 1
     return counts

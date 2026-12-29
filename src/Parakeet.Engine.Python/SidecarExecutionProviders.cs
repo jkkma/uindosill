@@ -60,7 +60,7 @@ public static class SidecarExecutionProviders
 
     /// <summary>
     /// The protocol names of the providers ONNX Runtime registered here, or null when that could
-    /// not be established. Probed once per process; every later call returns the same answer.
+    /// not be established. A successful result is cached. A failed probe can be retried.
     /// </summary>
     public static async Task<IReadOnlyList<string>?> QueryAsync(CancellationToken ct = default)
     {
@@ -81,7 +81,7 @@ public static class SidecarExecutionProviders
 
             // Set after the probe, so a cancellation does not cache "not established" forever and
             // leave a picker permanently short on a machine that was merely interrupted.
-            _probed = !ct.IsCancellationRequested;
+            _probed = _cached is not null && !ct.IsCancellationRequested;
             return _cached;
         }
         finally

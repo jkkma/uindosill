@@ -25,7 +25,7 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
         options ??= TranscriptFormatOptions.Default;
 
         var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true, NewLine = "\n" }))
         {
             writer.WriteStartObject();
 

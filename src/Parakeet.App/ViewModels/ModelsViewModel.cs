@@ -483,6 +483,12 @@ public sealed partial class ModelsViewModel : ObservableObject
         {
             model.PropertyChanged += (_, args) =>
             {
+                if (args.PropertyName == nameof(ModelViewModel.IsInstalled) && ReferenceEquals(model, Selected))
+                {
+                    OnPropertyChanged(nameof(CanLoad));
+                    OnPropertyChanged(nameof(LoadHint));
+                }
+
                 if (args.PropertyName != nameof(ModelViewModel.CanRemove))
                 {
                     return;
@@ -1113,8 +1119,15 @@ public sealed partial class ModelsViewModel : ObservableObject
     {
         foreach (var model in Models)
         {
-            model.IsInstalled = _store.IsInstalled(model.Descriptor);
-            model.HasStoredFiles = HasStoredFiles(_store, model.Descriptor);
+            var installed = _store.IsInstalled(model.Descriptor);
+            var stored = HasStoredFiles(_store, model.Descriptor);
+            if (!model.IsBusy && (model.IsInstalled != installed || model.HasStoredFiles != stored))
+            {
+                model.Status = installed ? "Installed" : stored ? "Incomplete" : "Not installed";
+            }
+
+            model.IsInstalled = installed;
+            model.HasStoredFiles = stored;
         }
 
         SyncActiveDiariser();
@@ -1166,7 +1179,7 @@ public sealed partial class ModelsViewModel : ObservableObject
         SelectedSideloaded = Sideloaded.FirstOrDefault(f =>
             string.Equals(f.Name, chosen, StringComparison.OrdinalIgnoreCase));
 
-        _installedBytes = onDisk.Sum(m => m.SizeBytes);
+        _installedBytes = MeasureStoredBytes(_store.RootDirectory);
 
         OnPropertyChanged(nameof(HasSideloaded));
         OnPropertyChanged(nameof(SideloadedSummary));
@@ -1175,6 +1188,30 @@ public sealed partial class ModelsViewModel : ObservableObject
         // unchanged by the scan, or its enabled state remains the one from when the window opened.
         OnPropertyChanged(nameof(CanRemoveAll));
         RemoveAllCommand.NotifyCanExecuteChanged();
+    }
+
+    private static long MeasureStoredBytes(string root)
+    {
+        long bytes = 0;
+        try
+        {
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = true,
+            };
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", options))
+            {
+                bytes += file.Length;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Files can disappear during a refresh. Keep the bytes already accounted for.
+        }
+
+        return bytes;
     }
 
     private static bool HasStoredFiles(IModelStore store, ModelDescriptor model)
@@ -1341,12 +1378,15 @@ public sealed partial class ModelsViewModel : ObservableObject
         try
         {
             var moved = _store.GatherIntoPlace(model);
+            var completion = _store.IsInstalled(model)
+                ? $"“{model.DisplayName}” is installed."
+                : $"“{model.DisplayName}” still needs files before it can be used.";
             StatusMessage = moved switch
             {
                 0 => $"{file.Name} could not be moved. Something is already in "
                      + $"{model.StorageName}, or the file is in use.",
-                1 => $"Moved {file.Name} into {model.StorageName}. “{model.DisplayName}” is installed.",
-                _ => $"Moved {moved} files into {model.StorageName}. “{model.DisplayName}” is installed.",
+                1 => $"Moved {file.Name} into {model.StorageName}. {completion}",
+                _ => $"Moved {moved} files into {model.StorageName}. {completion}",
             };
         }
         catch (IOException ex)

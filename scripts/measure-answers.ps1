@@ -225,6 +225,12 @@ if ($RecallOnly) {
     return
 }
 
+# Validate every question's gold spans (both legacy gold.segments and requiredFacts) against the
+# pinned transcript before booting llama-server or indexing $segments[$i - 1].
+foreach ($q in $questions) {
+    $null = Read-QuestionGold $q
+}
+
 if (-not $ServerDirectory) { $ServerDirectory = Join-Path $repo "runs/llama-$Release/$Backend" }
 $exe = Join-Path $ServerDirectory 'llama-server.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
@@ -378,7 +384,8 @@ try {
         $id = [string]$q.id
         $kind = [string]$q.kind
         $gold = $q.gold
-        $goldRanges = @(Get-Prop $gold 'segments' @() | ForEach-Object { [pscustomobject]@{ From = [int]$_[0]; To = [int]$_[1] } })
+        $parsedGold = Read-QuestionGold $q
+        $goldRanges = @($parsedGold.Ranges)
         $goldAbstain = [bool](Get-Prop $gold 'abstain' $false)
 
         # A needle is asked against a copy of the transcript with the plant inserted; everything

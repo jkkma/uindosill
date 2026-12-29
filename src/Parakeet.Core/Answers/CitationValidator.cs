@@ -143,7 +143,8 @@ public sealed record AnswerValidation
 
     private static bool Passes(ResolvedBullet bullet) =>
         bullet.Citations.All(c => c.Citation.IsUncitedMarker || c.Check.CanAnchor)
-        && bullet.QuoteFound != false && !bullet.HasUnverifiedTime && !bullet.HasSupportCaveat;
+        && bullet.QuoteFound != false && !bullet.HasUnverifiedOrdinaryQuote
+        && !bullet.HasUnverifiedTime && !bullet.HasSupportCaveat;
 }
 
 /// <summary>

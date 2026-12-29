@@ -91,7 +91,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExportNotice))]
+    [NotifyPropertyChangedFor(nameof(CanExportFiles))]
+    [NotifyCanExecuteChangedFor(nameof(ExportFilesCommand))]
     private string? _outputDirectory;
+
+    partial void OnOutputDirectoryChanging(string? value) => _exportResult = null;
 
     /// <summary>The link in the box, as it is typed or pasted.</summary>
     [ObservableProperty]
@@ -120,6 +124,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(AddToRecordingNotice))]
     [NotifyPropertyChangedFor(nameof(CanExportFiles))]
     [NotifyPropertyChangedFor(nameof(ExportNotice))]
+    [NotifyPropertyChangedFor(nameof(OutputDirectoryPlaceholder))]
     [NotifyPropertyChangedFor(nameof(Speakers))]
     [NotifyPropertyChangedFor(nameof(HasSpeakers))]
     [NotifyPropertyChangedFor(nameof(RenameNotice))]
@@ -957,7 +962,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 _addToRecordingResult = null;
             }
         }
-        catch (Exception ex) when (ex is Parakeet.App.Services.Tools.SubtitleMuxException or IOException)
+        catch (Exception ex) when (ex is Parakeet.App.Services.Tools.SubtitleMuxException or IOException or UnauthorizedAccessException)
         {
             if (IsCurrentRun(job, source) && ReferenceEquals(SelectedJob, job))
             {
@@ -973,7 +978,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
                     File.Delete(scratch);
                 }
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
 
@@ -987,8 +992,13 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// <summary>Whether Export is live: a finished recording is selected and a format is ticked.</summary>
     public bool CanExportFiles =>
         !_isShuttingDown && !IsRunning
-        && SelectedJob is { CanExport: true }
+        && SelectedJob is { CanExport: true } job
+        && (!job.IsFromUrl || !string.IsNullOrWhiteSpace(OutputDirectory))
         && Formats.Any(f => f.IsSelected);
+
+    public string OutputDirectoryPlaceholder => SelectedJob?.IsFromUrl == true
+        ? "Choose an output folder"
+        : "Beside the selected recording";
 
     /// <summary>
     /// What pressing Export will do, why it cannot be pressed, or what it just did. Never null:
@@ -1017,6 +1027,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
             if (ticked == 0)
             {
                 return "Select at least one output format.";
+            }
+
+            if (job.IsFromUrl && string.IsNullOrWhiteSpace(OutputDirectory))
+            {
+                return "Choose an output folder to save transcripts from this link.";
             }
 
             var where = string.IsNullOrWhiteSpace(OutputDirectory)
@@ -1071,6 +1086,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
         OnPropertyChanged(nameof(ExportNotice));
 
         var outputDirectory = string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory;
+        if (job.IsFromUrl && outputDirectory is null)
+        {
+            return;
+        }
+
         var written = new List<string>();
 
         async Task WriteAsync(TranscriptDocument version, TranscriptionJob export)
@@ -1470,10 +1490,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 .FetchAudioAsync(url, _downloadRoot, progress, cancellationToken)
                 .ConfigureAwait(true);
 
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (Jobs.Any(j => string.Equals(j.SourceUrl, fetched.SourceUrl, StringComparison.OrdinalIgnoreCase)))
+            if (cancellationToken.IsCancellationRequested
+                || Jobs.Any(j => j.SourceUrl is { } source && SameMediaLink(source, fetched.SourceUrl)))
             {
+                RemoveUnusedDownload(fetched.Path);
+                cancellationToken.ThrowIfCancellationRequested();
                 Settle("That link is already in the queue.");
                 return;
             }
@@ -1499,7 +1520,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         {
             Settle("Cancelled.");
         }
-        catch (Parakeet.App.Services.Tools.MediaFetchException ex)
+        catch (Exception ex) when (ex is Parakeet.App.Services.Tools.MediaFetchException or IOException or UnauthorizedAccessException)
         {
             Settle(ex.Message);
         }
@@ -1509,6 +1530,33 @@ public sealed partial class TranscribeViewModel : ObservableObject
             finished.TrySetResult();
         }
     }
+
+    private static bool SameMediaLink(string left, string right) =>
+        Uri.TryCreate(left, UriKind.Absolute, out var first) && Uri.TryCreate(right, UriKind.Absolute, out var second)
+            ? string.Equals(first.AbsoluteUri, second.AbsoluteUri, StringComparison.Ordinal)
+            : string.Equals(left, right, StringComparison.Ordinal);
+
+    private void RemoveUnusedDownload(string path)
+    {
+        try
+        {
+            var directory = new FileInfo(path).Directory;
+            if (directory?.Parent is not { } parent
+                || !SameFilePath(parent.FullName, Path.TrimEndingDirectorySeparator(Path.GetFullPath(_downloadRoot)))
+                || Jobs.Any(job => SameFilePath(new FileInfo(job.Path).DirectoryName, directory.FullName)))
+            {
+                return;
+            }
+
+            Directory.Delete(directory.FullName, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static bool SameFilePath(string? left, string? right) =>
+        string.Equals(left, right, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     /// <summary>
     /// How long a queued file is, or null when that cannot be answered from its header.

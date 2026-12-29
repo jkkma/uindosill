@@ -92,6 +92,31 @@ public class AskTabTests
     }
 
     [Fact]
+    public void ClearingSpeakersDetachesVoicesThatAnotherViewStillHolds()
+    {
+        var (ask, jobs, _) = Create();
+        var job = Transcribed();
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = new TranscriptDocument
+            {
+                Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1), Speaker = "Speaker 1", Text = "one" }],
+            },
+        });
+        jobs.Add(job);
+        var oldVoice = Assert.Single(ask.Speakers!);
+        job.Speakers.Clear();
+        var changes = new List<string?>();
+        ask.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        oldVoice.Name = "Ada";
+
+        Assert.Empty(changes);
+    }
+
+    [Fact]
     public void ANameIsTrimmedAndAnEmptyOnePutsTheDiarisersLabelBack()
     {
         var voice = new SpeakerViewModel("Speaker 1", chip: 0);
@@ -2192,6 +2217,89 @@ public class AskTabWindowTests
         var bitmap = Assert.IsType<WriteableBitmap>(surface.Source);
         Assert.Equal(new PixelSize(320, 180), bitmap.PixelSize);
         Assert.Equal(1, player.FramesCopied);
+    }
+
+    [AvaloniaFact]
+    public void UnbindingOrClosingTheWindowReleasesItsChatClipboardDelegate()
+    {
+        var (window, main, _) = Open();
+        var chat = main.Ask.Chat;
+        Assert.NotNull(chat.CopyToClipboard);
+
+        window.DataContext = null;
+        Assert.Null(chat.CopyToClipboard);
+        Func<string, Task> externalCopy = _ => Task.CompletedTask;
+        chat.CopyToClipboard = externalCopy;
+        window.DataContext = main;
+        Assert.Same(externalCopy, chat.CopyToClipboard);
+        window.DataContext = null;
+        Assert.Same(externalCopy, chat.CopyToClipboard);
+
+        chat.CopyToClipboard = null;
+        window.DataContext = main;
+        Assert.NotNull(chat.CopyToClipboard);
+        window.Close();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(chat.CopyToClipboard);
+    }
+
+    [AvaloniaFact]
+    public void AFailedResizeKeepsTheCurrentBitmapAndUnbindingReleasesTheSurface()
+    {
+        var player = new FakeMediaPlayer { VideoToReport = (64, 48) };
+        var (window, _, _) = Open(AskTabTests.Transcribed("/tmp/clip.mp4"), player);
+        try
+        {
+            var surface = window.FindControl<Image>("VideoSurface")!;
+            player.RaiseFrame();
+            Dispatcher.UIThread.RunJobs();
+            var bitmap = Assert.IsType<WriteableBitmap>(surface.Source);
+
+            player.VideoToReport = (128, 96);
+            player.Open("/tmp/new.mp4");
+            player.VideoToReport = null;
+            player.RaiseFrame();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(bitmap, surface.Source);
+            Assert.Equal(1, player.FramesCopied);
+
+            player.VideoToReport = (64, 48);
+            player.Open("/tmp/clip.mp4");
+            player.RaiseFrame();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Same(bitmap, surface.Source);
+            Assert.Equal(2, player.FramesCopied);
+
+            window.DataContext = null;
+            player.RaiseFrame();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Null(surface.Source);
+            Assert.Equal(2, player.FramesCopied);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ThePlaybackAutomationNameFollowsThePlayPauseState()
+    {
+        var (window, main, _) = Open();
+        try
+        {
+            var button = window.FindControl<Button>("PlayPause")!;
+            Assert.Equal("Play", Avalonia.Automation.AutomationProperties.GetName(button));
+
+            main.Ask.PlayPauseCommand.Execute(null);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal("Pause", Avalonia.Automation.AutomationProperties.GetName(button));
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

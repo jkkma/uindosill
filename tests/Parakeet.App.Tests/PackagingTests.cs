@@ -56,13 +56,16 @@ public class PackagingIdentityTests
             + "one that ships. Nothing here is proven on such a machine.");
 
         var installRelative = Path.GetRelativePath(localAppData, PackagingIdentity.InstallRootDirectory());
-        var modelsRelative = Path.GetRelativePath(localAppData, LocalModelStore.DefaultRootDirectory());
+        var modelsRelative = Path.GetRelativePath(
+            localAppData, Path.Combine(UserDataPaths.DefaultRootDirectory(), "models"));
 
-        var root = TestTemp.NewDirectory("uindosill-uninstall-tests");
+        var root = Normalise(TestTemp.NewDirectory("uindosill-uninstall-tests"));
         try
         {
-            var install = Path.Combine(root, installRelative);
-            var models = Path.Combine(root, modelsRelative);
+            var install = Normalise(Path.Combine(root, installRelative));
+            var models = Normalise(Path.Combine(root, modelsRelative));
+            Assert.True(IsUnderOrEqual(install, root) && !IsUnderOrEqual(root, install), $"Install escapes the fixture: {install}");
+            Assert.True(IsUnderOrEqual(models, root) && !IsUnderOrEqual(root, models), $"Models escape the fixture: {models}");
 
             Directory.CreateDirectory(Path.Combine(install, "native", "win-x64", "cpu"));
             File.WriteAllText(Path.Combine(install, "unins000.exe"), "stub");

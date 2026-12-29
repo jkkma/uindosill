@@ -150,9 +150,14 @@ public static class JsonTranscriptReader
 
     private static IReadOnlyList<SpeakerFold> ReadSpeakerFolds(JsonElement root)
     {
-        if (!root.TryGetProperty("speakerFolds", out var folds) || folds.ValueKind != JsonValueKind.Array)
+        if (!root.TryGetProperty("speakerFolds", out var folds) || folds.ValueKind == JsonValueKind.Null)
         {
             return [];
+        }
+
+        if (folds.ValueKind != JsonValueKind.Array)
+        {
+            throw new FormatException($"'speakerFolds' is {Describe(folds.ValueKind)}, not an array.");
         }
 
         var result = new List<SpeakerFold>(folds.GetArrayLength());
@@ -180,9 +185,14 @@ public static class JsonTranscriptReader
 
     private static IReadOnlyList<SpeakerTurn> ReadSpeakerTurns(JsonElement root)
     {
-        if (!root.TryGetProperty("speakerTurns", out var turns) || turns.ValueKind != JsonValueKind.Array)
+        if (!root.TryGetProperty("speakerTurns", out var turns) || turns.ValueKind == JsonValueKind.Null)
         {
             return [];
+        }
+
+        if (turns.ValueKind != JsonValueKind.Array)
+        {
+            throw new FormatException($"'speakerTurns' is {Describe(turns.ValueKind)}, not an array.");
         }
 
         var result = new List<SpeakerTurn>(turns.GetArrayLength());
@@ -234,7 +244,7 @@ public static class JsonTranscriptReader
             throw new FormatException($"{Capitalise(where)} has no '{name}' number.");
         }
 
-        return value.GetDouble();
+        return ExportableNumber(value.GetDouble(), name);
     }
 
     // The Optional* helpers accept absence and JSON null — the formatter has grown fields over
@@ -298,7 +308,9 @@ public static class JsonTranscriptReader
             throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
         }
 
-        return value.GetSingle();
+        var number = value.GetSingle();
+        ExportableNumber(number, name);
+        return number;
     }
 
     private static double? OptionalDouble(JsonElement element, string name)
@@ -313,7 +325,19 @@ public static class JsonTranscriptReader
             throw new FormatException($"'{name}' is {Describe(value.ValueKind)}, not a number.");
         }
 
-        return value.GetDouble();
+        return ExportableNumber(value.GetDouble(), name);
+    }
+
+    // The formatter rounds these fields through decimal. decimal.MaxValue rounds up
+    // to 2^96 as a double, so even equality would overflow the conversion.
+    private static double ExportableNumber(double number, string name)
+    {
+        if (!double.IsFinite(number) || Math.Abs(number) >= (double)decimal.MaxValue)
+        {
+            throw new FormatException($"'{name}' is outside the range of numbers a transcript can store.");
+        }
+
+        return number;
     }
 
     private static ComputeBackend? OptionalBackend(JsonElement element, string name)
@@ -329,7 +353,8 @@ public static class JsonTranscriptReader
         }
 
         var spelled = value.GetString()!;
-        if (!Enum.TryParse<ComputeBackend>(spelled, ignoreCase: true, out var backend))
+        if (!Enum.TryParse<ComputeBackend>(spelled, ignoreCase: true, out var backend)
+            || !string.Equals(Enum.GetName(backend), spelled, StringComparison.OrdinalIgnoreCase))
         {
             // Loud rather than null: a backend this build does not know is provenance it cannot
             // represent, and dropping it would hand the caller a transcript claiming less than

@@ -478,8 +478,11 @@ public class TranscriptSummaryBuilderTests
             TranscriptSummaryBuilder.EnsureReductionProgress([before], [after], round: 7));
     }
 
-    [Fact]
-    public async Task FakeSummaryPassSupportsMultipleBulletsWithoutItsUncitedDisplayFixture()
+    [Theory]
+    [InlineData(SummaryStage.Section, 2)]
+    [InlineData(SummaryStage.Reduction, 2)]
+    [InlineData(SummaryStage.Synthesis, 3)]
+    public async Task FakeSummaryPassSupportsMultipleBulletsWithoutItsUncitedDisplayFixture(SummaryStage stage, int lines)
     {
         var document = Transcript("alpha words", "beta words");
         var windows = Windows(document);
@@ -492,15 +495,58 @@ public class TranscriptSummaryBuilderTests
             Transcript = document,
             Evidence = windows,
             Mode = AnswerMode.MapReduce,
-            SummaryStage = SummaryStage.Section,
+            SummaryStage = stage,
         }))
         {
             chunks.Add(chunk);
         }
 
         var note = TranscriptSummaryBuilder.CreateNote(string.Concat(chunks), document, windows);
-        Assert.Equal(3, note.Text.Split('\n').Length);
+        Assert.Equal(lines, note.Text.Split('\n').Length);
+        Assert.DoesNotContain("«", note.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("[?]", note.Text);
         Assert.Equal(2, note.Evidence.Count);
+    }
+
+    [Theory]
+    [InlineData("The total was 999", "number or amount")]
+    [InlineData("Speaker 2 said the total was 20", "speaker differs")]
+    public void WideningACitationStillChecksTheClaimAgainstItsOriginalPassage(string claim, string reason)
+    {
+        var document = Transcript("We reviewed the invoice.", "The total was 20.");
+        document = document with { Segments = document.Segments.Select(s => s with { Speaker = "Speaker 1" }).ToArray() };
+        var shown = new[] { TranscriptWindowBuilder.FromRun(document, 1, 2) };
+
+        foreach (var label in new[] { "S1-S2", "S2" })
+        {
+            var error = Assert.Throws<SummaryNoteValidationException>(() =>
+                TranscriptSummaryBuilder.CreateNote($"- {claim} [{label}]", document, shown));
+            Assert.Contains(reason, error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        const string Correct = "- Speaker 1 said the total was 20 [S2]";
+        var note = TranscriptSummaryBuilder.CreateNote(Correct, document, shown);
+        Assert.Equal("- Speaker 1 said the total was 20 [S1-S2]", note.Text);
+        Assert.Throws<SummaryNoteValidationException>(() =>
+            TranscriptSummaryBuilder.CreateNote(Correct, document, shown, summaryNotesOnly: true));
+    }
+
+    [Fact]
+    public void UnverifiedOrdinaryQuotationFailsTheAggregateEvenWithAValidLabel()
+    {
+        var doc = Transcript("We reviewed the invoice.");
+        var answer = AnswerParser.Parse("- They said “fabricated words” [S1]");
+        var validation = CitationValidator.Validate(answer, doc);
+        Assert.True(Assert.Single(validation.Bullets).HasUnverifiedOrdinaryQuote);
+        Assert.False(validation.AllCitationsPass);
+    }
+
+    [Fact]
+    public void KoreanCounterSuffixCanBeQuotedWithoutWeakeningTheAmount()
+    {
+        Assert.True(VerbatimText.Contains("3만원", "만원"));
+        Assert.True(VerbatimText.Contains("3만원", "3만원"));
+        Assert.False(VerbatimText.Contains("3만원", "4만원"));
+        Assert.False(VerbatimText.Contains("3만원", "3"));
     }
 }

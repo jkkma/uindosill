@@ -189,6 +189,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         // its child to finish unloading. ModelSession marks itself busy before calling this, so
         // another question cannot slip into the handoff before the recogniser starts loading.
         Session.BeforeLoadAsync = Ask.Chat.OnTranscriptionModelLoadingAsync;
+        Session.Changed += (_, _) => Ask.Chat.RefreshTranscriptionAvailability();
 
         // The output folder outlives the run — chosen once, restored at every launch — but only
         // while the directory is really there: the folder people choose is often a removable
@@ -228,6 +229,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             if (e.PropertyName == nameof(TranscribeViewModel.IsRunning))
             {
                 Models.IsTranscribing = Transcribe.IsRunning;
+                Ask.Chat.RefreshTranscriptionAvailability();
 
                 // Cancel immediately when a batch starts. The session's before-load hook above
                 // joins this release and waits for its cleanup before allocating the recogniser;
@@ -530,6 +532,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             _ = PrepareSpeakerGraphsAsync();
         }
+        else if (value != "webgpu" && IsPreparingSpeakerGraphs)
+        {
+            SpeakerGraphsMessage = null;
+        }
     }
 
     private ComputeBackend? _nemotronBackend;
@@ -606,18 +612,34 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         catch (Exception exception)
         {
+            if (DiarisationProvider != "webgpu"
+                || !string.Equals(directory, _engines.DiarisationModelDirectory, StringComparison.Ordinal)
+                || _engines.UsesNativeDiariser)
+            {
+                SpeakerGraphsMessage = null;
+                return;
+            }
+
             // The message lands in the window verbatim, so it is user copy: what happened, and what
             // they are left with.
+            DiarisationProvider = null;
             SpeakerGraphsMessage =
                 "Could not prepare the speaker model for your graphics, so speaker labelling has "
                 + $"gone back to automatic. {exception.Message}";
-            DiarisationProvider = null;
         }
         finally
         {
             IsPreparingSpeakerGraphs = false;
             OnPropertyChanged(nameof(SpeakerGraphsInstalled));
             OnPropertyChanged(nameof(DiarisationProviderExplanation));
+
+            // A newly selected model has a different set of graphs from the one just exported.
+            if (DiarisationProvider == "webgpu" && !_engines.UsesNativeDiariser
+                && !string.Equals(directory, _engines.DiarisationModelDirectory, StringComparison.Ordinal)
+                && !SpeakerGraphsInstalled && !IsPreparingSpeakerGraphs)
+            {
+                _ = PrepareSpeakerGraphsAsync();
+            }
         }
     }
 
@@ -812,37 +834,39 @@ public sealed partial class MainWindowViewModel : ObservableObject
     /// row for letting the application choose. Re-read whenever the Settings page is opened,
     /// because the folder is not this application's alone to write.
     /// </summary>
-    public IReadOnlyList<AskModelChoice> AskModels
+    public IReadOnlyList<AskModelChoice> AskModels => GetAskModels(out _);
+
+    private IReadOnlyList<AskModelChoice> GetAskModels(out string? selected)
     {
-        get
+        var rows = new List<AskModelChoice> { new(null, "Automatic") };
+        selected = AskModelFileName;
+
+        if (_llamaAnswerEngines is { } provider)
         {
-            // **The fallback is deliberately not in the label**, since 2026-09-07. This row still
-            // takes the largest file when the recommended entry is not installed; spelling that
-            // out made the row wider than the control holding it, to describe a case a reader
-            // meets only when a download is missing -- and the Models tab is where that shows.
-            var rows = new List<AskModelChoice> { new(null, "Automatic") };
-            if (_llamaAnswerEngines is { } provider)
-            {
-                rows.AddRange(provider.AvailableModelFileNames().Select(name => new AskModelChoice(name, name)));
-            }
-
-            // A name chosen before the file went away still shows, so the picker explains the
-            // setting rather than silently reverting to a row the person did not choose.
-            if (AskModelFileName is { Length: > 0 } chosen
-                && !rows.Any(row => string.Equals(row.FileName, chosen, StringComparison.OrdinalIgnoreCase)))
-            {
-                rows.Add(new AskModelChoice(chosen, chosen + " (missing)"));
-            }
-
-            return rows;
+            rows.AddRange(provider.AvailableModelFileNames(out var resolved)
+                .Select(name => new AskModelChoice(name, name)));
+            selected = resolved ?? selected;
         }
+
+        if (selected is { Length: > 0 } chosen
+            && !rows.Any(row => string.Equals(row.FileName, chosen, ModelFileNameComparison)))
+        {
+            rows.Add(new AskModelChoice(chosen, chosen + " (missing)"));
+        }
+
+        return rows;
     }
+
+    private static StringComparison ModelFileNameComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     public AskModelChoice SelectedAskModel
     {
-        get => AskModels.FirstOrDefault(
-                row => string.Equals(row.FileName, AskModelFileName, StringComparison.OrdinalIgnoreCase))
-            ?? AskModels[0];
+        get
+        {
+            var rows = GetAskModels(out var selected);
+            return rows.FirstOrDefault(row => string.Equals(row.FileName, selected, ModelFileNameComparison)) ?? rows[0];
+        }
         set => AskModelFileName = value?.FileName;
     }
 
@@ -1173,7 +1197,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 return CudaPackManifest.Shipped;
             }
-            catch (Exception exception) when (exception is IOException or PythonSidecarException
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PythonSidecarException
                                                   or System.Text.Json.JsonException)
             {
                 return null;
@@ -1208,14 +1232,26 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private async Task InstallCudaPackAsync(CancellationToken ct)
     {
         var manifest = CudaPackManifestOrNull;
-        if (manifest is null)
+        if (manifest is null || IsInstallingCudaPack)
         {
             return;
         }
 
+        _cudaPackStopSaved = null;
         IsInstallingCudaPack = true;
         CudaPackMessage = "Starting…";
         CudaPackProgress = 0;
+        var progressGate = new object();
+        var acceptingProgress = true;
+        var phase = CudaPackPhase.Downloading;
+
+        void StopReporting()
+        {
+            lock (progressGate)
+            {
+                acceptingProgress = false;
+            }
+        }
 
         try
         {
@@ -1231,41 +1267,58 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             var progress = new Progress<CudaPackProgress>(p =>
             {
-                CudaPackProgress = p.Fraction ?? 0;
-                CudaPackMessage = p.Phase switch
+                lock (progressGate)
                 {
-                    CudaPackPhase.Downloading => "Downloading…",
-                    CudaPackPhase.Assembling => "Putting the pieces together…",
-                    CudaPackPhase.Verifying => "Checking it arrived intact…",
-                    CudaPackPhase.Unpacking => "Unpacking…",
-                    _ => "Finishing…",
-                };
+                    if (!acceptingProgress || ct.IsCancellationRequested || p.Phase < phase)
+                    {
+                        return;
+                    }
+
+                    phase = p.Phase;
+                    CudaPackProgress = p.Fraction ?? 0;
+                    CudaPackMessage = p.Phase switch
+                    {
+                        CudaPackPhase.Downloading => "Downloading…",
+                        CudaPackPhase.Assembling => "Putting the pieces together…",
+                        CudaPackPhase.Verifying => "Checking it arrived intact…",
+                        CudaPackPhase.Unpacking => "Unpacking…",
+                        _ => "Finishing…",
+                    };
+                }
             });
 
             await installer.InstallAsync(
                 manifest,
                 root,
-                manifest.TorchVersionWithoutBuild,
+                CudaPackInstaller.BundledTorchVersion,
                 allowUnverified: false,
                 progress,
                 ct).ConfigureAwait(true);
 
+            StopReporting();
             CudaPackMessage = "Installed. Speaker labelling can use NVIDIA acceleration from your next recording.";
         }
         catch (OperationCanceledException)
         {
-            CudaPackMessage = _cudaPackShutdownCancel
-                ? "Stopped while closing. Downloaded parts are kept and will resume next time."
-                : "Stopped. Downloaded parts are kept. Resume with Set up graphics acceleration in Settings; "
-                  + "it will not restart automatically.";
+            StopReporting();
+            CudaPackMessage = _cudaPackStopSaved switch
+            {
+                true => "Stopped. Downloaded parts are kept. Resume with Set up graphics acceleration in Settings; "
+                        + "it will not restart automatically.",
+                false => CudaPackStopNotSavedMessage,
+                _ when _cudaPackShutdownCancel => "Stopped while closing. Downloaded parts are kept and will resume next time.",
+                _ => "Stopped. Downloaded parts are kept.",
+            };
         }
         catch (Exception exception) when (exception is CudaPackException or ModelInstallException
-                                              or IOException or HttpRequestException)
+                                              or IOException or UnauthorizedAccessException or HttpRequestException)
         {
+            StopReporting();
             CudaPackMessage = exception.Message;
         }
         finally
         {
+            StopReporting();
             _cudaPackShutdownCancel = false;
             IsInstallingCudaPack = false;
             RefreshCudaPack();
@@ -1321,6 +1374,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private bool _cudaPackLaunchStarted;
     private bool _cudaPackShutdownCancel;
+    private bool? _cudaPackStopSaved;
+    private const string CudaPackStopNotSavedMessage =
+        "The choice to stop automatic setup could not be saved. Setup may restart the next time Uindosill opens.";
 
     /// <summary>
     /// Whether to draw the window-level strip: true once this launch has started the install by
@@ -1392,8 +1448,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(IsInstallingCudaPack))]
     private void StopCudaPackInstall()
     {
-        _settings.Update(current => current with { CudaPackAutoInstallDeclined = true });
+        _cudaPackStopSaved = _settings.Update(current => current with { CudaPackAutoInstallDeclined = true });
         InstallCudaPackCommand.Cancel();
+        if (_cudaPackStopSaved == false)
+        {
+            CudaPackMessage = CudaPackStopNotSavedMessage;
+        }
     }
 
     // ---- yt-dlp and Deno --------------------------------------------------------------------
@@ -1469,6 +1529,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     if (status.Problem is { Length: > 0 } problem)
                     {
                         report.Add($"{name}: could not check: {problem}");
+                        continue;
+                    }
+
+                    if (status.InstalledVersion is null)
+                    {
+                        report.Add($"{name}: could not determine the installed version.");
                         continue;
                     }
 

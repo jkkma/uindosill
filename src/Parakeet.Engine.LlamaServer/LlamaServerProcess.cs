@@ -144,11 +144,7 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         // really there. Zero on a read that fails, which the rule treats as "does not fit".
         var modelBytes = automatic ? SizeOrZero(options.ModelPath) : 0;
 
-        foreach (var (name, value) in BuildEnvironment(
-            install.Backend, options.Environment, options.ExpertPlacement, graphics, modelBytes))
-        {
-            start.Environment[name] = value;
-        }
+        ApplyEnvironment(start.Environment, install.Backend, options, graphics, modelBytes);
 
         try
         {
@@ -422,6 +418,24 @@ internal sealed class LlamaServerProcess : IAsyncDisposable
         }
 
         return environment;
+    }
+
+    internal static void ApplyEnvironment(IDictionary<string, string?> environment, ComputeBackend backend,
+        LlamaServerOptions options, VulkanGraphics? graphics, long modelBytes)
+    {
+        if (backend != ComputeBackend.Cpu && options.ExpertPlacement != MoeExpertPlacement.Automatic)
+        {
+            // A host shell's offload settings must not override an explicit choice in the app.
+            environment.Remove("LLAMA_ARG_CPU_MOE");
+            environment.Remove("LLAMA_ARG_N_CPU_MOE");
+            environment.Remove("LLAMA_ARG_NO_HOST");
+        }
+
+        foreach (var (name, value) in BuildEnvironment(
+            backend, options.Environment, options.ExpertPlacement, graphics, modelBytes))
+        {
+            environment[name] = value;
+        }
     }
 
     /// <summary>

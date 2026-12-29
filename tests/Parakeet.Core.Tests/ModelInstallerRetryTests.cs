@@ -40,6 +40,54 @@ public class ModelInstallerRetryTests
 
     private static string PayloadSha => Convert.ToHexStringLower(SHA256.HashData(Payload));
 
+    private sealed class OnRequestHandler(Action<int> action) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            action(++Requests);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Payload) });
+        }
+    }
+
+    [Fact]
+    public async Task AConnectionFailureBeforeTheHeadersIsRetried()
+    {
+        using var temp = new TempDirectory();
+        var handler = new OnRequestHandler(n =>
+        {
+            if (n == 1) throw new HttpRequestException("connection dropped");
+        });
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(new LocalModelStore(temp.Path), client);
+        var result = await installer.InstallAsync(Descriptor());
+        Assert.Equal(2, handler.Requests);
+        Assert.Equal(PayloadSha, Assert.Single(result.Files).Sha256);
+    }
+
+    [Fact]
+    public async Task ALocalMetadataWriteFailureDoesNotRetryTheConnection()
+    {
+        using var temp = new TempDirectory();
+        var store = new LocalModelStore(temp.Path);
+        var descriptor = Descriptor();
+        var metadata = store.PathFor(descriptor) + ".part.json";
+        FileStream? locked = null;
+        var handler = new OnRequestHandler(_ => locked ??= File.Open(metadata, FileMode.Create, FileAccess.Write, FileShare.None));
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(store, client);
+        try
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => installer.InstallAsync(descriptor));
+            Assert.Equal(1, handler.Requests);
+        }
+        finally
+        {
+            locked?.Dispose();
+        }
+    }
+
     /// <summary>A stream that hands back a prefix and then dies, as a cut-off response does.</summary>
     private sealed class TruncatingStream(byte[] data, int failAfter) : Stream
     {
@@ -194,22 +242,25 @@ public class ModelInstallerRetryTests
         // `OperationCanceledException` is retryable *only* when the caller's token is not the
         // reason — an HttpClient timeout presents that way. A real cancel must come straight out,
         // or Cancel in the window would take five attempts and a backoff to do nothing.
-        var handler = new FlakyHandler(cutFirst: int.MaxValue, failAfterBytes: 512);
-        var store = new LocalModelStore(TestTemp.NewDirectory("uindosill-flaky"));
-        using var installer = new ModelInstaller(store, new HttpClient(handler));
         using var cancellation = new CancellationTokenSource();
-        cancellation.CancelAfter(TimeSpan.FromMilliseconds(50));
+        var handler = new OnRequestHandler(_ =>
+        {
+            cancellation.Cancel();
+            throw new OperationCanceledException(cancellation.Token);
+        });
+        var store = new LocalModelStore(TestTemp.NewDirectory("uindosill-flaky"));
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(store, client);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => installer.InstallAsync(Descriptor(), ct: cancellation.Token));
+        Assert.Equal(1, handler.Requests);
     }
 
     [Fact]
     public async Task ACancelThatLandsDuringAReadIsStillACancel()
     {
-        // The same claim as the test above, made without a race. That one cancels on a timer and
-        // passes as long as the token fires during a backoff; the interleaving it cannot aim at is
-        // a cancel arriving *inside* an attempt, so that the attempt's own IOException reaches the
+        // Cancel while reading the response body, so the read's own IOException reaches the
         // retry loop with the token already set. The loop used to decline that exception — its
         // filter asked for `!ct.IsCancellationRequested` — and the connection error escaped in
         // place of the cancellation, which the Models tab shows as a download that failed rather

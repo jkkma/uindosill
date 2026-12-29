@@ -16,11 +16,11 @@ function Get-RelevanceRank {
     return Get-Prop $Hit 'relevanceRank'
 }
 
-function Score-AnswerRecallQuestion {
-    param($Question, $Result, [string] $Selection)
-    $hits = @($Result.hits)
-    $groups = @(Get-Prop $Question.gold 'requiredFacts' @())
-    $legacyRanges = @(Read-GoldSpans @(Get-Prop $Question.gold 'segments' @()) $Question.id)
+function Read-QuestionGold {
+    param($Question)
+    $gold = $Question.gold
+    $groups = @(Get-Prop $gold 'requiredFacts' @())
+    $legacyRanges = @(Read-GoldSpans @(Get-Prop $gold 'segments' @()) $Question.id)
     $ids = [System.Collections.Generic.HashSet[string]]::new()
     $factSpans = @(
         foreach ($group in $groups) {
@@ -31,7 +31,22 @@ function Score-AnswerRecallQuestion {
             [pscustomobject]@{ id = [string]$group.id; spans = $spans }
         }
     )
-    $ranges = if ($legacyRanges.Count) { $legacyRanges } else { $factSpans | ForEach-Object { $_.spans } }
+    $ranges = if ($legacyRanges.Count) { $legacyRanges } else { @($factSpans | ForEach-Object { $_.spans }) }
+    return [pscustomobject]@{
+        Groups       = $groups
+        LegacyRanges = $legacyRanges
+        FactSpans    = $factSpans
+        Ranges       = $ranges
+    }
+}
+
+function Score-AnswerRecallQuestion {
+    param($Question, $Result, [string] $Selection)
+    $hits = @($Result.hits)
+    $parsedGold = Read-QuestionGold $Question
+    $groups = @($parsedGold.Groups)
+    $factSpans = @($parsedGold.FactSpans)
+    $ranges = @($parsedGold.Ranges)
     $covered = [System.Collections.Generic.HashSet[int]]::new()
     $firstHitPosition = $null
     $firstPromptOrder = $null

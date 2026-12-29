@@ -318,6 +318,41 @@ public class MultiFileModelTests
     }
 
     [Fact]
+    public void ListingDoesNotReportPartialModelsOrFailWhenTheRootBecomesUnreadable()
+    {
+        using var temp = new TempDirectory();
+        var store = new LocalModelStore(temp.Path);
+        var catalog = ModelCatalog.Parse(Manifest(ThreeFileEntry()));
+        var model = Assert.Single(catalog.Models);
+        Directory.CreateDirectory(store.PathFor(model));
+        foreach (var file in model.Files)
+        {
+            File.WriteAllText(store.PathFor(model, file), "content");
+        }
+
+        File.WriteAllText(Path.Combine(temp.Path, "other.gguf"), "another model");
+        Assert.Equal(2, store.ListInstalled(catalog).Count);
+        File.Delete(store.PathFor(model, model.Files[1]));
+        Assert.Equal("other", Assert.Single(store.ListInstalled(catalog)).Id);
+
+        if (!OperatingSystem.IsWindows() && !Environment.IsPrivilegedProcess)
+        {
+            var permissions = File.GetUnixFileMode(temp.Path);
+            try
+            {
+                File.SetUnixFileMode(temp.Path, UnixFileMode.None);
+                Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFiles(temp.Path));
+                Assert.Empty(store.ListInstalled(catalog));
+                Assert.Empty(store.ListSideloadedDirectories(catalog));
+            }
+            finally
+            {
+                File.SetUnixFileMode(temp.Path, permissions);
+            }
+        }
+    }
+
+    [Fact]
     public void ListInstalledReportsTheEntryOnceAndIgnoresAStagingDirectory()
     {
         using var temp = new TempDirectory();

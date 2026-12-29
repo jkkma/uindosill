@@ -98,6 +98,7 @@ public sealed record ToolStatus
 /// </remarks>
 public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
 {
+    private static readonly TimeSpan VersionProbeTimeout = TimeSpan.FromSeconds(5);
     private readonly HttpClient _http = http ?? CreateClient();
     private readonly bool _ownsHttp = http is null;
 
@@ -155,13 +156,16 @@ public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
     /// two process starts on a Settings page rather than a value carried in a settings file that
     /// can be wrong.
     /// </remarks>
-    public static async Task<string?> InstalledVersionAsync(UpdatableTool tool, CancellationToken ct = default)
+    public static Task<string?> InstalledVersionAsync(UpdatableTool tool, CancellationToken ct = default) =>
+        PathFor(tool) is { } path
+            ? ProbeVersionAsync(path, VersionProbeTimeout, ct)
+            : Task.FromResult<string?>(null);
+
+    internal static async Task<string?> ProbeVersionAsync(string path, TimeSpan timeout, CancellationToken ct)
     {
-        var path = PathFor(tool);
-        if (path is null)
-        {
-            return null;
-        }
+        ct.ThrowIfCancellationRequested();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
 
         try
         {
@@ -178,15 +182,42 @@ public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
                 return null;
             }
 
-            var output = await process.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
-            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+            string? first = null;
+            process.OutputDataReceived += (_, line) =>
+            {
+                if (first is null && !string.IsNullOrWhiteSpace(line.Data))
+                {
+                    first = line.Data.Trim();
+                }
+            };
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            try
+            {
+                await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException
+                                                      or System.ComponentModel.Win32Exception)
+                {
+                    // The probe may already have exited before the deadline.
+                }
+
+                ct.ThrowIfCancellationRequested();
+                return null;
+            }
 
             // Deno answers "deno 2.9.6 (stable, release, x86_64-pc-windows-msvc)" over several
             // lines; yt-dlp answers with the bare date. The first token of the first line is the
             // version in one case and the word "deno" in the other, so both are handled by taking
             // the first line and dropping a leading program name.
-            var first = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
-            if (string.IsNullOrEmpty(first))
+            if (process.ExitCode != 0 || string.IsNullOrEmpty(first))
             {
                 return null;
             }
@@ -206,7 +237,8 @@ public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
     {
         var path = PathFor(tool);
         return path is not null
-            && path.StartsWith(UserToolsDirectory, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(UserToolsDirectory),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     /// <summary>What is installed and what is published, without changing anything.</summary>
@@ -248,26 +280,48 @@ public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
         using var response = await _http.GetAsync(url, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
 
-        using var json = JsonDocument.Parse(
-            await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var json = ParseRelease(body, source.Repository);
 
         var root = json.RootElement;
-        var tag = root.GetProperty("tag_name").GetString()
-            ?? throw new InvalidOperationException($"{source.Repository} published a release with no tag.");
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("tag_name", out var tagValue)
+            || tagValue.ValueKind != JsonValueKind.String
+            || tagValue.GetString() is not { Length: > 0 } tag
+            || string.IsNullOrWhiteSpace(tag)
+            || !root.TryGetProperty("assets", out var assets)
+            || assets.ValueKind != JsonValueKind.Array)
+        {
+            throw new IOException($"{source.Repository} published release metadata without a valid tag and asset list.");
+        }
 
         Uri? asset = null;
         Uri? checksum = null;
-        foreach (var candidate in root.GetProperty("assets").EnumerateArray())
+        foreach (var candidate in assets.EnumerateArray())
         {
-            var name = candidate.GetProperty("name").GetString();
-            var download = candidate.GetProperty("browser_download_url").GetString();
-            if (name is null || download is null)
+            if (candidate.ValueKind != JsonValueKind.Object
+                || !candidate.TryGetProperty("name", out var nameValue)
+                || nameValue.ValueKind != JsonValueKind.String)
             {
                 continue;
             }
 
-            if (name == source.AssetName) { asset = new Uri(download); }
-            if (name == source.ChecksumAssetName) { checksum = new Uri(download); }
+            var name = nameValue.GetString();
+            if (name != source.AssetName && name != source.ChecksumAssetName)
+            {
+                continue;
+            }
+
+            if (!candidate.TryGetProperty("browser_download_url", out var download)
+                || download.ValueKind != JsonValueKind.String
+                || !Uri.TryCreate(download.GetString(), UriKind.Absolute, out var downloadUri)
+                || (downloadUri.Scheme != Uri.UriSchemeHttp && downloadUri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new IOException($"{source.Repository} release {tag} has an invalid download URL for {name}.");
+            }
+
+            if (name == source.AssetName) { asset = downloadUri; }
+            if (name == source.ChecksumAssetName) { checksum = downloadUri; }
         }
 
         if (asset is null || checksum is null)
@@ -281,6 +335,18 @@ public sealed class ToolUpdater(HttpClient? http = null) : IDisposable
         }
 
         return (tag, asset, checksum);
+    }
+
+    private static JsonDocument ParseRelease(string body, string repository)
+    {
+        try
+        {
+            return JsonDocument.Parse(body);
+        }
+        catch (JsonException exception)
+        {
+            throw new IOException($"{repository} returned unreadable release metadata.", exception);
+        }
     }
 
     /// <summary>

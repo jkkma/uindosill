@@ -294,9 +294,8 @@ public sealed record AppSettings
 /// <see cref="UserDataPaths.RootDirectory"/> is the one copy of that path.
 /// </para>
 /// <para>
-/// Every failure here is swallowed and answered with the defaults. A settings file is not worth a
-/// window that will not open: an unreadable, truncated or hand-edited file has to degrade to "as
-/// shipped" rather than to a crash on the first frame.
+/// Unreadable settings fall back to defaults for startup. A partial update requires a successful
+/// read or a missing file, so a read failure cannot overwrite existing settings with defaults.
 /// </para>
 /// </remarks>
 public sealed class AppSettingsStore
@@ -315,19 +314,22 @@ public sealed class AppSettingsStore
     public static string DefaultPath() =>
         System.IO.Path.Combine(UserDataPaths.RootDirectory(), "settings.json");
 
-    public AppSettings Load()
+    public AppSettings Load() => TryLoad(out var settings, out _) ? settings : AppSettings.Default;
+
+    private bool TryLoad(out AppSettings settings, out bool existing)
     {
+        settings = AppSettings.Default;
+        existing = false;
         try
         {
-            if (!File.Exists(Path))
-            {
-                return AppSettings.Default;
-            }
-
             using var document = JsonDocument.Parse(File.ReadAllText(Path));
             var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
 
-            return new AppSettings
+            settings = new AppSettings
             {
                 CheckForUpdatesOnLaunch = ReadBool(root, "checkForUpdatesOnLaunch", AppSettings.Default.CheckForUpdatesOnLaunch),
                 AskThinking = ReadBool(root, "askThinking", AppSettings.Default.AskThinking),
@@ -344,12 +346,18 @@ public sealed class AppSettingsStore
                 CudaPackAutoInstallDeclined = ReadBool(root, "cudaPackAutoInstallDeclined", AppSettings.Default.CudaPackAutoInstallDeclined),
                 OutputDirectory = ReadString(root, "outputDirectory"),
             };
+            existing = true;
+            return true;
         }
-#pragma warning disable CA1031 // Any unreadable file means "as shipped", never a failure to start.
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+#pragma warning disable CA1031 // Load falls back for an unreadable file, but Update must stop.
         catch (Exception)
 #pragma warning restore CA1031
         {
-            return AppSettings.Default;
+            return false;
         }
     }
 
@@ -366,11 +374,13 @@ public sealed class AppSettingsStore
     public bool Update(Func<AppSettings, AppSettings> change)
     {
         ArgumentNullException.ThrowIfNull(change);
-        return Save(change(Load()));
+        return TryLoad(out var settings, out var existing) && Save(change(settings), overwrite: existing);
     }
 
     /// <summary>Returns false when the file could not be written; the caller carries on regardless.</summary>
-    public bool Save(AppSettings settings)
+    public bool Save(AppSettings settings) => Save(settings, overwrite: true);
+
+    private bool Save(AppSettings settings, bool overwrite)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -473,7 +483,7 @@ public sealed class AppSettingsStore
             // documented way of dying abruptly (gotcha 19), so that is not a hypothetical.
             var temporary = Path + ".tmp";
             File.WriteAllText(temporary, json);
-            File.Move(temporary, Path, overwrite: true);
+            File.Move(temporary, Path, overwrite);
             return true;
         }
 #pragma warning disable CA1031 // A read-only profile must not stop the application working.

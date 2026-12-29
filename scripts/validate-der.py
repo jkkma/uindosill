@@ -310,8 +310,11 @@ def pyannote_versions() -> dict:
 
 
 def compute_expected() -> dict:
+    ref_paths = sorted(FIXTURES.glob("*.ref.rttm"))
+    if not ref_paths:
+        sys.exit(f"error: no *.ref.rttm fixture files found in {FIXTURES}.")
     cases = {}
-    for ref_path in sorted(FIXTURES.glob("*.ref.rttm")):
+    for ref_path in ref_paths:
         name = ref_path.name[: -len(".ref.rttm")]
         hyp_path = FIXTURES / f"{name}.hyp.rttm"
         if not hyp_path.exists():
@@ -398,6 +401,8 @@ def main() -> int:
         generate()
 
     expected = compute_expected()
+    if not expected["cases"]:
+        sys.exit(f"error: computed 0 fixture pairs from {FIXTURES}.")
 
     if args.check:
         if not EXPECTED.exists():

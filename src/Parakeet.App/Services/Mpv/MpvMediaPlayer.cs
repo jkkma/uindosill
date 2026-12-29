@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using static Parakeet.App.Services.Mpv.MpvNative;
 
 namespace Parakeet.App.Services.Mpv;
@@ -135,18 +136,11 @@ public sealed class MpvMediaPlayer : IMediaPlayer
             // yt-dlp by absolute path rather than left to find one on PATH, so a different copy
             // installed on the machine cannot silently take over from the pinned one.
             //
-            // Deno *is* left to PATH, because that is where yt-dlp looks for it and mpv spawns
-            // yt-dlp itself — see BundledTools.PrependToPath, which is what puts it there.
-            if (Tools.BundledTools.YtDlpPath is { } ytDlp)
+            // Deno is placed on PATH when a link opens, using the currently resolved runtime.
+            if (YtDlpHookOptions() is { } hookOptions)
             {
-                Tools.BundledTools.PrependToPath();
                 SetOption("ytdl", "yes");
-
-                // The path is escaped because script-opts is a comma-separated key=value list and
-                // a Windows path contains neither a comma nor an equals sign — but may contain a
-                // percent, which is the escape character mpv uses for values needing one. The
-                // %n%string form gives a length-prefixed literal, which needs no escaping at all.
-                SetOption("script-opts", $"ytdl_hook-ytdl_path=%{ytDlp.Length}%{ytDlp}");
+                SetOption("script-opts", hookOptions);
             }
             else
             {
@@ -181,7 +175,17 @@ public sealed class MpvMediaPlayer : IMediaPlayer
             _eventThread = new Thread(EventLoop) { IsBackground = true, Name = "mpv events" };
             _renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "mpv render" };
             _eventThread.Start();
-            _renderThread.Start();
+            try
+            {
+                _renderThread.Start();
+            }
+            catch
+            {
+                _stopping = true;
+                mpv_wakeup(_handle);
+                _eventThread.Join();
+                throw;
+            }
         }
         catch
         {
@@ -203,20 +207,44 @@ public sealed class MpvMediaPlayer : IMediaPlayer
 
     public string? Path => _path;
 
-    public TimeSpan Duration =>
-        Path is not null && mpv_get_property_double(_handle, "duration", FormatDouble, out var seconds) >= 0
-            ? TimeSpan.FromSeconds(seconds)
-            : TimeSpan.Zero;
+    public TimeSpan Duration
+    {
+        get
+        {
+            lock (_loadLock)
+            {
+                return Path is not null && mpv_get_property_double(_handle, "duration", FormatDouble, out var seconds) >= 0
+                    ? TimeSpan.FromSeconds(seconds)
+                    : TimeSpan.Zero;
+            }
+        }
+    }
 
-    public TimeSpan Position =>
-        Path is not null && mpv_get_property_double(_handle, "time-pos", FormatDouble, out var seconds) >= 0
-            ? TimeSpan.FromSeconds(Math.Max(0, seconds))
-            : TimeSpan.Zero;
+    public TimeSpan Position
+    {
+        get
+        {
+            lock (_loadLock)
+            {
+                return Path is not null && mpv_get_property_double(_handle, "time-pos", FormatDouble, out var seconds) >= 0
+                    ? TimeSpan.FromSeconds(Math.Max(0, seconds))
+                    : TimeSpan.Zero;
+            }
+        }
+    }
 
-    public bool IsPlaying =>
-        Path is not null && _fileLoaded
-        && mpv_get_property_flag(_handle, "pause", FormatFlag, out var paused) >= 0
-        && paused == 0;
+    public bool IsPlaying
+    {
+        get
+        {
+            lock (_loadLock)
+            {
+                return Path is not null && _fileLoaded
+                    && mpv_get_property_flag(_handle, "pause", FormatFlag, out var paused) >= 0
+                    && paused == 0;
+            }
+        }
+    }
 
     public bool CanDrawVideo => true;
 
@@ -225,10 +253,18 @@ public sealed class MpvMediaPlayer : IMediaPlayer
     /// configured, so the read doubles as the check; cover art is already excluded by
     /// audio-display=no.
     /// </summary>
-    public bool HasVideo =>
-        Path is not null && _fileLoaded
-        && mpv_get_property_int64(_handle, "dwidth", FormatInt64, out var width) >= 0
-        && width > 0;
+    public bool HasVideo
+    {
+        get
+        {
+            lock (_loadLock)
+            {
+                return Path is not null && _fileLoaded
+                    && mpv_get_property_int64(_handle, "dwidth", FormatInt64, out var width) >= 0
+                    && width > 0;
+            }
+        }
+    }
 
     public (int Width, int Height) FrameSize
     {
@@ -261,7 +297,8 @@ public sealed class MpvMediaPlayer : IMediaPlayer
             throw new PlaybackException($"'{System.IO.Path.GetFileName(path)}' is no longer where it was.");
         }
 
-        if (isUrl && !Tools.BundledTools.CanFetchUrls)
+        var hookOptions = isUrl ? YtDlpHookOptions() : null;
+        if (isUrl && (hookOptions is null || Tools.BundledTools.DenoPath is null))
         {
             throw new PlaybackException(
                 Tools.BundledTools.DescribeUnavailable() ?? "Uindosill cannot open links.");
@@ -280,6 +317,14 @@ public sealed class MpvMediaPlayer : IMediaPlayer
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 cancellationToken.ThrowIfCancellationRequested();
                 StopFile();
+                if (hookOptions is not null)
+                {
+                    // The first tool update changes the path. Updating script-opts makes mpv's
+                    // running ytdl_hook discard its cached executable before the next load.
+                    Tools.BundledTools.PrependToPath();
+                    SetOption("script-opts", hookOptions);
+                }
+
                 _loading = loading;
 
                 // Append without starting so the entry ID is known even for a file that fails
@@ -371,49 +416,58 @@ public sealed class MpvMediaPlayer : IMediaPlayer
 
     public void Play()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        if (Path is null)
+        lock (_loadLock)
         {
-            return;
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // The same wrap the audio player carries, answered by the core rather than arithmetic:
-        // with keep-open=yes mpv pauses at the end and raises eof-reached, and play from there
-        // means from the top.
-        if (mpv_get_property_flag(_handle, "eof-reached", FormatFlag, out var ended) >= 0 && ended != 0)
-        {
-            Command("seek", "0", "absolute");
-        }
+            if (Path is null)
+            {
+                return;
+            }
 
-        SetProperty("pause", "no");
+            // The same wrap the audio player carries, answered by the core rather than arithmetic:
+            // with keep-open=yes mpv pauses at the end and raises eof-reached, and play from there
+            // means from the top.
+            if (mpv_get_property_flag(_handle, "eof-reached", FormatFlag, out var ended) >= 0 && ended != 0)
+            {
+                Command("seek", "0", "absolute");
+            }
+
+            SetProperty("pause", "no");
+        }
     }
 
     public void Pause()
     {
-        if (!_disposed && Path is not null)
+        lock (_loadLock)
         {
-            SetProperty("pause", "yes");
+            if (!_disposed && Path is not null)
+            {
+                SetProperty("pause", "yes");
+            }
         }
     }
 
     public void Seek(TimeSpan position)
     {
-        if (_disposed || Path is null)
+        lock (_loadLock)
         {
-            return;
+            if (_disposed || Path is null)
+            {
+                return;
+            }
+
+            var duration = Duration;
+            var target = position < TimeSpan.Zero ? TimeSpan.Zero
+                : duration > TimeSpan.Zero && position > duration ? duration
+                : position;
+
+            // absolute+exact, not absolute: mpv's default seek lands on a keyframe, which on a
+            // long-GOP file is whole seconds away from the cue that was clicked — and a citation that
+            // plays the wrong sentence is this feature failing at the one thing it is for. Exact
+            // seeking decodes forward from the keyframe instead, which costs milliseconds.
+            Command("seek", target.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
         }
-
-        var duration = Duration;
-        var target = position < TimeSpan.Zero ? TimeSpan.Zero
-            : duration > TimeSpan.Zero && position > duration ? duration
-            : position;
-
-        // absolute+exact, not absolute: mpv's default seek lands on a keyframe, which on a
-        // long-GOP file is whole seconds away from the cue that was clicked — and a citation that
-        // plays the wrong sentence is this feature failing at the one thing it is for. Exact
-        // seeking decodes forward from the keyframe instead, which costs milliseconds.
-        Command("seek", target.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
     }
 
     public void SetVideoOutputSize(int width, int height)
@@ -454,7 +508,7 @@ public sealed class MpvMediaPlayer : IMediaPlayer
         }
     }
 
-    public unsafe void Dispose()
+    public void Dispose()
     {
         lock (_loadLock)
         {
@@ -469,23 +523,30 @@ public sealed class MpvMediaPlayer : IMediaPlayer
             _playlistEntry = 0;
             _path = null;
             _fileLoaded = false;
+            _stopping = true;
         }
 
-        // quit, then join the event thread: the event loop exits on the SHUTDOWN event, which is
-        // how the header wants a multi-threaded teardown sequenced — no thread may still be in
-        // mpv_wait_event when the handle is destroyed.
-        Command("quit");
-
-        if (!_eventThread.Join(TimeSpan.FromSeconds(5)))
-        {
-            mpv_wakeup(_handle);
-            _eventThread.Join(TimeSpan.FromSeconds(2));
-        }
-
-        _stopping = true;
+        mpv_wakeup(_handle);
         _renderWake.Set();
-        _renderThread.Join(TimeSpan.FromSeconds(5));
+        if (Thread.CurrentThread == _eventThread || Thread.CurrentThread == _renderThread
+            || !_eventThread.Join(TimeSpan.FromSeconds(5)) || !_renderThread.Join(TimeSpan.FromSeconds(5)))
+        {
+            // A stalled native call or callback still owns the native state. Finish on a
+            // separate worker when both threads have exited.
+            _ = Task.Run(() =>
+            {
+                _eventThread.Join();
+                _renderThread.Join();
+                ReleaseNative();
+            });
+            return;
+        }
 
+        ReleaseNative();
+    }
+
+    private unsafe void ReleaseNative()
+    {
         // Render context before handle — the header's ordering — and the callback cleared first,
         // so a straggling core thread cannot call into a freed context's waker.
         mpv_render_context_set_update_callback(_renderContext, null, IntPtr.Zero);
@@ -517,9 +578,14 @@ public sealed class MpvMediaPlayer : IMediaPlayer
     private void EventLoop()
     {
         long playingEntry = 0;
-        while (true)
+        while (!_stopping)
         {
             var eventPointer = mpv_wait_event(_handle, timeoutSeconds: -1);
+            if (_stopping)
+            {
+                return;
+            }
+
             var eventId = Marshal.ReadInt32(eventPointer);
 
             switch (eventId)
@@ -659,6 +725,14 @@ public sealed class MpvMediaPlayer : IMediaPlayer
 
         FrameReady?.Invoke();
     }
+
+    internal static string? YtDlpHookOptions() => Tools.BundledTools.YtDlpPath is { } path
+        ? $"ytdl_hook-ytdl_path={OptionLiteral(path)}"
+        : null;
+
+    // mpv parses the option as a UTF-8 byte-counted literal, including punctuation.
+    internal static string OptionLiteral(string value) =>
+        FormattableString.Invariant($"%{Encoding.UTF8.GetByteCount(value)}%{value}");
 
     private void SetOption(string name, string value)
     {

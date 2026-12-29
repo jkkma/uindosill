@@ -39,7 +39,7 @@ public static class TranscriptFormats
             "text" or "plain" => "txt",
             "markdown" => "md",
             "webvtt" => "vtt",
-            "webvtt-words" or "words" => "vtt-words",
+            "webvtt-words" or "words" or "words.vtt" => "vtt-words",
             "subrip" => "srt",
             _ => normalised,
         };

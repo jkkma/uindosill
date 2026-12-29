@@ -80,6 +80,7 @@ const status = document.getElementById('status');
 
 let cues = [];
 let track = null;
+let mediaUrl = null;
 let rendered = -1;
 
 /** HH:MM:SS.mmm to seconds. Hours are not a two-digit field: they do not wrap at 24. */
@@ -141,8 +142,11 @@ function parse(source) {
 }
 
 function attach() {
-  if (track) { track.mode = 'disabled'; }
-  track = player.addTextTrack('captions', 'Words', 'en');
+  if (!track) { track = player.addTextTrack('captions', 'Words', 'en'); }
+  track.mode = 'hidden';
+  while (track.cues.length) {
+    track.removeCue(track.cues[0]);
+  }
   for (const cue of cues) {
     // The payload goes in verbatim; the browser parses its tags when it renders it.
     track.addCue(new VTTCue(cue.start, cue.end, cue.payload));
@@ -186,7 +190,10 @@ function report(message, bad) {
 document.getElementById('media').addEventListener('change', (event) => {
   const file = event.target.files[0];
   if (!file) { return; }
-  player.src = URL.createObjectURL(file);
+  const previousUrl = mediaUrl;
+  mediaUrl = URL.createObjectURL(file);
+  player.src = mediaUrl;
+  if (previousUrl) { URL.revokeObjectURL(previousUrl); }
   if (cues.length) { attach(); }
   report(`${file.name} loaded${cues.length ? '' : ' — now pick the .words.vtt'}.`);
 });

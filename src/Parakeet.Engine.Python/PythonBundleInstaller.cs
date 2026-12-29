@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using Parakeet.Core.Models;
 
 namespace Parakeet.Engine.Python;
@@ -81,8 +82,8 @@ public static class PythonBundleInstaller
     /// "a directory that looks like a bundle" is what makes it impossible for this to delete
     /// somebody's own copy: a person does not name a folder after a digest by accident.
     /// </remarks>
-    private static bool IsUnpackedBundleName(string name) =>
-        name.Length == 64 && name.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool IsUnpackedBundleName(string? name) =>
+        name is { Length: 64 } && name.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     /// <summary>
     /// Resolves the sidecar, unpacking this build's archive first if that is what is missing.
@@ -147,7 +148,8 @@ public static class PythonBundleInstaller
 
         // No archive to unpack means nothing here can help, and the resolver's own message is the
         // right one: it names every place it looked, which is what a user needs.
-        if (PythonRuntime.FindArchive(baseDirectory) is not { } archive)
+        if (!PythonRuntime.CanSupplyInterpreterFromArchive()
+            || PythonRuntime.FindArchive(baseDirectory) is not { } archive)
         {
             return PythonRuntime.Resolve(baseDirectory, userDataDirectory);
         }
@@ -158,10 +160,16 @@ public static class PythonBundleInstaller
         var manifest = PythonRuntime.ReadArchiveManifest(baseDirectory);
 
         var userDataRoot = userDataDirectory ?? UserDataPaths.RootDirectory();
-        var destination = Path.Combine(
-            userDataRoot, PythonRuntime.BundleDirectoryName, manifest.Id);
+        var bundleRoot = Path.Combine(userDataRoot, PythonRuntime.BundleDirectoryName);
+        using var lease = AcquireStaging(bundleRoot, PythonRuntime.BundleDirectoryName, out var staging);
 
-        Unpack(archive, manifest, destination, progress, ct);
+        // Another process can finish between the initial probe and taking the file lock.
+        if (PythonRuntime.TryResolve(out resolved, out _, baseDirectory, userDataDirectory) && resolved is not null)
+        {
+            return resolved;
+        }
+
+        Unpack(archive, manifest, Path.Combine(bundleRoot, manifest.Id), staging, progress, ct);
 
         // Resolved again rather than constructed here, so that what a run reports having used is
         // what the resolver actually found on disk — including the CUDA pack, which this knows
@@ -169,10 +177,71 @@ public static class PythonBundleInstaller
         return PythonRuntime.Resolve(baseDirectory, userDataDirectory);
     }
 
+    // Keep one private staging name per package across restarts. The OS releases the exclusive
+    // handle on a crash. Only the directory named by this marker belongs to the next attempt.
+    internal static FileStream AcquireStaging(string root, string package, out string staging)
+    {
+        Directory.CreateDirectory(root);
+        var prefix = $".uindosill-{package}.staging-";
+        var marker = Path.Combine(root, prefix + "owner");
+        if (new FileInfo(marker).LinkTarget is not null)
+        {
+            throw new IOException($"The staging marker {marker} is a link.");
+        }
+
+        var lease = File.Open(marker, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            if (lease.Length == 0)
+            {
+                var name = prefix + Guid.NewGuid().ToString("N");
+                staging = Path.Combine(root, name);
+                if (Path.Exists(staging))
+                {
+                    throw new IOException($"The new staging path {staging} is already in use.");
+                }
+
+                lease.Write(Encoding.ASCII.GetBytes(name));
+                lease.Flush(flushToDisk: true);
+            }
+            else
+            {
+                Span<byte> bytes = stackalloc byte[prefix.Length + 32];
+                var name = lease.Length == bytes.Length && lease.ReadAtLeast(bytes, bytes.Length) == bytes.Length
+                    ? Encoding.ASCII.GetString(bytes) : "";
+                if (!name.StartsWith(prefix, StringComparison.Ordinal)
+                    || !Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _))
+                {
+                    throw new IOException($"The staging marker {marker} is invalid. No files were removed.");
+                }
+
+                staging = Path.Combine(root, name);
+                if (new DirectoryInfo(staging).LinkTarget is not null)
+                {
+                    throw new IOException($"The staging directory {staging} is a link.");
+                }
+
+                // Deletion must succeed before reuse, or obsolete files could enter the new pack.
+                if (Directory.Exists(staging))
+                {
+                    Directory.Delete(staging, recursive: true);
+                }
+            }
+
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     private static void Unpack(
         string archive,
         PythonRuntime.ArchiveManifest manifest,
         string destination,
+        string staging,
         IProgress<PythonBundleProgress>? progress,
         CancellationToken ct)
     {
@@ -199,10 +268,6 @@ public static class PythonBundleInstaller
         // <user data>/python, the directory the digest-named unpack sits inside — and the one a
         // hand-unpacked download occupies directly, which is why the prune below is so narrow.
         var bundleRoot = Path.GetDirectoryName(destination)!;
-        Directory.CreateDirectory(bundleRoot);
-
-        var staging = Path.Combine(bundleRoot, ".staging-" + manifest.Id);
-        TryDeleteDirectory(staging);
         Directory.CreateDirectory(staging);
 
         try
@@ -341,7 +406,7 @@ public static class PythonBundleInstaller
         IEnumerable<string> directories;
         try
         {
-            directories = Directory.EnumerateDirectories(bundleRoot);
+            directories = Directory.GetDirectories(bundleRoot);
         }
         catch (IOException)
         {

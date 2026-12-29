@@ -280,7 +280,12 @@ else {
             $name -and ($name -notin $indexChosen)
         })
 
-        $header = @(Get-Content -LiteralPath $lock | Where-Object { $_.StartsWith('#') -or -not $_.Trim() })
+        # A missing lock is what -WriteLock is there to repair, so it cannot be required here.
+        $header = @('# The transitive closure of requirements-bundle.txt, pinned. Written by',
+                    '# scripts/bundle-python.ps1 -WriteLock.', '')
+        if (Test-Path -LiteralPath $lock) {
+            $header = @(Get-Content -LiteralPath $lock | Where-Object { $_.StartsWith('#') -or -not $_.Trim() })
+        }
         Set-Content -LiteralPath $lock -Value ($header + $kept) -Encoding ascii
 
         Write-Note "$(Split-Path -Leaf $lock): $($kept.Count) pinned, $($indexChosen.Count) left to the index"
@@ -349,15 +354,17 @@ out, err = child.communicate('{"id":1,"op":"hello"}\n{"id":2,"op":"shutdown"}\n'
 lines = [l for l in out.splitlines() if l.strip()]
 if not lines:
     sys.exit("the bundle produced no protocol output.\n" + err[-4000:])
-hello = json.loads(lines[0])
+if child.returncode != 0:
+    sys.exit(f"the bundle exited with code {child.returncode} during the handshake.\n" + err[-4000:])
+replies = [json.loads(l) for l in lines]
+if [(r.get("id"), r.get("type")) for r in replies] != [(1, "result"), (2, "result")]:
+    sys.exit("the bundle did not answer both hello and shutdown.\n" + "\n".join(lines) + "\n" + err[-4000:])
+hello = replies[0]
 expected = int(sys.argv[2])
 if hello.get("protocol") != expected:
     sys.exit(f"the bundle speaks protocol {hello.get('protocol')}, not {expected}.\n" + err[-4000:])
 print(json.dumps(hello))
 '@
-
-$handshakeScript = Join-Path ([System.IO.Path]::GetTempPath()) 'uindosill-bundle-handshake.py'
-Set-Content -LiteralPath $handshakeScript -Value $handshake -Encoding utf8
 
 # **The expected protocol number is read from the source, never written here.** It was a literal
 # 1 in the handshake until 2026-08-26, when the diariser gained a second engine and
@@ -377,8 +384,13 @@ $expectedProtocol = [int] $Matches[1]
 Write-Note "expecting protocol $expectedProtocol"
 
 $bootstrapPath = Join-Path $repo 'src/Parakeet.Engine.Python/sidecar_bootstrap.py'
-$reply = & $HostPython $handshakeScript (Resolve-Path -LiteralPath $Destination).Path $expectedProtocol $bootstrapPath
-if ($LASTEXITCODE -ne 0) { throw "The assembled bundle did not answer the handshake." }
+$handshakeScript = Join-Path ([System.IO.Path]::GetTempPath()) "uindosill-bundle-handshake-$([guid]::NewGuid().ToString('N')).py"
+try {
+    Set-Content -LiteralPath $handshakeScript -Value $handshake -Encoding utf8
+    $reply = & $HostPython $handshakeScript (Resolve-Path -LiteralPath $Destination).Path $expectedProtocol $bootstrapPath
+    if ($LASTEXITCODE -ne 0) { throw "The assembled bundle did not answer the handshake." }
+}
+finally { Remove-Item -LiteralPath $handshakeScript -Force -ErrorAction SilentlyContinue }
 Write-Note $reply
 
 Write-Step 'Isolated package precedence'

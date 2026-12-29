@@ -118,7 +118,7 @@ public static class TranscriptNormalizer
     internal static string[] NumberComparisonTokens(string text)
         => WordTokens(text, keepFillers: true, removeBracketed: false);
 
-    private static string[] WordTokens(string text, bool keepFillers, bool removeBracketed)
+    internal static string[] WordTokens(string text, bool keepFillers, bool removeBracketed)
     {
         if (text is null) throw new ArgumentNullException(nameof(text));
 

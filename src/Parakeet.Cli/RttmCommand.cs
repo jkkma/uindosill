@@ -12,7 +12,7 @@ namespace Parakeet.Cli;
 /// </summary>
 internal static class RttmCommand
 {
-    public static int Run(CliContext context, ParsedCommandLine parsed)
+    public static async Task<int> RunAsync(CliContext context, ParsedCommandLine parsed, CancellationToken ct)
     {
         if (parsed.Positionals.Count != 1)
         {
@@ -62,13 +62,14 @@ internal static class RttmCommand
         var outputPath = parsed.Value("out");
         if (outputPath is { Length: > 0 })
         {
-            var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+            var destination = Path.GetFullPath(outputPath);
+            var directory = Path.GetDirectoryName(destination);
             if (directory is { Length: > 0 })
             {
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllText(outputPath, rttm, TextOutput.Utf8NoBom);
+            await TextOutput.WriteAtomicallyAsync(destination, rttm, overwrite: true, ct).ConfigureAwait(false);
         }
         else
         {

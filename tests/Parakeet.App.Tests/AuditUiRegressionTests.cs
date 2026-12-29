@@ -153,6 +153,68 @@ public class AuditUiRegressionTests
     }
 
     [AvaloniaFact]
+    public void RefreshUpdatesTheSelectedModelStatusAndLoadControls()
+    {
+        var main = NewMain(out var directory);
+        var tab = main.Models;
+        var selected = tab.Selected!;
+        var store = new LocalModelStore(directory);
+        var changes = new List<string?>();
+        tab.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        Install(directory, selected.Descriptor);
+        tab.Refresh();
+
+        Assert.Equal("Installed", selected.Status);
+        Assert.True(tab.CanLoad);
+        Assert.Null(tab.LoadHint);
+        Assert.Contains(nameof(ModelsViewModel.CanLoad), changes);
+        Assert.Contains(nameof(ModelsViewModel.LoadHint), changes);
+
+        changes.Clear();
+        Assert.True(store.Remove(selected.Descriptor));
+        tab.Refresh();
+
+        Assert.Equal("Not installed", selected.Status);
+        Assert.False(tab.CanLoad);
+        Assert.NotNull(tab.LoadHint);
+        Assert.Contains(nameof(ModelsViewModel.CanLoad), changes);
+        Assert.Contains(nameof(ModelsViewModel.LoadHint), changes);
+    }
+
+    [Fact]
+    public void StorageIncludesRetiredFoldersAndAModelMovedIntoPlaceWithoutAllItsFiles()
+    {
+        var root = TestTemp.NewDirectory("uindosill-model-storage");
+        var directory = Directory.CreateDirectory(Path.Combine(root, "models")).FullName;
+        var store = new LocalModelStore(directory);
+        var tab = new MainWindowViewModel(new FakeEngineProvider(), store, ModelCatalog.Default,
+            settings: new AppSettingsStore(Path.Combine(root, "settings.json")),
+            player: new FakeMediaPlayer()).Models;
+        var model = ModelCatalog.Default.Models.First(m => m.IsMultiFile && m.Files.Count > 1
+            && m.Files.Any(CanGather));
+        var loose = model.Files.First(CanGather);
+        var retired = Directory.CreateDirectory(Path.Combine(directory, "retired-model"));
+        File.WriteAllBytes(Path.Combine(retired.FullName, "weights.bin"), new byte[1024]);
+        File.WriteAllBytes(Path.Combine(directory, loose.FileName), new byte[2048]);
+        tab.Refresh();
+        tab.SelectedSideloaded = tab.Sideloaded.Single(file => file.Name == loose.FileName);
+
+        tab.MoveIntoPlaceCommand.Execute(null);
+
+        Assert.True(File.Exists(store.PathFor(model, loose)));
+        Assert.False(store.IsInstalled(model));
+        Assert.Equal("Incomplete", tab.Models.Single(row => row.Id == model.Id).Status);
+        Assert.Contains("still needs files", tab.StatusMessage, StringComparison.Ordinal);
+        Assert.Contains("3 KiB", tab.UninstallNotice, StringComparison.Ordinal);
+
+        static bool CanGather(ModelFile file) =>
+            Path.GetExtension(file.FileName) is ".gguf" or ".onnx"
+            && Path.GetFileName(file.FileName) == file.FileName
+            && ModelCatalog.Default.EntriesDeclaringFile(file.FileName).Count == 1;
+    }
+
+    [AvaloniaFact]
     public void ModelRemovalButtonsDisableDuringABatchAndRecoverWhenItEnds()
     {
         var main = NewMain(out var directory);

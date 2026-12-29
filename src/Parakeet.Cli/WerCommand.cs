@@ -190,7 +190,8 @@ internal static partial class WerCommand
         else
         {
             context.WriteLine($"normaliser  lower-case, punctuation removed, hyphens split, brackets dropped, {(keepFillers ? "fillers kept" : "fillers (uh, um, hmm, mm, mhm, mmm) dropped")}");
-            context.WriteLine("            not the leaderboard normaliser: numbers, spellings and contractions are compared as written");
+            context.WriteLine("            English cardinal number words are converted to digits. Spelling variants and contractions stay distinct.");
+            context.WriteLine("            This is not the leaderboard normaliser.");
         }
 
         var metric = byCharacter ? "CER" : "WER";
@@ -221,7 +222,7 @@ internal static partial class WerCommand
             {
                 context.WriteLine();
                 context.WriteLine($"first {show} error sites in {Path.GetFileName(scored.Path)} (edits in capitals, * where one side has nothing):");
-                WriteErrorSites(context, scored.Reference.Normalised, scored.HypothesisTokens, scored.Ops, show);
+                WriteErrorSites(context, scored.Reference.Normalised, scored.HypothesisTokens, scored.Ops, show, byCharacter);
             }
         }
 
@@ -312,12 +313,19 @@ internal static partial class WerCommand
         var extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension == ".json")
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
-            if (document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("text", out var text)
-                && text.ValueKind == JsonValueKind.String)
+            try
             {
-                return text.GetString() ?? string.Empty;
+                using var document = JsonDocument.Parse(File.ReadAllText(path));
+                if (document.RootElement.ValueKind == JsonValueKind.Object
+                    && document.RootElement.TryGetProperty("text", out var text)
+                    && text.ValueKind == JsonValueKind.String)
+                {
+                    return text.GetString() ?? string.Empty;
+                }
+            }
+            catch (JsonException ex)
+            {
+                throw new CliUsageException($"{path}: invalid transcript JSON. {ex.Message}", ex);
             }
 
             throw new CliUsageException($"{path} is not a transcript JSON this tool wrote: it has no top-level \"text\" string.");
@@ -402,13 +410,14 @@ internal static partial class WerCommand
     // ── output ───────────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Runs of consecutive edits, each shown with three words of context either side, reference
-    /// over hypothesis. Enough to see whether the errors are numbers, names, fillers or real words.
+    /// Runs of consecutive edits, each shown with three tokens of context either side, reference
+    /// over hypothesis.
     /// </summary>
     private static void WriteErrorSites(
-        CliContext context, string[] reference, string[] hypothesis, IReadOnlyList<AlignmentOp> ops, int limit)
+        CliContext context, string[] reference, string[] hypothesis, IReadOnlyList<AlignmentOp> ops, int limit, bool byCharacter)
     {
         const int Context = 3;
+        var unit = byCharacter ? "character" : "word";
         var shown = 0;
         var i = 0;
         while (i < ops.Count && shown < limit)
@@ -448,7 +457,7 @@ internal static partial class WerCommand
             }
 
             var at = ops[i].ReferenceIndex >= 0 ? ops[i].ReferenceIndex : (i > 0 ? Math.Max(0, ops[i - 1].ReferenceIndex) : 0);
-            context.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  at reference word {at:N0}:"));
+            context.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  at reference {unit} {at:N0}:"));
             context.WriteLine(referenceLine.ToString().TrimEnd());
             context.WriteLine(hypothesisLine.ToString().TrimEnd());
             shown++;

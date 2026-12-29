@@ -34,50 +34,79 @@ var rows = new List<Row>();
 foreach (var width in new[] { 1080.0, 920.0 })
 {
     var directory = Directory.CreateTempSubdirectory("uindosill-measure-").FullName;
-    var viewModel = new MainWindowViewModel(
-        new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
-    var window = new MainWindow { DataContext = viewModel, Width = width };
-    window.Show();
-    Settle(window);
-
-    var tabs = window.FindControl<TabControl>("Tabs")!;
-    for (var i = 0; i < tabs.ItemCount; i++)
+    MainWindowViewModel? viewModel = null;
+    MainWindow? window = null;
+    AboutWindow? about = null;
+    try
     {
-        viewModel.SelectedTab = i;
+        viewModel = new MainWindowViewModel(
+            new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+        window = new MainWindow { DataContext = viewModel, Width = width };
+        window.Show();
         Settle(window);
-        var header = (tabs.Items[i] as TabItem)?.Header?.ToString() ?? i.ToString();
 
-        if (header == "Settings")
+        var tabs = window.FindControl<TabControl>("Tabs")!;
+        for (var i = 0; i < tabs.ItemCount; i++)
         {
-            var sub = window.FindControl<TabControl>("SettingsSubTabs")!;
-            for (var s = 0; s < sub.ItemCount; s++)
+            viewModel.SelectedTab = i;
+            Settle(window);
+            var header = (tabs.Items[i] as TabItem)?.Header?.ToString() ?? i.ToString();
+
+            if (header == "Settings")
             {
-                sub.SelectedIndex = s;
-                Settle(window);
-                Collect(window, $"{header}/{(sub.Items[s] as TabItem)?.Header}", width);
+                var sub = window.FindControl<TabControl>("SettingsSubTabs")!;
+                for (var s = 0; s < sub.ItemCount; s++)
+                {
+                    sub.SelectedIndex = s;
+                    Settle(window);
+                    Collect(window, $"{header}/{(sub.Items[s] as TabItem)?.Header}", width);
+                }
+            }
+            else if (header == "Models")
+            {
+                // Exempt: the catalogue notes are the long descriptions the Models tab is for.
+                continue;
+            }
+            else
+            {
+                Collect(window, header, width);
             }
         }
-        else if (header == "Models")
+
+        window.Close();
+        window = null;
+
+        about = new AboutWindow
         {
-            // Exempt: the catalogue notes are the long descriptions the Models tab is for.
-            continue;
+            DataContext = new AboutViewModel("1.2.3", @"C:\models", @"C:\settings\settings.json"),
+        };
+        about.Show();
+        Settle(about);
+        Collect(about, "About", width);
+    }
+    finally
+    {
+        about?.Close();
+        window?.Close();
+        if (viewModel is not null)
+        {
+            await viewModel.ShutdownAsync();
         }
-        else
+
+        try
         {
-            Collect(window, header, width);
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
-
-    window.Close();
-
-    var about = new AboutWindow
-    {
-        DataContext = new AboutViewModel("1.2.3", @"C:\models", @"C:\settings\settings.json"),
-    };
-    about.Show();
-    Settle(about);
-    Collect(about, "About", width);
-    about.Close();
 }
 
 // Sanity: a proportional face at these sizes averages well under 0.6 em per character; the stub

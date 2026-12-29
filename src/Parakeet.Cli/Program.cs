@@ -174,7 +174,7 @@ namespace Parakeet.Cli
 
             if (command == Commands.Rttm)
             {
-                return Task.FromResult(RttmCommand.Run(context, parsed));
+                return RttmCommand.RunAsync(context, parsed, ct);
             }
 
             if (command == Commands.Retrieve)

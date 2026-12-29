@@ -144,7 +144,7 @@ try {
     # ── the SHA-256 of a WAV's data chunk alone ─────────────────────────────────────────────────
 
     function Get-PcmSha256 {
-        param([string] $Path)
+        param([string] $Path, [switch] $IncludeBytes)
 
         $stream = [IO.File]::OpenRead($Path)
         try {
@@ -173,6 +173,7 @@ try {
                 $size = [long] [BitConverter]::ToUInt32($chunkHeader, 4)
                 if ($id -eq 'data') {
                     $remaining = [Math]::Min($size, $stream.Length - $stream.Position)
+                    $hashedBytes = 0L
                     $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
                     try {
                         # 64 KiB stays below the .NET LOH threshold and hashes multi-hundred-MB WAVs in constant memory.
@@ -182,9 +183,14 @@ try {
                             $n = $stream.Read($buffer, 0, $toRead)
                             if ($n -le 0) { break }
                             $hasher.AppendData($buffer, 0, $n)
+                            $hashedBytes += $n
                             $remaining -= $n
                         }
-                        return ([BitConverter]::ToString($hasher.GetHashAndReset()) -replace '-', '').ToLowerInvariant()
+                        $digest = ([BitConverter]::ToString($hasher.GetHashAndReset()) -replace '-', '').ToLowerInvariant()
+                        if ($IncludeBytes) {
+                            return [pscustomobject]@{ Bytes = $hashedBytes; Sha256 = $digest }
+                        }
+                        return $digest
                     }
                     finally { $hasher.Dispose() }
                 }
@@ -227,13 +233,18 @@ try {
                 if ($missing.Count -gt 0) { throw "Not in the manifest: $($missing -join ', ')" }
             }
 
+            $manifestFfmpeg = if ($manifest.PSObject.Properties['ffmpeg'] -and $null -ne $manifest.ffmpeg) { $manifest.ffmpeg } else { $null }
+            $manifestFfmpegVersion = if ($manifestFfmpeg -and $manifestFfmpeg.PSObject.Properties['version'] -and $manifestFfmpeg.version) { [string] $manifestFfmpeg.version } else { $null }
+            $manifestFfmpegLine = if ($manifestFfmpeg -and $manifestFfmpeg.PSObject.Properties['line'] -and $manifestFfmpeg.line) { [string] $manifestFfmpeg.line } else { '(none)' }
+            $manifestEpisodes = if ($manifest.PSObject.Properties['episodes'] -and $null -ne $manifest.episodes) { $manifest.episodes } else { $null }
+
             Write-Host ''
             Write-Host '── cutting stretches ───────────────────────────' -ForegroundColor Green
             Write-Host ("  ffmpeg  {0}" -f $version)
-            if ($version -ne $manifest.ffmpeg.version) {
-                Write-Host ("  pinned  {0} — a different build; the file hash may differ while the samples agree, and this says which" -f $manifest.ffmpeg.version) -ForegroundColor Yellow
+            if ($manifestFfmpegVersion -and $version -ne $manifestFfmpegVersion) {
+                Write-Host ("  pinned  {0} — a different build; the file hash may differ while the samples agree, and this says which" -f $manifestFfmpegVersion) -ForegroundColor Yellow
             }
-            Write-Host ("  line    {0}" -f $manifest.ffmpeg.line)
+            Write-Host ("  line    {0}" -f $manifestFfmpegLine)
             Write-Host ("  into    {0}" -f $Destination)
             Write-Host ''
 
@@ -251,9 +262,9 @@ try {
 
                 # The episode itself, against what the manifest recorded, so a re-encoded or truncated
                 # copy is caught before it is cut. Guarded lookups: under StrictMode a missing property
-                # throws, and a stretch on an episode the manifest does not know yet is exactly the
+                # throws, and a stretch on an episode or manifest without pins (e.g. TAL) is the
                 # bootstrap case below.
-                $episodePin = if ($manifest.episodes.PSObject.Properties[$stretch.episode]) { $manifest.episodes.($stretch.episode) } else { $null }
+                $episodePin = if ($manifestEpisodes -and $manifestEpisodes.PSObject.Properties[$stretch.episode]) { $manifestEpisodes.($stretch.episode) } else { $null }
                 $pin = if ($stretch.PSObject.Properties['wav'] -and $null -ne $stretch.wav) { $stretch.wav } else { $null }
                 $episodeLength = (Get-Item -LiteralPath $source).Length
                 if ($episodePin -and $episodeLength -ne [long] $episodePin.bytes) {
@@ -278,20 +289,22 @@ try {
 
                 $length = (Get-Item -LiteralPath $target).Length
                 $fileHash = Get-FileSha256 $target
-                $pcmHash = Get-PcmSha256 $target
+                $pcmInfo = Get-PcmSha256 -Path $target -IncludeBytes
+                $pcmHash = $pcmInfo.Sha256
 
                 if (-not $pin) {
                     # A stretch without a `wav` block is one being added: cut it, and print what the
                     # manifest needs so the pin can be pasted in. Not a failure — it is how a pin is born.
                     Write-Host ("  {0,-28} {1,12:N0} B  UNPINNED — add to stretches.json:" -f $stretch.id, $length) -ForegroundColor Yellow
-                    Write-Host ('      "wav": {{ "bytes": {0}, "sha256": "{1}", "pcmBytes": {2}, "pcmSha256": "{3}" }}   (ffmpeg {4})' -f $length, $fileHash, ([long] $length - 44), $pcmHash, $version) -ForegroundColor Yellow
+                    Write-Host ('      "wav": {{ "bytes": {0}, "sha256": "{1}", "pcmBytes": {2}, "pcmSha256": "{3}" }}   (ffmpeg {4})' -f $length, $fileHash, $pcmInfo.Bytes, $pcmHash, $version) -ForegroundColor Yellow
                     $unpinned++
                 }
                 elseif ($fileHash -eq $pin.sha256 -and $length -eq [long] $pin.bytes) {
                     Write-Host ("  {0,-28} {1,12:N0} B  file and PCM match the pin" -f $stretch.id, $length) -ForegroundColor Gray
                 }
                 elseif ($pcmHash -eq $pin.pcmSha256) {
-                    Write-Host ("  {0,-28} {1,12:N0} B  PCM matches the pin; the file does not (header differs — ffmpeg {2} against pinned {3})" -f $stretch.id, $length, $version, $manifest.ffmpeg.version) -ForegroundColor Yellow
+                    $pinnedNote = if ($manifestFfmpegVersion) { " against pinned $manifestFfmpegVersion" } else { '' }
+                    Write-Host ("  {0,-28} {1,12:N0} B  PCM matches the pin; the file does not (header differs — ffmpeg {2}{3})" -f $stretch.id, $length, $version, $pinnedNote) -ForegroundColor Yellow
                 }
                 else {
                     Write-Host ("  {0,-28} {1,12:N0} B  DIFFERS: PCM {2} against pinned {3}. Do not measure against this file." -f $stretch.id, $length, $pcmHash, $pin.pcmSha256) -ForegroundColor Red

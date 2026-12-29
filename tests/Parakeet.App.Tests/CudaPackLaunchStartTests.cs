@@ -163,6 +163,22 @@ public class CudaPackLaunchStartTests
     }
 
     [Fact]
+    public void FailedStopPersistenceDoesNotPromiseThatSetupStaysOff()
+    {
+        var directory = TestTemp.NewDirectory("uindosill-cudapack-stop");
+        var settingsPath = Path.Combine(directory, "settings-parent");
+        File.WriteAllText(settingsPath, "blocks the settings folder");
+        var settings = new AppSettingsStore(Path.Combine(settingsPath, "settings.json"));
+        var viewModel = NewViewModel(settings, ComputeBackend.Cpu, ComputeBackend.Cuda);
+
+        viewModel.StopCudaPackInstallCommand.Execute(null);
+
+        Assert.False(settings.Load().CudaPackAutoInstallDeclined);
+        Assert.Contains("could not be saved", viewModel.CudaPackMessage, StringComparison.Ordinal);
+        Assert.Contains("may restart", viewModel.CudaPackMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheNoticeSaysNothingUntilALaunchHasStartedSomething()
     {
         // The strip above the tabs belongs to the self-started install alone. A viewmodel that

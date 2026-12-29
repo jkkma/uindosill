@@ -212,7 +212,7 @@ public class TidyTests
         Assert.True(row.HasTidy);
         Assert.Equal(row.Transcript, row.TidiedTranscript);
         Assert.DoesNotContain("Well,", row.TidiedTranscript, StringComparison.Ordinal);
-        Assert.Contains("kept as spoken because the rewrite changed or added words", row.Warning, StringComparison.Ordinal);
+        Assert.Contains("kept as spoken because the rewrite was refused", row.Warning, StringComparison.Ordinal);
         Assert.Equal(row.TidiedDocument!.Segments.Count(s => !s.IsEmpty), row.TidiedDocument.TidyRefusedSegments);
     }
 

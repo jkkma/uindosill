@@ -12,8 +12,6 @@ public static class WavWriter
     public static void WritePcm16(Stream stream, ReadOnlySpan<float> samples, int sampleRate, int channels = 1)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        ArgumentOutOfRangeException.ThrowIfLessThan(sampleRate, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
 
         // Header first and blocks after, the same shape as WriteFloat32 below and for its two
         // reasons: the header is also where an over-large payload is refused, which should
@@ -69,6 +67,7 @@ public static class WavWriter
 
     public static void WriteFile(string path, ReadOnlySpan<float> samples, int sampleRate, int channels = 1)
     {
+        ValidateFormat(sampleRate, channels);
         using var stream = File.Create(path);
         WritePcm16(stream, samples, sampleRate, channels);
     }
@@ -79,14 +78,25 @@ public static class WavWriter
     /// </summary>
     public static void WriteFloat32File(string path, ReadOnlySpan<float> samples, int sampleRate, int channels = 1)
     {
+        ValidateFormat(sampleRate, channels);
         using var stream = File.Create(path);
         WriteFloat32(stream, samples, sampleRate, channels);
+    }
+
+    // The reader's bounds also keep block alignment and bytes per second within the RIFF fields.
+    internal static void ValidateFormat(int sampleRate, int channels)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(sampleRate, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(sampleRate, 768_000);
+        ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(channels, 64);
     }
 
     /// <summary>The 44-byte canonical header for <paramref name="dataLength"/> bytes of samples to follow.</summary>
     internal static void WriteRiffHeader(
         Stream stream, long dataLength, int sampleRate, int channels, int bitsPerSample, int formatTag)
     {
+        ValidateFormat(sampleRate, channels);
         ThrowIfTooLargeForRiff(dataLength);
 
         var blockAlign = channels * bitsPerSample / 8;

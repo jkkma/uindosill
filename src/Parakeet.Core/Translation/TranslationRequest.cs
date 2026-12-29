@@ -67,8 +67,8 @@ public sealed record TranslationRequest
 
         for (var i = 0; i < segments.Count; i++)
         {
-            var context = new List<string>(options.ContextSegments);
             var first = Math.Max(0, i - options.ContextSegments);
+            var context = new List<string>(i - first);
             for (var j = first; j < i; j++)
             {
                 // Normalised the same way the source is. Context is text the model reads, so a

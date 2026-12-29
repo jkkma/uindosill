@@ -590,3 +590,15 @@ class ArmProcessTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Lab produced no result for arm-02", errors)
         self.assertIn("run without --no-build", errors)
+
+    def test_non_finite_min_available_ram_gib_is_rejected_cleanly(self):
+        model_path = Path(self.live[1])
+        for bad in ("inf", "-inf", "nan", "1e300"):
+            with self.subTest(value=bad):
+                code, errors, starts = self.run_lab(*self.live, f"--min-available-ram-gib={bad}")
+                self.assertEqual((code, starts), (2, 0))
+                self.assertIn("finite positive number", errors)
+                with self.assertRaises(ValueError):
+                    lab.evaluate_memory_preflight(
+                        [model_path], backend="Cpu", draft=False, min_available_ram_gib=float(bad)
+                    )

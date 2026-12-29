@@ -850,13 +850,12 @@ exit [ProbeWindow]::Run($ReadyFile, $CloseExitCode)
                     }
                 }
                 finally {
-                    if ($case.mode -eq 'get-process') {
-                        try {
-                            if (-not $started.HasExited) { $started.Kill($true); [void] $started.WaitForExit(5000) }
-                        }
-                        catch { }
-                        finally { $started.Dispose() }
+                    # Direct mode closes and disposes $started itself, unless the probe failed before that.
+                    try {
+                        if (-not $started.HasExited) { $started.Kill($true); [void] $started.WaitForExit(5000) }
                     }
+                    catch { }
+                    finally { $started.Dispose() }
                 }
             }
         }
@@ -1186,7 +1185,7 @@ $retiredModelText = 'Retired Parakeet speech weights sentinel preserved across u
 $previousDataRoot = $env:UINDOSILL_USER_DATA_DIR
 $uninstaller = $null
 $createdUserDataRoot = $false
-$downloadScratchDir = $null
+$downloadScratchDirs = [Collections.Generic.List[string]]::new()
 $plantedUserDataFiles = [Collections.Generic.List[string]]::new()
 $plantedUserDataSubdirs = [Collections.Generic.List[string]]::new()
 $appExe = Join-Path $installRoot 'Uindosill.exe'
@@ -1242,6 +1241,7 @@ try {
             $pin = $baselinePins[$channel]
             $scratchBase = Select-DownloadScratchRoot ([long] $pin.bytes)
             $downloadScratchDir = Join-Path $scratchBase ('uindosill-baseline-' + $channel + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            $downloadScratchDirs.Add($downloadScratchDir)
             $baselineInstaller = Join-Path $downloadScratchDir $pin.fileName
             $fixture = Initialize-MigrationUserData -DataRoot $userDataRoot -SentinelText $sentinelText -RetiredModelText $retiredModelText
             foreach ($knownFile in $fixture.sentinelPath, $fixture.settingsPath, $fixture.retiredModelPath) {
@@ -1258,10 +1258,10 @@ try {
             }
             finally {
                 # Delete each large baseline download right after install to preserve runner disk space.
-                if ($downloadScratchDir -and [IO.Directory]::Exists($downloadScratchDir)) {
+                # A file that is still in use here gets a second attempt when the run ends.
+                if ([IO.Directory]::Exists($downloadScratchDir)) {
                     Remove-Item -LiteralPath $downloadScratchDir -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                $downloadScratchDir = $null
             }
 
             $baselineVersionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($appExe)
@@ -1421,6 +1421,9 @@ try {
             Write-Host "v$baselineVersion -> $Version migration acceptance passed for '$channel' ($($expected.Count) files verified)."
         }
     }
+    elseif ($SkipMigration) {
+        Write-Host 'Skipping v1.0.3 migration downloads because of -SkipMigration.'
+    }
     else {
         Write-Host 'Skipping hosted-only v1.0.3 migration downloads on local/non-hosted run.'
     }
@@ -1444,16 +1447,27 @@ catch {
 }
 finally {
     Stop-LingeringInstalledApp $appExe
-    if ($downloadScratchDir -and [IO.Directory]::Exists($downloadScratchDir)) {
-        Remove-Item -LiteralPath $downloadScratchDir -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($directory in $downloadScratchDirs) {
+        if ([IO.Directory]::Exists($directory)) {
+            Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     $env:UINDOSILL_USER_DATA_DIR = $previousDataRoot
-    if ($createdUserDataRoot) {
-        # Never recursively delete %LOCALAPPDATA%\Uindosill; remove only files we planted and
-        # delete the directory only if it is completely empty.
-        Remove-SmokeUserDataFiles -DataRoot $userDataRoot `
-            -KnownFiles $plantedUserDataFiles.ToArray() `
-            -KnownSubdirs $plantedUserDataSubdirs.ToArray()
+    try {
+        if ($createdUserDataRoot) {
+            # Never recursively delete %LOCALAPPDATA%\Uindosill; remove only files we planted and
+            # delete the directory only if it is completely empty.
+            Remove-SmokeUserDataFiles -DataRoot $userDataRoot `
+                -KnownFiles $plantedUserDataFiles.ToArray() `
+                -KnownSubdirs $plantedUserDataSubdirs.ToArray()
+        }
     }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $outputPath -Encoding utf8
+    catch {
+        $report.passed = $false
+        $report['cleanupError'] = $_.Exception.Message
+        throw
+    }
+    finally {
+        $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $outputPath -Encoding utf8
+    }
 }

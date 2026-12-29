@@ -34,16 +34,30 @@ DOTNET_HOME=/opt/dotnet
 PWSH_HOME=/opt/powershell
 FEED=https://packages.microsoft.com/debian/12/prod
 
-if [ -x "$DOTNET_HOME/dotnet" ] && "$DOTNET_HOME/dotnet" --list-sdks 2>/dev/null | grep -q '^10\.0\.400 '; then
+need_sdk=true
+if [ -x "$DOTNET_HOME/dotnet" ] && "$DOTNET_HOME/dotnet" --list-sdks 2>/dev/null | grep '^10\.0\.400 ' >/dev/null; then
     echo "[setup] SDK 10.0.400 already present"
-else
-    echo "[setup] fetching the toolchain"
+    need_sdk=false
+fi
+
+need_pwsh=true
+if [ -x "$PWSH_HOME/pwsh" ] && pwsh_version=$("$PWSH_HOME/pwsh" --version 2>/dev/null) && [ "$pwsh_version" = 'PowerShell 7.6.4' ]; then
+    echo "[setup] PowerShell 7.6.4 already present"
+    need_pwsh=false
+fi
+
+if "$need_sdk" || "$need_pwsh"; then
+    echo "[setup] fetching missing toolchain packages"
     CACHE=$(mktemp -d)
     STAGE=$(mktemp -d)
     trap 'rm -rf "$CACHE" "$STAGE"' EXIT
 
     while read -r sha path; do
         [ -n "${sha:-}" ] || continue
+        case "$path" in
+            pool/main/p/powershell/*) "$need_pwsh" || continue ;;
+            *) "$need_sdk" || continue ;;
+        esac
         file="$CACHE/$(basename "$path")"
         curl -fsSL --retry 3 --retry-delay 2 --max-time 900 -o "$file" "$FEED/$path"
         actual=$(sha256sum "$file" | cut -d' ' -f1)
@@ -66,9 +80,11 @@ e42c102495d7f4813880a7c29fa02f1f58544e3a08099968c48858e218b1b6c8 pool/main/d/dot
 e5688e0569568d48051c49d3e93504cde47af709cdaaabd9a8892bc676b3bdf3 pool/main/p/powershell/powershell_7.6.4-1.deb_amd64.deb
 PACKAGES
 
-    mkdir -p "$DOTNET_HOME"
-    cp -a "$STAGE/usr/share/dotnet/." "$DOTNET_HOME/"
-    if [ -d "$STAGE/opt/microsoft/powershell/7" ]; then
+    if "$need_sdk"; then
+        mkdir -p "$DOTNET_HOME"
+        cp -a "$STAGE/usr/share/dotnet/." "$DOTNET_HOME/"
+    fi
+    if "$need_pwsh"; then
         mkdir -p "$PWSH_HOME"
         cp -a "$STAGE/opt/microsoft/powershell/7/." "$PWSH_HOME/"
         chmod +x "$PWSH_HOME/pwsh"
@@ -79,7 +95,7 @@ fi
 # profile script is what makes DOTNET_ROOT right for anything that looks it up rather than
 # resolving it from the executable's own path.
 ln -sf "$DOTNET_HOME/dotnet" /usr/local/bin/dotnet
-[ -x "$PWSH_HOME/pwsh" ] && ln -sf "$PWSH_HOME/pwsh" /usr/local/bin/pwsh
+ln -sf "$PWSH_HOME/pwsh" /usr/local/bin/pwsh
 
 cat > /etc/profile.d/dotnet.sh <<EOF
 export DOTNET_ROOT="$DOTNET_HOME"
@@ -108,4 +124,6 @@ for candidate in "$PWD" "$(git rev-parse --show-toplevel 2>/dev/null || true)"; 
     fi
 done
 
-echo "[setup] ready: $(dotnet --version), pwsh $(pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' 2>/dev/null || echo 'unavailable')"
+sdk_version=$("$DOTNET_HOME/dotnet" --version)
+pwsh_version=$("$PWSH_HOME/pwsh" -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')
+echo "[setup] ready: $sdk_version, pwsh $pwsh_version"

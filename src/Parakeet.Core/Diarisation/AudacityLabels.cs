@@ -119,6 +119,12 @@ public static class AudacityLabels
             throw new FormatException($"Audacity labels line {lineNumber}: {what} '{field}' is not a non-negative number of seconds.");
         }
 
+        // The double representation of the upper bound scales to one tick beyond the range.
+        if (value >= TimeSpan.MaxValue.TotalSeconds)
+        {
+            throw new FormatException($"Audacity labels line {lineNumber}: {what} '{field}' exceeds the supported time range.");
+        }
+
         return value;
     }
 }

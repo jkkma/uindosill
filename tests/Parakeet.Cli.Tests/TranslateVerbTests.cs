@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using Parakeet.Core.Models;
+using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
 
 namespace Parakeet.Cli.Tests;
@@ -99,8 +101,8 @@ public sealed class TranslateVerbTests
         var input = harness.Write("long.txt", "one two", "one two three four five six");
         await using var translator = new FakeTranscriptTranslator(new FakeTranslatorOptions { MaxSourceTokens = 4 });
 
-        var exit = await TranslateCommand.TranslateFilesAsync(
-            harness.Context, translator, [input], outputDirectory: null, id: null, CancellationToken.None);
+        var files = TranslateCommand.PlanFiles([input], outputDirectory: null, id: null, CancellationToken.None);
+        var exit = await TranslateCommand.TranslateFilesAsync(harness.Context, translator, files, CancellationToken.None);
 
         Assert.Equal(ExitCodes.RuntimeError, exit);
         var error = harness.Error.ToString();
@@ -123,8 +125,8 @@ public sealed class TranslateVerbTests
         var input = harness.Write("de.txt", lines);
         await using var translator = new FakeTranscriptTranslator(new FakeTranslatorOptions { DropDigits = true });
 
-        var exit = await TranslateCommand.TranslateFilesAsync(
-            harness.Context, translator, [input], outputDirectory: null, id: null, CancellationToken.None);
+        var files = TranslateCommand.PlanFiles([input], outputDirectory: null, id: null, CancellationToken.None);
+        var exit = await TranslateCommand.TranslateFilesAsync(harness.Context, translator, files, CancellationToken.None);
 
         Assert.Equal(ExitCodes.Success, exit);
         var error = harness.Error.ToString();
@@ -180,6 +182,105 @@ public sealed class TranslateVerbTests
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("would both be written to", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("out/es.en.txt")));
+    }
+
+    [Theory]
+    [InlineData("actual/target")]
+    [InlineData("aliasparent/target")]
+    [InlineData("aliaschild/../target")]
+    public async Task OutputThroughAnAliasedDirectoryCannotReplaceALaterInput(string linkTarget)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating Windows symbolic links can require elevated privileges.");
+        using var harness = new Harness();
+        var unrelated = harness.Write("early.txt", "Unrelated.");
+        var first = harness.Write("a.txt", "Hola.");
+        var later = harness.Write("actual/target/a.en.txt", "Adiós.");
+        var alias = harness.Path_("out");
+        Directory.CreateDirectory(harness.Path_("actual/child"));
+        Directory.CreateSymbolicLink(harness.Path_("aliasparent"), "actual");
+        Directory.CreateSymbolicLink(harness.Path_("aliaschild"), "actual/child");
+        Directory.CreateSymbolicLink(alias, linkTarget);
+
+        var exit = await harness.RunAsync("translate", "--fake", "--out", alias, unrelated, first, later);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("also an input", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Adiós.", Assert.Single(File.ReadAllLines(later)));
+        Assert.False(File.Exists(harness.Path_("actual/target/early.en.txt")));
+    }
+
+    [Fact]
+    public async Task ATranslationCannotReplaceTheTargetOfALaterInputLink()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating Windows symbolic links can require elevated privileges.");
+        using var harness = new Harness();
+        var first = harness.Write("a.txt", "Hola.");
+        var target = harness.Write("a.en.txt", "Adiós.");
+        var later = harness.Path_("b.txt");
+        File.CreateSymbolicLink(later, target);
+
+        var exit = await harness.RunAsync("translate", "--fake", first, later);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("also an input", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("Adiós.", Assert.Single(File.ReadAllLines(target)));
+    }
+
+    [Fact]
+    public async Task ReplacingAnExistingOutputLinkLeavesItsTargetIntact()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating Windows symbolic links can require elevated privileges.");
+        using var harness = new Harness();
+        var first = harness.Write("a.txt", "Hola.");
+        var later = harness.Write("b.txt", "Adiós.");
+        var output = harness.Path_("a.en.txt");
+        File.CreateSymbolicLink(output, later);
+
+        var exit = await harness.RunAsync("translate", "--fake", first, later);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Equal("Adiós.", Assert.Single(File.ReadAllLines(later)));
+        Assert.Equal("[en] Hola.", Assert.Single(File.ReadAllLines(output)));
+        Assert.Equal("[en] Adiós.", Assert.Single(File.ReadAllLines(harness.Path_("b.en.txt"))));
+    }
+
+    [Theory]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead)]
+    public async Task ReplacingAnExistingTranslationPreservesItsUnixPermissions(UnixFileMode mode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix file permissions are unavailable on Windows.");
+            return;
+        }
+
+        using var harness = new Harness();
+        var input = harness.Write("a.txt", "Hola.");
+        var output = harness.Write("a.en.txt", "Previous translation.");
+        File.SetUnixFileMode(output, mode);
+
+        var exit = await harness.RunAsync("translate", "--fake", input);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Equal("[en] Hola.", Assert.Single(File.ReadAllLines(output)));
+        Assert.Equal(mode, File.GetUnixFileMode(output));
+    }
+
+    [Fact]
+    public async Task ATranslatorThatReturnsTheSameNumberOfLinesInReverseOrderIsRefused()
+    {
+        using var harness = new Harness();
+        var input = harness.Write("a.txt", "Hola.", "Adiós.");
+        await using var translator = new ReversedTranslator();
+        var files = TranslateCommand.PlanFiles([input], outputDirectory: null, id: null, CancellationToken.None);
+
+        var exit = await TranslateCommand.TranslateFilesAsync(harness.Context, translator, files, CancellationToken.None);
+
+        Assert.Equal(ExitCodes.RuntimeError, exit);
+        Assert.Contains("line order or identity at line 1", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("a.en.txt")));
     }
 
     [Fact]
@@ -282,8 +383,10 @@ public sealed class TranslateVerbTests
         Assert.DoesNotContain("--context", help, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task ContextIsReportedAsIgnoredRatherThanSilentlyDoingNothing()
+    [Theory]
+    [InlineData("2")]
+    [InlineData("2147483647")]
+    public async Task ContextIsReportedAsIgnoredRatherThanSilentlyDoingNothing(string contextSegments)
     {
         // --context-segments has shipped since the seam landed, and no translator this product can
         // ship reads it. Saying so is the same shape as the diariser being told a speaker count it
@@ -295,14 +398,35 @@ public sealed class TranslateVerbTests
         var wav = Path.Combine(harness.Directory, "call.wav");
         Parakeet.Audio.WavWriter.WriteFile(wav, new float[16_000 * 2], 16_000);
 
-        var exit = await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", "2", wav);
+        var exit = await harness.RunAsync("transcribe", "--fake", "--translate", "--context-segments", contextSegments, wav);
 
         Assert.Equal(ExitCodes.Success, exit);
 
         var error = harness.Error.ToString();
-        Assert.Contains("--context-segments 2", error, StringComparison.Ordinal);
+        Assert.Contains($"--context-segments {contextSegments}", error, StringComparison.Ordinal);
         Assert.Contains("is ignored", error, StringComparison.Ordinal);
 
         Assert.NotNull(input);
+    }
+
+    private sealed class ReversedTranslator : ITranscriptTranslator
+    {
+        public TranslatorCapabilities Capabilities { get; } = new() { EngineName = "reversed", TargetToken = null };
+
+        public ValueTask LoadAsync(CancellationToken ct = default) => ValueTask.CompletedTask;
+
+        public async IAsyncEnumerable<TranscriptSegment> TranslateAsync(
+            IReadOnlyList<TranscriptSegment> segments, TranslationOptions options,
+            IProgress<TranscriptionProgress>? progress = null, [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.Yield();
+            for (var i = segments.Count - 1; i >= 0; i--)
+            {
+                ct.ThrowIfCancellationRequested();
+                yield return segments[i];
+            }
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

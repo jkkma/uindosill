@@ -70,12 +70,15 @@ internal static class DoctorCommand
             context.WriteLine($"  packages     {python.PackageRoot}");
             context.WriteLine($"  found        {python.SourceDescription}");
         }
+        else if (PythonRuntime.CanRun(out _))
+        {
+            context.WriteLine("  bundled Python archive found. First use will attempt to unpack it.");
+        }
         else
         {
-            // Not a failure of `doctor`: a machine with no bundle is a machine where two opt-ins are
-            // unavailable and everything else works, which is what this command exists to report.
-            context.WriteLine("  not available, so --translate and speaker labelling are not either:");
+            context.WriteLine("  Python is unavailable for --translate and pyannote speaker labelling.");
             context.WriteLine($"  {whyNot}");
+            context.WriteLine("  Native Nemotron speaker labelling does not require Python.");
         }
 
         context.WriteLine();
@@ -197,30 +200,36 @@ internal static class DoctorCommand
             start.ArgumentList.Add(nativeDirectory);
         }
 
+        ct.ThrowIfCancellationRequested();
         using var process = Process.Start(start);
         if (process is null)
         {
             return "skipped (could not start the probe process)";
         }
 
+        return await ReadProbeAsync(process, ProbeTimeout, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<string> ReadProbeAsync(Process process, TimeSpan probeTimeout, CancellationToken ct)
+    {
         // Both pipes must be drained CONCURRENTLY. Reading stdout to completion first deadlocks
         // the moment the child writes more to stderr than the pipe buffer holds (~4 KB on
         // Windows): the child blocks writing stderr, this process blocks reading stdout, and
         // neither moves again. A failing probe reports every path it tried, which is well past
         // that, so the failure path was the one that hung — the success path never did.
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
 
         // A probe that never answers must not take the diagnostic down with it. A tool whose job
         // is to explain why things are broken is the last place to hang without a message.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(ProbeTimeout);
+        timeout.CancelAfter(probeTimeout);
 
         try
         {
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             try
             {
@@ -231,7 +240,10 @@ internal static class DoctorCommand
                 // It exited between the timeout firing and the kill; nothing to do.
             }
 
-            return $"timed out after {ProbeTimeout.TotalSeconds:0} s and was killed";
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return $"timed out after {probeTimeout.TotalSeconds:0} s and was killed";
         }
 
         var stdout = await stdoutTask.ConfigureAwait(false);

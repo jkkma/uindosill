@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Parakeet.App.Services;
 using Parakeet.Core.Models;
+using Parakeet.Engine.Python;
 using Choice = Parakeet.App.Services.UninstallCleanup.Choice;
 
 namespace Parakeet.App.Tests;
@@ -27,6 +28,19 @@ public class UninstallCleanupTests
 
     internal static UninstallCleanup.Plan Inspect(string root, params UninstallCleanup.DownloadPin[] pins) =>
         Assert.IsType<UninstallCleanup.Plan>(UninstallCleanup.Inspect(root, root + "Desktop", pins));
+
+    [Fact]
+    public void InvalidCudaMetadataDoesNotSuppressSettingsCleanup()
+    {
+        var root = DataRoot();
+        var settings = Write(root, "settings.json", """{"checkForUpdatesOnLaunch":false}""");
+        var pins = UninstallCleanup.DownloadPins(() => CudaPackManifest.Parse("null"));
+
+        var plan = Assert.IsType<UninstallCleanup.Plan>(UninstallCleanup.Inspect(root, root + "Desktop", pins));
+
+        Assert.True(plan.Apply(Choice.Preferences));
+        Assert.False(File.Exists(settings));
+    }
 
     [Fact]
     public void OnlyCompleteMatchingDownloadsAreRemoved()

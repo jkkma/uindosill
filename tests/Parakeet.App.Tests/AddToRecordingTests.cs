@@ -22,7 +22,9 @@ internal sealed class FakeSubtitleMuxer : ISubtitleMuxer
     /// <summary>What the window handed it — which is where a renamed speaker has to show up.</summary>
     public string? Subtitles { get; private set; }
 
-    public string? Failure { get; set; }
+    public Exception? Failure { get; set; }
+
+    public string? SubtitlePath { get; private set; }
 
     public string? DescribeUnavailable() => IsAvailable ? null : Unavailable ?? "no muxer";
 
@@ -33,11 +35,12 @@ internal sealed class FakeSubtitleMuxer : ISubtitleMuxer
         CancellationToken cancellationToken = default)
     {
         Plan = plan;
+        SubtitlePath = subtitlePath;
         Subtitles = File.ReadAllText(subtitlePath);
 
         if (Failure is { } failure)
         {
-            throw new SubtitleMuxException(failure);
+            throw failure;
         }
 
         File.WriteAllText(plan.OutputPath, "muxed");
@@ -163,16 +166,23 @@ public class AddToRecordingTests
         Assert.Contains("Transcribe this recording first", vm.AddToRecordingNotice, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AFailureIsReportedInTheWindowRatherThanThrown()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailureIsReportedInTheWindowAndTheScratchFileIsRemoved(bool accessDenied)
     {
-        var muxer = new FakeSubtitleMuxer { Failure = "ffmpeg refused the audio codec." };
+        var failure = accessDenied
+            ? (Exception)new UnauthorizedAccessException("Cannot save in the media folder.")
+            : new SubtitleMuxException("ffmpeg refused the audio codec.");
+        var muxer = new FakeSubtitleMuxer { Failure = failure };
         var (vm, job, _) = Create(muxer);
         Select(vm, "srt");
 
         await vm.AddToRecordingCommand.ExecuteAsync(null);
 
-        Assert.Equal("ffmpeg refused the audio codec.", vm.AddToRecordingNotice);
+        Assert.Equal(failure.Message, vm.AddToRecordingNotice);
+        Assert.NotNull(muxer.SubtitlePath);
+        Assert.False(File.Exists(muxer.SubtitlePath));
         Assert.Empty(job.OutputFiles);
     }
 

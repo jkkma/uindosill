@@ -94,14 +94,16 @@ def licence_label(meta: email.message.Message) -> str:
     why a classifier-only row reads `Apache Software License` and not `Apache-2.0`.
     """
     expression = meta.get("License-Expression")
-    if expression:
+    if expression and expression.strip():
         return expression.strip()
 
     legacy = meta.get("License")
     if legacy:
-        first = legacy.strip().splitlines()[0].strip()
-        if first and len(first) <= 60:
-            return first
+        lines = legacy.strip().splitlines()
+        if lines:
+            first = lines[0].strip()
+            if first and len(first) <= 60:
+                return first
 
     classifiers = [c for c in meta.get_all("Classifier", []) if c.startswith("License ::")]
     if classifiers:
@@ -298,8 +300,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--bundle",
-        type=Path,
-        default=Path(os.environ.get("UINDOSILL_PYTHON_BUNDLE", "")) or None,
+        default=os.environ.get("UINDOSILL_PYTHON_BUNDLE") or None,
         help="an assembled bundle (or set UINDOSILL_PYTHON_BUNDLE)",
     )
     parser.add_argument(
@@ -309,20 +310,21 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if not args.bundle:
+    if not args.bundle or not str(args.bundle).strip():
         sys.exit(
             "error: no bundle given. Pass --bundle <dir>, or set UINDOSILL_PYTHON_BUNDLE. "
             "A bundle is what scripts/bundle-python.ps1 produces, or an installed copy at "
             "%LOCALAPPDATA%\\Uindosill\\python."
         )
 
-    rows, problems = collect(args.bundle)
+    bundle = Path(args.bundle)
+    rows, problems = collect(bundle)
 
     for problem in problems:
         print(f"::error::{problem}")
 
     current, ending = read_notice()
-    section = render(rows, args.bundle)
+    section = render(rows, bundle)
     updated = splice(section, current)
 
     if args.check:

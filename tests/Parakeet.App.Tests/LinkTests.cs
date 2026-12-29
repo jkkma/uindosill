@@ -177,12 +177,8 @@ public class LinkTests
             var refused = await Assert.ThrowsAsync<MediaFetchException>(
                 () => fetcher.FetchAudioAsync(bad, root));
 
-            // Either the scheme check or the missing-tools check answers first depending on what
-            // this machine has vendored; both are refusals, and neither starts a process.
-            Assert.True(
-                refused.Message.Contains("http", StringComparison.OrdinalIgnoreCase)
-                || refused.Message.Contains("cannot open links", StringComparison.Ordinal),
-                $"unexpected refusal: {refused.Message}");
+            Assert.Equal("That is not a http or https link.", refused.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(root));
         }
     }
 

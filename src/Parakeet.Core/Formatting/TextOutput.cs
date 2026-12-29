@@ -36,13 +36,34 @@ public static class TextOutput
         // The directory keeps the final move on one volume. A unique, exclusively created file
         // also keeps an unrelated output.txt.tmp (or another writer's staging file) intact.
         var staging = Path.Combine(Path.GetDirectoryName(path) ?? ".", $".uindosill-{Guid.NewGuid():N}.tmp");
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous,
+        };
+        if (overwrite && !OperatingSystem.IsWindows())
+        {
+            var existing = new FileInfo(path);
+            if (existing.Exists && (existing.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0)
+            {
+                options.UnixCreateMode = existing.UnixFileMode;
+            }
+        }
+
         var ownsStaging = false;
         try
         {
-            await using (var stream = new FileStream(
-                staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+            await using (var stream = new FileStream(staging, options))
             {
                 ownsStaging = true;
+                if (!OperatingSystem.IsWindows() && options.UnixCreateMode is { } existingMode)
+                {
+                    // Creation applied the process umask. Restore the exact mode before writing.
+                    File.SetUnixFileMode(stream.SafeFileHandle, existingMode);
+                }
+
                 await using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
                 await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
                 await writer.FlushAsync(ct).ConfigureAwait(false);

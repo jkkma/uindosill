@@ -161,8 +161,7 @@ internal static class SpeechDetectorFactory
             0 => throw new CliUsageException("The model catalogue has no speech-detection model."),
             1 => context.Catalog.VoiceActivityModels[0],
             _ => throw new CliUsageException(
-                "The catalogue has more than one speech-detection model; this build takes the first it is " +
-                "given and nothing tells it which. Candidates: " +
+                "The catalogue has more than one speech-detection model and this build cannot select between them. Candidates: " +
                 string.Join(", ", context.Catalog.VoiceActivityModels.Select(m => m.Id))),
         };
 

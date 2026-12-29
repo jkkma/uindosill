@@ -66,7 +66,8 @@ param(
     # The native/ root to unpack into. The drop lands under <root>/win-x64/llm/<backend>/.
     [string] $NativeRoot,
 
-    # Overwrite files already present in the backend directory instead of refusing on a mismatch.
+    # Overwrite files already present in the backend directory, and remove libraries and programs that
+    # the pinned release does not carry, instead of refusing on a mismatch.
     [switch] $Force
 )
 
@@ -209,9 +210,9 @@ function Resolve-Pinned {
     return (Get-Item -LiteralPath $target).FullName
 }
 
-# Extracts the server set — llama-server.exe and every DLL — flat into $Target. Existing files:
-# kept when their size matches the entry, replaced with -Force, otherwise collected and thrown at
-# the end, never skipped in silence.
+# Extracts the server set — llama-server.exe and every DLL — flat into $Target, and returns the names
+# in it. Existing files: kept when their content matches the entry, replaced with -Force, otherwise
+# collected and thrown at the end, never skipped in silence.
 function Expand-ServerSet {
     param([string] $Path, [string] $Target, [switch] $Overwrite)
 
@@ -221,6 +222,7 @@ function Expand-ServerSet {
     $kept = 0
     $pruned = 0
     $collisions = @()
+    $names = @()
 
     try {
         foreach ($entry in $zip.Entries) {
@@ -232,10 +234,18 @@ function Expand-ServerSet {
                 continue
             }
 
+            $names += $entry.Name
             $out = Join-Path $Target $entry.Name
             if ((Test-Path -LiteralPath $out) -and -not $Overwrite) {
                 $existing = Get-Item -LiteralPath $out
+                $same = $false
                 if ($existing.Length -eq $entry.Length) {
+                    # Two builds of one DLL can be the same size.
+                    $content = $entry.Open()
+                    try { $same = (Get-FileHash -InputStream $content -Algorithm SHA256).Hash -eq (Get-Sha256 -Path $out) }
+                    finally { $content.Dispose() }
+                }
+                if ($same) {
                     $kept++
                     continue
                 }
@@ -251,13 +261,14 @@ function Expand-ServerSet {
         $zip.Dispose()
     }
 
-    Write-Host ("{0,-14} {1} written, {2} already present and the same size, {3} pruned (lab tools)" -f `
+    Write-Host ("{0,-14} {1} written, {2} already present and identical, {3} pruned (lab tools)" -f `
         'extracted', $written, $kept, $pruned)
 
     if ($collisions.Count -gt 0) {
-        throw ("Files already in {0} differ in size from the archive, and were not touched:`n{1}`n" +
+        throw ("Files already in {0} differ from the archive, and were not touched:`n{1}`n" +
                "Re-run with -Force to replace them with the pinned release's.") -f $Target, ($collisions -join "`n")
     }
+    return $names
 }
 
 # Presence, not lengths: the archive digest already pins every inner byte. What this proves is
@@ -303,9 +314,17 @@ try {
 
         Write-Heading "$backend — unpacking into native/$rid/llm/$backend"
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
-        foreach ($archive in $pin.Archives) {
+        $names = @(foreach ($archive in $pin.Archives) {
             Expand-ServerSet -Path $archive.Path -Target $destination -Overwrite:$Force
+        })
+        # The build publishes every library and program in here, so one left by an earlier release ships.
+        $stale = @(Get-ChildItem -LiteralPath $destination -File -Force |
+            Where-Object { $_.Extension -in '.dll', '.exe' -and $_.Name -notin $names })
+        if ($stale -and -not $Force) {
+            throw ("{0} holds files that llama.cpp {1} does not carry: {2}. " +
+                   "Re-run with -Force to remove them.") -f $destination, $release, ($stale.Name -join ', ')
         }
+        $stale | Remove-Item -Force
         Copy-Item -LiteralPath $licencePath -Destination (Join-Path $destination 'LICENSE') -Force
 
         Write-Heading "$backend — what is in native/$rid/llm/$backend"

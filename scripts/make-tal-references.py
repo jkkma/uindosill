@@ -85,6 +85,34 @@ def sanitise(speaker: str) -> str:
     return collapsed or "UNKNOWN"
 
 
+def build_speaker_map(speakers) -> dict[str, str]:
+    """Map distinct raw speaker labels to unique, deterministic RTTM-safe labels."""
+    distinct = sorted(set(speakers))
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+
+    # Preserve labels that are already RTTM-safe unchanged before disambiguating collisions.
+    for raw in distinct:
+        base = sanitise(raw)
+        if raw == base and base not in used:
+            mapping[raw] = base
+            used.add(base)
+
+    for raw in distinct:
+        if raw in mapping:
+            continue
+        base = sanitise(raw)
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}__{suffix}"
+            suffix += 1
+        mapping[raw] = candidate
+        used.add(candidate)
+
+    return mapping
+
+
 def slice_id(episode: str, index: int) -> str:
     """`ep-441-a`, `ep-441-b`, … as the dev manifest names its stretches, then `-aa` past 26."""
     if index < 26:
@@ -286,8 +314,15 @@ def describe(run: list[dict]) -> dict:
     }
 
 
-def write_rttm(run: list[dict], file_id: str, onset: float, path: Path) -> None:
+def write_rttm(
+    run: list[dict],
+    file_id: str,
+    onset: float,
+    path: Path,
+    speaker_map: dict[str, str] | None = None,
+) -> None:
     """Times rebased to the cut. A reference on the episode's clock scores a cut file as noise."""
+    labels = speaker_map if speaker_map is not None else build_speaker_map(t["speaker"] for t in run)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         for turn in run:
@@ -295,7 +330,7 @@ def write_rttm(run: list[dict], file_id: str, onset: float, path: Path) -> None:
                 file_id=file_id,
                 start=max(0.0, turn["start"] - onset),
                 duration=turn["end"] - turn["start"],
-                speaker=sanitise(turn["speaker"]),
+                speaker=labels[turn["speaker"]],
             ))
 
 
@@ -347,16 +382,16 @@ def main(argv: list[str] | None = None) -> int:
         for key in totals:
             totals[key] += stats[key]
 
-        for turn in turns:
-            safe = sanitise(turn["speaker"])
-            if safe != turn["speaker"]:
-                renamed[turn["speaker"]] = safe
+        speaker_map = build_speaker_map(t["speaker"] for t in turns)
+        for raw, safe in speaker_map.items():
+            if safe != raw:
+                renamed[raw] = safe
 
         cast = {t["speaker"] for t in turns}
         kept = 0
 
         if args.whole_episode and turns:
-            write_rttm(turns, episode, 0.0, out / "rttm-episodes" / f"{episode}.rttm")
+            write_rttm(turns, episode, 0.0, out / "rttm-episodes" / f"{episode}.rttm", speaker_map)
 
         for run in carve(turns, args.slice_by, args.max_speakers, args.max_gap):
             facts = describe(run)
@@ -370,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
 
             identifier = slice_id(episode, kept)
             kept += 1
-            write_rttm(run, identifier, facts["onset"], out / "rttm" / f"{identifier}.rttm")
+            write_rttm(run, identifier, facts["onset"], out / "rttm" / f"{identifier}.rttm", speaker_map)
 
             stretches.append({
                 "id": identifier,
@@ -382,12 +417,12 @@ def main(argv: list[str] | None = None) -> int:
                 "reference": f"rttm/{identifier}.rttm",
                 "act": facts["act"],
                 "actTitle": facts["actTitle"],
-                "speakers": [sanitise(s) for s in facts["speakers"]],
-                "roles": {sanitise(k): v for k, v in sorted(facts["roles"].items()) if v},
+                "speakers": [speaker_map[s] for s in facts["speakers"]],
+                "roles": {speaker_map[k]: v for k, v in sorted(facts["roles"].items()) if v},
                 "turns": facts["turns"],
                 "speechSeconds": round(facts["speechSeconds"], 3),
                 "apparentOverlapSeconds": round(facts["apparentOverlapSeconds"], 3),
-                "shares": {sanitise(k): round(v, 1) for k, v in sorted(
+                "shares": {speaker_map[k]: round(v, 1) for k, v in sorted(
                     facts["shares"].items(), key=lambda kv: -kv[1])},
                 "why": (f"{len(facts['speakers'])} reference voices over {duration / 60:.1f} min, "
                         f"{facts['turns']} turns, "

@@ -221,6 +221,25 @@ public sealed class HandoffWavTests
         }
     }
 
+    private sealed class FailingProgress : IProgress<Parakeet.Core.Transcription.TranscriptionProgress>
+    {
+        public void Report(Parakeet.Core.Transcription.TranscriptionProgress value) =>
+            throw new InvalidOperationException("consumer failed");
+    }
+
+    [Fact]
+    public async Task AConsumerFaultStopsTheProducerAndSurvivesQueueCleanup()
+    {
+        var directory = TestTemp.NewDirectory("uindosill-staging-fault");
+        await using var audio = new BlocksThen(200, () => Assert.Fail("producer continued after the consumer failed"));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SidecarSpeakerLabeller.WriteResampledWavAsync(audio, CancellationToken.None, new FailingProgress(), directory)
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal("consumer failed", failure.Message);
+        Assert.Empty(Directory.EnumerateFiles(directory));
+    }
+
     /// <summary>A 16 kHz source that hands over blocks one at a time and then does something else.</summary>
     private sealed class BlocksThen(int blocks, Action atTheEnd) : Parakeet.Core.Audio.IAudioSource
     {

@@ -94,6 +94,29 @@ public sealed class CudaPackInstaller
     /// </remarks>
     public const string PartsDirectoryName = "python-cuda.parts";
 
+    /// <summary>Independent CPU bundle pin, even before the first Python unpack.</summary>
+    public static string BundledTorchVersion
+    {
+        get
+        {
+            const string prefix = "torch==";
+            using var stream = typeof(CudaPackInstaller).Assembly.GetManifestResourceStream(
+                "Parakeet.Engine.Python.requirements-bundle.txt")
+                ?? throw new CudaPackException("The bundled Python requirements are missing.");
+            using var reader = new StreamReader(stream);
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.StartsWith(prefix, StringComparison.Ordinal)
+                    && Version.TryParse(line[prefix.Length..].Trim(), out var version))
+                {
+                    return version.ToString();
+                }
+            }
+
+            throw new CudaPackException("The bundled Python requirements do not pin a torch version.");
+        }
+    }
+
     private readonly IModelStore _store;
     private readonly ModelInstaller _installer;
 
@@ -164,18 +187,19 @@ public sealed class CudaPackInstaller
             return destination;
         }
 
+        using var lease = PythonBundleInstaller.AcquireStaging(
+            destinationRoot, PythonRuntime.CudaPackDirectoryName, out var staging);
+        if (PythonRuntime.IsCudaPackHealthy(destination))
+        {
+            return destination;
+        }
+
         // ---- The parts, fetched by the machinery that already knows how to resume one.
         var descriptor = manifest.AsDescriptor();
         await _installer.InstallAsync(
             descriptor,
             new ModelInstallOptions { AllowUnverified = allowUnverified },
-            new Progress<ModelInstallProgress>(p => progress?.Report(new CudaPackProgress
-            {
-                Phase = CudaPackPhase.Downloading,
-                BytesCompleted = p.BytesCompleted,
-                TotalBytes = p.TotalBytes ?? manifest.TotalDownloadBytes,
-                Download = p,
-            })),
+            progress is null ? null : new DownloadProgress(progress, manifest.TotalDownloadBytes),
             ct).ConfigureAwait(false);
 
         var partsDirectory = _store.PathFor(descriptor);
@@ -185,7 +209,17 @@ public sealed class CudaPackInstaller
         {
             await AssembleAsync(manifest, partsDirectory, archive, progress, ct).ConfigureAwait(false);
             await VerifyAsync(manifest, archive, progress, ct).ConfigureAwait(false);
-            Unpack(manifest, archive, destinationRoot, destination, progress, ct);
+            Unpack(manifest, archive, staging, destination, progress, ct);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new CudaPackException(
+                $"Access denied while installing the CUDA pack. Check permissions for {destinationRoot} and retry.",
+                exception);
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new CudaPackException($"The CUDA pack is not a readable ZIP archive: {exception.Message}", exception);
         }
         finally
         {
@@ -198,6 +232,20 @@ public sealed class CudaPackInstaller
         TryDeleteDirectory(partsDirectory);
 
         return destination;
+    }
+
+    // Only the outer progress object should dispatch. Posting twice can deliver a download
+    // report after assembly or even after the installation has finished.
+    private sealed class DownloadProgress(IProgress<CudaPackProgress> progress, long total)
+        : IProgress<ModelInstallProgress>
+    {
+        public void Report(ModelInstallProgress value) => progress.Report(new CudaPackProgress
+        {
+            Phase = CudaPackPhase.Downloading,
+            BytesCompleted = value.BytesCompleted,
+            TotalBytes = value.TotalBytes ?? total,
+            Download = value,
+        });
     }
 
     private static async Task AssembleAsync(
@@ -285,7 +333,7 @@ public sealed class CudaPackInstaller
     private static void Unpack(
         CudaPackManifest manifest,
         string archive,
-        string destinationRoot,
+        string staging,
         string destination,
         IProgress<CudaPackProgress>? progress,
         CancellationToken ct)
@@ -296,9 +344,6 @@ public sealed class CudaPackInstaller
             TotalBytes = manifest.UnpackedBytes,
         });
 
-        var staging = Path.Combine(
-            destinationRoot, PythonRuntime.CudaPackDirectoryName + ".staging");
-        TryDeleteDirectory(staging);
         Directory.CreateDirectory(staging);
 
         try

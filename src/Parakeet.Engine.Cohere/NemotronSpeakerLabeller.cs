@@ -200,7 +200,7 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
                 progress?.Report(new TranscriptionProgress
                 {
                     Stage = TranscriptionStage.LabellingSpeakers,
-                    Processed = TimeSpan.FromSeconds(sampleCount / (double)InputRate),
+                    Processed = AudioMath.SamplesToTime(sampleCount, InputRate),
                     Total = audio.Duration,
                 });
             }
@@ -213,7 +213,7 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
             var status = transcribe_diarize_stream_flush(session);
             ct.ThrowIfCancellationRequested();
             CheckDiarize(status, "finish diarization");
-            return ReadTurns(session, TimeSpan.FromSeconds(sampleCount / (double)InputRate), Capabilities.MaxSpeakers!.Value);
+            return ReadTurns(session, AudioMath.SamplesToTime(sampleCount, InputRate), Capabilities.MaxSpeakers!.Value);
         }
         finally
         {

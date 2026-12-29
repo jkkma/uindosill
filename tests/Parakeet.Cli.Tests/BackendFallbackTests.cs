@@ -1,4 +1,6 @@
 using Parakeet.Core.Audio;
+using Parakeet.Core.Diarisation;
+using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.Cli.Tests;
@@ -45,6 +47,43 @@ public class BackendFallbackTests
 
         Assert.Null(await TranscribeCommand.LoadAndDescribeBackendAsync(
             engine, ComputeBackend.Cuda, wasNamed: true, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AFailedLoadDoesNotSuppressTheFallbackOnTheNextFile()
+    {
+        await using var engine = new StubEngine(ComputeBackend.Cuda, ComputeBackend.Cpu, failFirstLoad: true);
+        using var error = new StringWriter();
+        var context = new CliContext
+        {
+            Out = TextWriter.Null,
+            Error = error,
+            Store = new LocalModelStore(TestTemp.NewDirectory("backend-fallback")),
+            Catalog = ModelCatalog.Default,
+        };
+        var load = TranscribeCommand.CreateEngineLoader(context, engine, ComputeBackend.Cuda, wasNamed: true, usingFake: false);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => load(CancellationToken.None).AsTask());
+        Assert.Empty(error.ToString());
+        await load(CancellationToken.None);
+        await load(CancellationToken.None);
+
+        Assert.Contains("fell back to cpu", Assert.Single(error.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DiarisationFallbackNamesBothTheSegmentationAndEmbeddingBackends()
+    {
+        var message = LabellerFactory.DescribeProviderFallback("--speaker-backend", ["cuda could not load"], new SpeakerLabellerCapabilities
+        {
+            EngineName = "test",
+            Backend = ComputeBackend.Cpu,
+            EmbeddingBackend = "onnx:webgpu",
+        });
+
+        Assert.Contains("cuda could not load", message, StringComparison.Ordinal);
+        Assert.Contains("segmentation uses cpu", message, StringComparison.Ordinal);
+        Assert.Contains("speaker embedding uses onnx:webgpu", message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,7 +150,7 @@ public class BackendFallbackTests
     /// An engine whose reported backend changes at load, which is the one behaviour of the real
     /// one that this check depends on.
     /// </summary>
-    private sealed class StubEngine(ComputeBackend requested, ComputeBackend afterLoad) : ITranscriptionEngine
+    private sealed class StubEngine(ComputeBackend requested, ComputeBackend afterLoad, bool failFirstLoad = false) : ITranscriptionEngine
     {
         public int LoadCount { get; private set; }
 
@@ -125,6 +164,11 @@ public class BackendFallbackTests
         public ValueTask LoadAsync(CancellationToken ct = default)
         {
             LoadCount++;
+            if (failFirstLoad && LoadCount == 1)
+            {
+                throw new InvalidOperationException("The first model load failed.");
+            }
+
             Capabilities = Capabilities with { Backend = afterLoad };
             return ValueTask.CompletedTask;
         }

@@ -112,11 +112,6 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
 
-        if (BundledTools.YtDlpPath is not { } ytDlp || BundledTools.DenoPath is not { } deno)
-        {
-            throw new MediaFetchException(DescribeUnavailable() ?? "Uindosill cannot open links.");
-        }
-
         // http and https only. Not defensive tidiness: yt-dlp accepts local paths and other
         // schemes, and this is the one place a string that arrived from the clipboard turns into
         // an argument to a process.
@@ -126,10 +121,24 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
             throw new MediaFetchException("That is not a http or https link.");
         }
 
+        if (BundledTools.YtDlpPath is not { } ytDlp || BundledTools.DenoPath is not { } deno)
+        {
+            throw new MediaFetchException(DescribeUnavailable() ?? "Uindosill cannot open links.");
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
         // A directory of its own per fetch, which is what makes finding the result a directory
         // listing rather than a parse of yt-dlp's output interleaved with its own progress.
         var into = Path.Combine(root, "url-" + Guid.NewGuid().ToString("N")[..12]);
-        Directory.CreateDirectory(into);
+        try
+        {
+            Directory.CreateDirectory(into);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new MediaFetchException($"Could not create a download directory: {ex.Message}", ex);
+        }
 
         progress?.Report(new UrlFetchProgress(null, "Reading the link"));
 
@@ -218,10 +227,14 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
 
         try
         {
-            process.Start();
+            if (!process.Start())
+            {
+                throw new InvalidOperationException("No downloader process was started.");
+            }
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
+            TryDelete(into);
             throw new MediaFetchException($"Could not start yt-dlp: {ex.Message}", ex);
         }
 
@@ -255,11 +268,20 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
 
         // Whatever landed, minus yt-dlp's own partial files. There is exactly one on a successful
         // single-video run; the ordering is a backstop rather than an expectation.
-        var produced = new DirectoryInfo(into).GetFiles()
-            .Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
-                     && !f.Name.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(f => f.Length)
-            .FirstOrDefault();
+        FileInfo? produced;
+        try
+        {
+            produced = new DirectoryInfo(into).GetFiles()
+                .Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+                         && !f.Name.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(f => f.Length)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            TryDelete(into);
+            throw new MediaFetchException($"Could not read the downloaded audio: {ex.Message}", ex);
+        }
 
         if (produced is null)
         {

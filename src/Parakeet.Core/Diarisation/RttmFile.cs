@@ -90,7 +90,7 @@ public static class RttmFile
             // Each finite half fits a TimeSpan, but their sum is the turn's end and must too:
             // past the range the tick conversion saturates rather than throwing, and a saturated
             // end makes the turn's extent absurd with nothing said. Same rule as ParseSeconds.
-            if (onset + duration > TimeSpan.MaxValue.TotalSeconds)
+            if (onset + duration >= TimeSpan.MaxValue.TotalSeconds)
             {
                 throw new FormatException(
                     $"RTTM line {lineNumber}: onset plus duration ({fields[3]} + {fields[4]}) is farther into a " +
@@ -164,7 +164,7 @@ public static class RttmFile
         // one-turn-quietly-missing failure the byte-order-mark handling above exists to prevent,
         // and an onset with an exponent typo in it earns the same answer as one that does not
         // parse: the read stops. Small negative onsets stay tolerated, as they always were.
-        if (value > TimeSpan.MaxValue.TotalSeconds || value < TimeSpan.MinValue.TotalSeconds)
+        if (value >= TimeSpan.MaxValue.TotalSeconds || value < TimeSpan.MinValue.TotalSeconds)
         {
             throw new FormatException(
                 $"RTTM line {lineNumber}: {what} '{field}' is farther into a recording than a time can represent.");
@@ -212,6 +212,11 @@ public static class RttmFile
         foreach (var turn in turns.OrderBy(t => t.Start).ThenBy(t => t.End).ThenBy(t => t.Speaker, StringComparer.Ordinal))
         {
             turn.Validate();
+            if (turn.Speaker == NotApplicable)
+            {
+                throw new ArgumentException($"Speaker label '{NotApplicable}' is reserved for a missing value in RTTM.", nameof(turns));
+            }
+
             if (turn.Speaker.Any(char.IsWhiteSpace))
             {
                 throw new ArgumentException(
@@ -219,12 +224,21 @@ public static class RttmFile
                     "Rename the speaker (underscores are the convention).");
             }
 
+            var onset = RoundedSeconds(turn.Start.Ticks);
+            var duration = RoundedSeconds((decimal)turn.End.Ticks - turn.Start.Ticks);
+            if (onset < (decimal)long.MinValue / TimeSpan.TicksPerSecond
+                || duration > (decimal)long.MaxValue / TimeSpan.TicksPerSecond
+                || onset + duration > (decimal)long.MaxValue / TimeSpan.TicksPerSecond)
+            {
+                throw new ArgumentException("A speaker turn exceeds the supported time range when written as RTTM.", nameof(turns));
+            }
+
             builder.Append("SPEAKER ")
                    .Append(fileId)
                    .Append(" 1 ")
-                   .Append(Seconds(turn.Start))
+                   .Append(onset.ToString("0.000", CultureInfo.InvariantCulture))
                    .Append(' ')
-                   .Append(Seconds(turn.Duration))
+                   .Append(duration.ToString("0.000", CultureInfo.InvariantCulture))
                    .Append(' ').Append(NotApplicable)
                    .Append(' ').Append(NotApplicable)
                    .Append(' ').Append(turn.Speaker)
@@ -236,6 +250,6 @@ public static class RttmFile
         return builder.ToString();
     }
 
-    private static string Seconds(TimeSpan value) =>
-        Math.Round((decimal)value.TotalSeconds, 3, MidpointRounding.AwayFromZero).ToString("0.000", CultureInfo.InvariantCulture);
+    private static decimal RoundedSeconds(decimal ticks) =>
+        Math.Round(ticks / TimeSpan.TicksPerSecond, 3, MidpointRounding.AwayFromZero);
 }

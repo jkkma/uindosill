@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
 using Parakeet.Core.Models;
 using Parakeet.Engine.Python;
 
@@ -14,8 +16,30 @@ namespace Parakeet.Engine.Python.Tests;
 /// fixture if it had. What is here is everything that decides whether that download should start,
 /// because those are the decisions a user cannot see being made.
 /// </remarks>
-public class CudaPackTests
+public class CudaPackTests : IDisposable
 {
+    private sealed class PackHandler : HttpMessageHandler
+    {
+        public byte[]? Archive { get; set; }
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = new ByteArrayContent(Archive ?? throw new InvalidOperationException("Unexpected download.")),
+            });
+        }
+    }
+
+    private readonly PackHandler _handler = new();
+    private readonly HttpClient _http;
+
+    public CudaPackTests() => _http = new HttpClient(_handler);
+
+    public void Dispose() => _http.Dispose();
+
     private const string Minimal = """
         {
           "archiveName": "pack.zip",
@@ -56,7 +80,7 @@ public class CudaPackTests
         // 8,149-sentence gate does not describe, and nothing downstream would notice.
         var manifest = CudaPackManifest.Shipped;
 
-        Assert.Equal("2.13.0", manifest.TorchVersionWithoutBuild);
+        Assert.Equal(CudaPackInstaller.BundledTorchVersion, manifest.TorchVersionWithoutBuild);
         Assert.Contains("+cu", manifest.TorchVersion, StringComparison.Ordinal);
     }
 
@@ -113,6 +137,18 @@ public class CudaPackTests
         Assert.Contains("no parts", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("\"parts\": [", "\"parts\": null, \"unused\": [")]
+    [InlineData("\"parts\": [", "\"parts\": [null,")]
+    [InlineData("\"2.13.0+cu130\"", "null")]
+    [InlineData("pack.zip.001", "../part")]
+    [InlineData("pack.zip.001", "pack.zip.002")]
+    [InlineData("200", "9223372036854775807")]
+    public void AnInvalidManifestCannotReachTheInstallOrTheSizeDisplay(string key, string value)
+    {
+        Assert.Throws<PythonSidecarException>(() => CudaPackManifest.Parse(Minimal.Replace(key, value)));
+    }
+
     [Fact]
     public void TheDescriptorCarriesOnePinnedFilePerPart()
     {
@@ -140,24 +176,25 @@ public class CudaPackTests
 
     // ---- The two refusals, both before any network -------------------------------------------
 
-    private static CudaPackInstaller NewInstaller(out string root)
+    private CudaPackInstaller NewInstaller(out string root)
     {
         root = TestTemp.NewDirectory("uindosill-packroot");
         var store = new LocalModelStore(Path.Combine(root, "store"));
-        return new CudaPackInstaller(store, new ModelInstaller(store));
+        return new CudaPackInstaller(store, new ModelInstaller(store, _http));
     }
 
     [Fact]
     public async Task APackWhoseTorchDiffersFromTheBundlesPinIsRefused()
     {
         var installer = NewInstaller(out var root);
-        var manifest = CudaPackManifest.Parse(Minimal);   // torch 2.13.0+cu130
+        var manifest = CudaPackManifest.Parse(Minimal) with { TorchVersion = "9.9.9+cu130" };
 
         var exception = await Assert.ThrowsAsync<CudaPackException>(
-            () => installer.InstallAsync(manifest, root, expectedTorchVersion: "2.14.0"));
+            () => installer.InstallAsync(manifest, root, CudaPackInstaller.BundledTorchVersion));
 
-        Assert.Contains("2.13.0+cu130", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("2.14.0", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("9.9.9+cu130", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(CudaPackInstaller.BundledTorchVersion, exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, _handler.Requests);
         Assert.False(Directory.Exists(Path.Combine(root, PythonRuntime.CudaPackDirectoryName)));
     }
 
@@ -172,6 +209,7 @@ public class CudaPackTests
             () => installer.InstallAsync(manifest, root, "2.13.0"));
 
         Assert.Contains("verify", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, _handler.Requests);
     }
 
     [Fact]
@@ -187,13 +225,12 @@ public class CudaPackTests
             () => installer.InstallAsync(manifest, root, "9.9.9"));
 
         Assert.Contains("9.9.9", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, _handler.Requests);
     }
 
     [Fact]
     public async Task AnAlreadyInstalledPackIsReturnedWithoutDownloading()
     {
-        // The manifest points at example.invalid, so anything that reached the network would fail
-        // rather than pass slowly.
         var installer = NewInstaller(out var root);
         var destination = Path.Combine(root, PythonRuntime.CudaPackDirectoryName);
         Directory.CreateDirectory(Path.Combine(destination, "torch", "lib"));
@@ -205,6 +242,69 @@ public class CudaPackTests
         var result = await installer.InstallAsync(manifest, root, "2.13.0");
 
         Assert.Equal(destination, result);
+        Assert.Equal(0, _handler.Requests);
+    }
+
+    private sealed class PhaseLog : IProgress<CudaPackProgress>
+    {
+        public List<CudaPackPhase> Phases { get; } = [];
+
+        public void Report(CudaPackProgress value) => Phases.Add(value.Phase);
+    }
+
+    private CudaPackManifest StageDownload(byte[] archive)
+    {
+        _handler.Archive = archive;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(archive));
+        return CudaPackManifest.Parse(Minimal) with
+        {
+            ArchiveBytes = archive.Length,
+            ArchiveSha256 = hash,
+            Parts = [new CudaPackPart { FileName = "pack.zip.001", Sha256 = hash, SizeBytes = archive.Length }],
+        };
+    }
+
+    [Fact]
+    public async Task AVerifiedButUnreadableArchiveReportsAnInstallFailure()
+    {
+        var installer = NewInstaller(out var root);
+        var manifest = StageDownload("not a ZIP"u8.ToArray());
+
+        var failure = await Assert.ThrowsAsync<CudaPackException>(() => installer.InstallAsync(manifest, root, "2.13.0"));
+        Assert.IsType<InvalidDataException>(failure.InnerException);
+        Assert.False(CudaPackInstaller.IsInstalled(root));
+    }
+
+    [Fact]
+    public async Task DownloadReportsPrecedeAssemblyAndAnOldStagingPathIsNeverReused()
+    {
+        using var stream = new MemoryStream();
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            zip.CreateEntry("torch/__init__.py");
+            zip.CreateEntry("torch/lib/torch_cuda.dll");
+        }
+
+        var manifest = StageDownload(stream.ToArray());
+        var installer = NewInstaller(out var root);
+        using (PythonBundleInstaller.AcquireStaging(root, PythonRuntime.CudaPackDirectoryName, out var partial))
+        {
+            Directory.CreateDirectory(partial);
+            await File.WriteAllTextAsync(Path.Combine(partial, "not-in-archive"), "old");
+        }
+
+        var stale = Path.Combine(root, PythonRuntime.CudaPackDirectoryName + ".staging");
+        await File.WriteAllTextAsync(stale, "old");
+        var log = new PhaseLog();
+
+        await installer.InstallAsync(manifest, root, "2.13.0", progress: log);
+
+        Assert.Equal("old", await File.ReadAllTextAsync(stale));
+        Assert.True(CudaPackInstaller.IsInstalled(root));
+        Assert.False(File.Exists(Path.Combine(root, PythonRuntime.CudaPackDirectoryName, "not-in-archive")));
+        Assert.Contains(CudaPackPhase.Downloading, log.Phases);
+        Assert.Equal(CudaPackPhase.Finishing, log.Phases[^1]);
+        Assert.Equal(log.Phases.Order(), log.Phases);
     }
 
     [Fact]

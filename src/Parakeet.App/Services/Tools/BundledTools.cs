@@ -29,7 +29,6 @@ public static class BundledTools
     public const string FfmpegDirectoryEnvironmentVariable = "UINDOSILL_FFMPEG_DIR";
 
     private static readonly object Gate = new();
-    private static bool _pathPrepared;
 
     /// <summary>The downloader, or null when this build did not vendor it.</summary>
     public static string? YtDlpPath => Find("yt-dlp.exe");
@@ -99,41 +98,29 @@ public static class BundledTools
     }
 
     /// <summary>
-    /// Puts the tools directory at the front of this process's <c>PATH</c>, once.
+    /// Puts the directory containing the resolved Deno at the front of this process's <c>PATH</c>.
     /// </summary>
     /// <remarks>
     /// Process-local — nothing is written to the machine or the user environment — and it is what
     /// makes two separate things work without either being told where anything is: yt-dlp finds
     /// Deno by looking on <c>PATH</c>, and mpv spawns yt-dlp as a child that inherits this one.
-    /// Prepended rather than appended so a different yt-dlp already installed on the machine cannot
-    /// silently take over from the pinned one.
+    /// Prepended so yt-dlp finds the same Deno that the tool availability check resolved.
     /// </remarks>
     public static void PrependToPath()
     {
         lock (Gate)
         {
-            if (_pathPrepared)
+            if (DenoPath is not { } deno || Path.GetDirectoryName(deno) is not { } directory)
             {
                 return;
             }
 
-            _pathPrepared = true;
-
-            foreach (var directory in CandidateDirectories())
+            var current = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+            var first = current.Split(Path.PathSeparator, 2)[0];
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(Path.TrimEndingDirectorySeparator(first), Path.TrimEndingDirectorySeparator(directory), comparison))
             {
-                if (!Directory.Exists(directory))
-                {
-                    continue;
-                }
-
-                var current = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-
-                if (!current.StartsWith(directory, StringComparison.OrdinalIgnoreCase))
-                {
-                    Environment.SetEnvironmentVariable("PATH", directory + Path.PathSeparator + current);
-                }
-
-                return;
+                Environment.SetEnvironmentVariable("PATH", current.Length == 0 ? directory : directory + Path.PathSeparator + current);
             }
         }
     }

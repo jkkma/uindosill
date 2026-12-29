@@ -1077,17 +1077,14 @@
             <Border Classes="panel" Padding="18,16">
             <StackPanel Spacing="9">
               <TextBlock Text="Save location" Classes="section" />
-              <!-- Blank means beside the original, which is what the placeholder says rather than
-                   leaving an empty box to be read as an error. The choice outlives the
-                   application: MainWindowViewModel saves it as it changes and restores it at
-                   launch while the directory still exists — a missing one, an unplugged drive,
-                   goes back to blank rather than aiming every export at nowhere. -->
+              <!-- Local recordings default to their original folder. Links need an output folder
+                   because their downloaded audio lives in temporary storage. -->
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Text="Output folder" Classes="secondary" Width="88"
                            VerticalAlignment="Center" />
                 <TextBox Text="{Binding OutputDirectory}" Width="280"
                          AutomationProperties.Name="Output folder"
-                         PlaceholderText="Beside the selected recording" />
+                         PlaceholderText="{Binding OutputDirectoryPlaceholder}" />
                 <!-- 30px rather than the 32 a button standing on a page takes, because this one
                      is in a row with a text box and has to match its height.
 
@@ -1337,6 +1334,7 @@
                          of the state, so neither is drawn by a converter nobody can test. -->
                     <Button Grid.Column="0" Name="PlayPause" Classes="transport"
                             Command="{Binding PlayPauseCommand}"
+                            AutomationProperties.Name="{Binding PlayPauseLabel}"
                             ToolTip.Tip="{Binding PlayPauseLabel}">
                       <Panel Width="13" Height="13">
                         <!-- Nudged right by two: a triangle centred on its bounding box reads as

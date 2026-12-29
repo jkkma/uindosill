@@ -37,7 +37,9 @@ tests/fixtures/diarisation/**/expected.json text eol=lf
 # same rule, for the same reason, as the diarisation fixtures above. (The diariser had an `.npy`
 # reference of its own here until 2026-08-27; it went to `attic/sortformer/` with its engine.)
 python/uindosill_engines/translator/parity-reference.json text eol=lf
+python/uindosill_engines/translator/parity-reference.fugumt-ja-en.json text eol=lf
 python/uindosill_engines/translator/parity-sources.json text eol=lf
+python/uindosill_engines/translator/parity-sources.fugumt-ja-en.json text eol=lf
 
 # Vendored NVIDIA NeMo source, kept LF so that a checkout is byte-identical to upstream rather than
 # merely equivalent to it. That is not tidiness: NOTICE.md claims these two files are unmodified

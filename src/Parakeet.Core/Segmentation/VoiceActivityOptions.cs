@@ -138,10 +138,16 @@ public sealed record VoiceActivityOptions
                 "The definitely-speech level must sit above the nothing-below-here level.");
         }
 
-        if (SpeechProbability is <= 0f or > 1f || SilenceProbability is < 0f or > 1f)
+        if (!(SpeechProbability > 0f && SpeechProbability <= 1f))
         {
             throw new ArgumentOutOfRangeException(
-                nameof(SpeechProbability), SpeechProbability, "Detector thresholds must be probabilities in (0, 1].");
+                nameof(SpeechProbability), SpeechProbability, "The opening threshold must be in (0, 1].");
+        }
+
+        if (!(SilenceProbability >= 0f && SilenceProbability <= 1f))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SilenceProbability), SilenceProbability, "The closing threshold must be in [0, 1].");
         }
 
         if (SilenceProbability > SpeechProbability)

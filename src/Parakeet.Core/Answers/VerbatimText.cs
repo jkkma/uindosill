@@ -85,7 +85,7 @@ internal static partial class VerbatimText
                 // In digit-free quotes only, let a CJK phrase after an attached numeric
                 // counter use normal character boundaries. The strict path keeps complete
                 // numeric expressions such as 3万円 together.
-                var firstLetter = Array.FindIndex(amount.Value.ToCharArray(), IsEastAsianLetter);
+                var firstLetter = Array.FindIndex(amount.Value.ToCharArray(), IsQuoteSuffixLetter);
                 if (firstLetter >= 0)
                 {
                     length = firstLetter;
@@ -120,10 +120,14 @@ internal static partial class VerbatimText
             return false;
         }
 
-        var includeEastAsianSuffix = quote.Any(IsEastAsianLetter) && !quote.Any(char.IsDigit);
+        var includeEastAsianSuffix = quote.Any(IsQuoteSuffixLetter) && !quote.Any(char.IsDigit);
         var source = Normalize(span, includeEastAsianSuffix);
         return (" " + source + " ").Contains(" " + quoted + " ", StringComparison.Ordinal);
     }
+
+    private static bool IsQuoteSuffixLetter(char ch) => IsEastAsianLetter(ch)
+        || ch is >= '\u1100' and <= '\u11ff' or >= '\u3130' and <= '\u318f'
+            or >= '\ua960' and <= '\ua97f' or >= '\uac00' and <= '\ud7ff';
 
     internal static bool IsEastAsianLetter(char ch) =>
         ch is >= '\u3040' and <= '\u30ff' or >= '\u3400' and <= '\u9fff';

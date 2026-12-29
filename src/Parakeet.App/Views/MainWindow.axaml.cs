@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _transport;
 
     private bool _shutdownRequested;
+    private bool _isClosed;
     private bool _seeking;
 
     /// <summary>The line the playhead was last inside, so <see cref="Follow"/> can ask where
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
     private System.Collections.ObjectModel.ObservableCollection<ChatEntryViewModel>? _followedEntries;
 
     private System.Collections.Specialized.NotifyCollectionChangedEventHandler? _followEntries;
+    private Func<string, Task>? _chatClipboard;
 
     /// <summary>The Ask view model this window is currently listening to, so it can stop.</summary>
     private ViewModels.AskViewModel? _watching;
@@ -167,16 +169,7 @@ public partial class MainWindow : Window
         _transport.Tick += (_, _) => (DataContext as MainWindowViewModel)?.Ask.Tick();
     }
 
-    /// <summary>
-    /// The chat panel's window-level jobs: Enter asks, Escape stops the ask under way, the
-    /// clipboard answers the Copy button, and a new exchange scrolls into view.
-    /// </summary>
-    /// <remarks>
-    /// The clipboard is here because only a TopLevel has one — the view model builds the copied
-    /// text and borrows the writing through a delegate, which is also what a headless test
-    /// replaces to see what would have been copied. It is handed over on DataContextChanged
-    /// rather than in this constructor, because the DataContext arrives after construction.
-    /// </remarks>
+    /// <summary>Enter asks a question and Escape stops the current answer.</summary>
     private void WireAskChat()
     {
         if (this.FindControl<TextBox>("AskInput") is { } input)
@@ -204,48 +197,18 @@ public partial class MainWindow : Window
                 }
             };
         }
+    }
 
-        DataContextChanged += (_, _) =>
+    private Task CopyChatTextAsync(string text)
+    {
+        if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard)
         {
-            if (DataContext is not MainWindowViewModel viewModel)
-            {
-                return;
-            }
+            return Task.FromException(new IOException("The system clipboard is unavailable."));
+        }
 
-            viewModel.Ask.Chat.CopyToClipboard ??= new Func<string, Task>(text =>
-            {
-                if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard)
-                {
-                    return Task.FromException(new IOException("The system clipboard is unavailable."));
-                }
-
-                var transfer = new DataTransfer();
-                transfer.Add(DataTransferItem.Create(DataFormat.Text, text));
-                return clipboard.SetDataAsync(transfer);
-            });
-
-            // A question lands at the bottom of a conversation that may already fill the pane.
-            // On the collection change the new row is not laid out yet, so the scroll is posted
-            // behind the layout pass, the same arrangement the transcript follow uses. Unhooked
-            // from the previous view model's collection first, the discipline the player wiring
-            // below already keeps: the handler captures the window, so a subscription left on a
-            // replaced view model pinned it alive and stacked a duplicate scroll per change when
-            // the same one came back (found 2026-08-30).
-            if (_followedEntries is not null && _followEntries is not null)
-            {
-                _followedEntries.CollectionChanged -= _followEntries;
-            }
-
-            _followEntries = (_, _) =>
-            {
-                if (this.FindControl<ScrollViewer>("AskChatScroll") is { } scroll)
-                {
-                    Dispatcher.UIThread.Post(scroll.ScrollToEnd, DispatcherPriority.Background);
-                }
-            };
-            _followedEntries = viewModel.Ask.Chat.Entries;
-            _followedEntries.CollectionChanged += _followEntries;
-        };
+        var transfer = new DataTransfer();
+        transfer.Add(DataTransferItem.Create(DataFormat.Text, text));
+        return clipboard.SetDataAsync(transfer);
     }
 
     /// <summary>
@@ -700,10 +663,48 @@ public partial class MainWindow : Window
 
     protected override void OnDataContextChanged(EventArgs e)
     {
+        DetachViewModel();
+
+        if (!_isClosed && DataContext is MainWindowViewModel viewModel)
+        {
+            _watching = viewModel.Ask;
+            _watching.PropertyChanged += OnAskChanged;
+
+            _watchedPlayer = viewModel.Ask.Player;
+            _watchedPlayer.FrameReady += OnFrameReady;
+
+            var chat = _watching.Chat;
+            chat.CopyToClipboard ??= _chatClipboard = CopyChatTextAsync;
+            var entries = chat.Entries;
+            _followEntries = (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_followedEntries, entries))
+                {
+                    this.FindControl<ScrollViewer>("AskChatScroll")?.ScrollToEnd();
+                }
+            }, DispatcherPriority.Background);
+            _followedEntries = entries;
+            entries.CollectionChanged += _followEntries;
+        }
+
+        // The state nothing raises. A window whose first recording already has a picture has to
+        // open with the row for one, and OnAskChanged only ever hears about a change.
+        ShowPictureRow(_watching?.HasVideo == true);
+
+        base.OnDataContextChanged(e);
+    }
+
+    private void DetachViewModel()
+    {
         // Both halves, because a window whose data context is replaced must not keep answering
         // property changes — or copying frames — from the one it no longer shows.
         if (_watching is not null)
         {
+            if (ReferenceEquals(_watching.Chat.CopyToClipboard, _chatClipboard))
+            {
+                _watching.Chat.CopyToClipboard = null;
+            }
+
             _watching.PropertyChanged -= OnAskChanged;
             _watching = null;
 
@@ -718,20 +719,23 @@ public partial class MainWindow : Window
             _watchedPlayer = null;
         }
 
-        if (DataContext is MainWindowViewModel viewModel)
+        _chatClipboard = null;
+        if (_followedEntries is not null)
         {
-            _watching = viewModel.Ask;
-            _watching.PropertyChanged += OnAskChanged;
-
-            _watchedPlayer = viewModel.Ask.Player;
-            _watchedPlayer.FrameReady += OnFrameReady;
+            _followedEntries.CollectionChanged -= _followEntries;
+            _followedEntries = null;
+            _followEntries = null;
         }
 
-        // The state nothing raises. A window whose first recording already has a picture has to
-        // open with the row for one, and OnAskChanged only ever hears about a change.
-        ShowPictureRow(DataContext is MainWindowViewModel current && current.Ask.HasVideo);
-
-        base.OnDataContextChanged(e);
+        if (_videoBitmap is { } bitmap)
+        {
+            if (this.FindControl<Image>("VideoSurface") is { } surface)
+            {
+                surface.Source = null;
+            }
+            _videoBitmap = null;
+            bitmap.Dispose();
+        }
     }
 
     /// <summary>
@@ -952,33 +956,47 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_videoBitmap is null
-            || _videoBitmap.PixelSize.Width != width
-            || _videoBitmap.PixelSize.Height != height)
+        var previous = _videoBitmap;
+        var bitmap = previous;
+        if (bitmap is null || bitmap.PixelSize.Width != width || bitmap.PixelSize.Height != height)
         {
             // Bgra8888 opaque, which is exactly the layout TryCopyFrame writes — see the alpha
             // note there. 96 DPI because the bitmap is stretched to the pane by the Image, so its
             // own DPI never decides anything.
-            _videoBitmap = new WriteableBitmap(
+            bitmap = new WriteableBitmap(
                 new PixelSize(width, height), new Vector(96, 96), PixelFormats.Bgra8888, AlphaFormat.Opaque);
         }
 
-        using (var framebuffer = _videoBitmap.Lock())
+        try
         {
-            if (!player.TryCopyFrame(framebuffer.Address, framebuffer.RowBytes, width, height))
+            using (var framebuffer = bitmap.Lock())
             {
-                // The frame changed size between the announcement and this copy; the next
-                // announcement finds the bitmap re-created at the new size.
-                return;
+                if (!player.TryCopyFrame(framebuffer.Address, framebuffer.RowBytes, width, height))
+                {
+                    return;
+                }
+            }
+
+            if (!ReferenceEquals(surface.Source, bitmap))
+            {
+                surface.Source = bitmap;
+            }
+
+            if (!ReferenceEquals(previous, bitmap))
+            {
+                _videoBitmap = bitmap;
+                previous?.Dispose();
+            }
+
+            surface.InvalidateVisual();
+        }
+        finally
+        {
+            if (!ReferenceEquals(_videoBitmap, bitmap))
+            {
+                bitmap.Dispose();
             }
         }
-
-        if (!ReferenceEquals(surface.Source, _videoBitmap))
-        {
-            surface.Source = _videoBitmap;
-        }
-
-        surface.InvalidateVisual();
     }
 
     /// <summary>
@@ -1033,7 +1051,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
         _transport.Stop();
+        DetachViewModel();
         base.OnClosed(e);
     }
 

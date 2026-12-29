@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.Core.Formatting;
@@ -242,7 +245,7 @@ public static class SubtitleCueBuilder
                 continue;
             }
 
-            if (segment.Words.Count > 0 && !WordsAreTooCoarseToCutWith(segment))
+            if (segment.Words.Count > 0 && !WordsAreTooCoarseToCutWith(segment) && WordsCoverText(segment))
             {
                 AppendWordTimedCues(cues, segment, options);
             }
@@ -332,11 +335,67 @@ public static class SubtitleCueBuilder
         return result;
     }
 
+    private static bool WordsCoverText(TranscriptSegment segment)
+    {
+        var remaining = segment.Text.AsSpan().Trim();
+        ReadOnlySpan<char> previous = default;
+        foreach (var word in segment.Words)
+        {
+            var token = word.Text.AsSpan().Trim();
+            if (token.IsEmpty)
+            {
+                continue;
+            }
+
+            // The timed layout normalizes interword whitespace. Match each token intact so
+            // the layout can never move a space into or out of a spoken word.
+            var next = remaining.TrimStart();
+            if (!next.StartsWith(token, StringComparison.Ordinal)
+                || (!previous.IsEmpty && next.Length == remaining.Length && !IsUnspacedCjkBoundary(previous, token)))
+            {
+                return false;
+            }
+
+            remaining = next[token.Length..];
+            previous = token;
+        }
+
+        return remaining.IsEmpty;
+    }
+
+    private static bool IsUnspacedCjkBoundary(ReadOnlySpan<char> previous, ReadOnlySpan<char> next)
+    {
+        // Classify adjoining words by their letters even when the timed token carries punctuation.
+        // A standalone mark cannot introduce a space of its own.
+        Rune left;
+        while (Rune.DecodeLastFromUtf16(previous, out left, out var leftLength) == OperationStatus.Done
+               && (Rune.IsPunctuation(left) || Rune.GetUnicodeCategory(left) is
+                   UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark))
+        {
+            previous = previous[..^leftLength];
+        }
+
+        Rune right;
+        while (Rune.DecodeFromUtf16(next, out right, out var rightLength) == OperationStatus.Done
+               && Rune.IsPunctuation(right))
+        {
+            next = next[rightLength..];
+        }
+
+        return Rune.IsLetterOrDigit(left) && Rune.IsLetterOrDigit(right)
+            && (IsCjkLetter(left) || IsCjkLetter(right));
+    }
+
+    private static bool IsCjkLetter(Rune rune) =>
+        Rune.GetUnicodeCategory(rune) is UnicodeCategory.OtherLetter or UnicodeCategory.ModifierLetter
+        && CjkLineBreaking.ContainsBreakableScript(rune.ToString());
+
     private static void AppendWordTimedCues(List<SubtitleCue> cues, TranscriptSegment segment, SubtitleOptions options)
     {
         var groups = new List<List<TranscriptWord>>();
         var pending = new List<TranscriptWord>();
         var pendingLength = 0;
+        var useColumns = CjkLineBreaking.ContainsBreakableScript(segment.Text);
 
         foreach (var word in segment.Words)
         {
@@ -347,7 +406,9 @@ public static class SubtitleCueBuilder
             }
 
             var addedLength = pending.Count == 0 ? wordText.Length : pendingLength + 1 + wordText.Length;
-            var wouldOverflowText = addedLength > options.CapacityFor(word.Speaker);
+            var wouldOverflowText = useColumns
+                ? !FitsTimedColumns(pending.Append(word), word.Speaker, options)
+                : addedLength > options.CapacityFor(word.Speaker);
             var wouldOverflowTime = pending.Count > 0 && word.End - pending[0].Start > options.MaxCueDuration;
 
             // A cue names one speaker, so it ends where the speaker does — before any other rule
@@ -371,11 +432,11 @@ public static class SubtitleCueBuilder
             groups.Add(pending);
         }
 
-        RebalanceTail(groups, options);
+        RebalanceTail(groups, options, useColumns);
 
         foreach (var group in groups)
         {
-            cues.Add(CueFromWords(group, options));
+            cues.Add(CueFromWords(group, options, useColumns));
         }
     }
 
@@ -391,7 +452,7 @@ public static class SubtitleCueBuilder
     /// into it would put them under the wrong name. Without speakers there is one run, and this is
     /// exactly what it always did.
     /// </remarks>
-    private static void RebalanceTail(List<List<TranscriptWord>> groups, SubtitleOptions options)
+    private static void RebalanceTail(List<List<TranscriptWord>> groups, SubtitleOptions options, bool useColumns)
     {
         var end = groups.Count;
         while (end >= 2)
@@ -404,7 +465,7 @@ public static class SubtitleCueBuilder
 
             if (end - start >= 2)
             {
-                RebalancePair(groups, end - 1, options);
+                RebalancePair(groups, end - 1, options, useColumns);
             }
 
             end = start;
@@ -412,7 +473,7 @@ public static class SubtitleCueBuilder
     }
 
     /// <summary>Rebalances <c>groups[last - 1]</c> and <c>groups[last]</c>, which share a speaker.</summary>
-    private static void RebalancePair(List<List<TranscriptWord>> groups, int last, SubtitleOptions options)
+    private static void RebalancePair(List<List<TranscriptWord>> groups, int last, SubtitleOptions options, bool useColumns)
     {
         if (TextLength(groups[last]) >= options.MinTailCharacters)
         {
@@ -432,7 +493,10 @@ public static class SubtitleCueBuilder
             var tail = TextLength(combined, split, combined.Count);
 
             // Both halves must still fit a cue, and the tail must clear the widow threshold.
-            if (head > capacity || tail > capacity || tail < options.MinTailCharacters)
+            if (tail < options.MinTailCharacters || (useColumns
+                ? !FitsTimedColumns(combined.Take(split), combined[0].Speaker, options)
+                    || !FitsTimedColumns(combined.Skip(split), combined[0].Speaker, options)
+                : head > capacity || tail > capacity))
             {
                 continue;
             }
@@ -484,7 +548,30 @@ public static class SubtitleCueBuilder
         return length;
     }
 
-    private static SubtitleCue CueFromWords(List<TranscriptWord> words, SubtitleOptions options)
+    private static bool FitsTimedColumns(IEnumerable<TranscriptWord> words, string? speaker, SubtitleOptions options)
+    {
+        var lines = 1;
+        var width = 0;
+        var total = 0;
+        foreach (var word in words)
+        {
+            var columns = CjkLineBreaking.Columns(word.Text.Trim());
+            if (width > 0 && width + 1 + columns > options.MaxCjkColumns)
+            {
+                if (++lines > options.MaxLines) return false;
+                width = 0;
+            }
+
+            var added = width == 0 ? columns : columns + 1;
+            width += added;
+            total += added;
+        }
+
+        var available = options.MaxCjkColumns * options.MaxLines - CjkLineBreaking.Columns(options.SpeakerPrefix(speaker));
+        return total <= Math.Max(options.MaxCjkColumns, available);
+    }
+
+    private static SubtitleCue CueFromWords(List<TranscriptWord> words, SubtitleOptions options, bool useColumns)
     {
         // One filter, applied once, feeding both the text and the word list. They have to agree
         // token for token or every timestamp lands on the wrong word, and that failure is
@@ -523,7 +610,7 @@ public static class SubtitleCueBuilder
             return new SubtitleCue { Start = start, End = end, Lines = [string.Empty], Speaker = speaker };
         }
 
-        var wrapped = WrapTokens([.. tokens], text.Length, options);
+        var wrapped = WrapTokens([.. tokens], text.Length, options, useColumns);
         var lines = new List<string>(wrapped.Count);
         var lineWords = new List<IReadOnlyList<TranscriptWord>>(wrapped.Count);
         var index = 0;
@@ -733,14 +820,14 @@ public static class SubtitleCueBuilder
     /// the tokens still corresponded to the words they came from. They did — but only by
     /// coincidence of two filters agreeing, and nothing would have reported it when they stopped.
     /// </remarks>
-    private static List<string[]> WrapTokens(string[] words, int length, SubtitleOptions options)
+    private static List<string[]> WrapTokens(string[] words, int length, SubtitleOptions options, bool useColumns = false)
     {
-        if (options.MaxLines == 1 || length <= options.MaxLineLength)
+        if (options.MaxLines == 1 || (!useColumns && length <= options.MaxLineLength))
         {
             return [words];
         }
 
-        if (options.MaxLines == 2)
+        if (!useColumns && options.MaxLines == 2)
         {
             var best = BalancedSplit(words);
             return best is null ? [words] : [words[..best.Value], words[best.Value..]];
@@ -751,12 +838,14 @@ public static class SubtitleCueBuilder
         var running = 0;
         foreach (var word in words)
         {
-            var added = current.Count == 0 ? word.Length : running + 1 + word.Length;
-            if (current.Count > 0 && added > options.MaxLineLength && lines.Count < options.MaxLines - 1)
+            var width = useColumns ? CjkLineBreaking.Columns(word) : word.Length;
+            var added = current.Count == 0 ? width : running + 1 + width;
+            if (current.Count > 0 && added > (useColumns ? options.MaxCjkColumns : options.MaxLineLength)
+                && lines.Count < options.MaxLines - 1)
             {
                 lines.Add([.. current]);
                 current.Clear();
-                added = word.Length;
+                added = width;
             }
 
             current.Add(word);

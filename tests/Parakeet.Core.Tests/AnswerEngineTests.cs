@@ -103,8 +103,10 @@ public class AnswerEngineTests
         var sectionText = await Collect(engine, request with { Mode = AnswerMode.MapReduce, SummaryStage = SummaryStage.Section });
         var notes = TranscriptSummaryBuilder.CreateNote(sectionText, transcript, evidence);
         Assert.Equal(evidence, notes.Evidence);
-        Assert.Contains("«We will not.» [S1-S2]", notes.Text, StringComparison.Ordinal);
-        Assert.Contains("«次の会議は金曜日に開きます。» [S3]", notes.Text, StringComparison.Ordinal);
+        Assert.StartsWith("- ", sectionText, StringComparison.Ordinal);
+        Assert.DoesNotContain("«", notes.Text, StringComparison.Ordinal);
+        Assert.Contains("[S1-S2]", notes.Text, StringComparison.Ordinal);
+        Assert.Contains("[S3]", notes.Text, StringComparison.Ordinal);
     }
 
     [Fact]

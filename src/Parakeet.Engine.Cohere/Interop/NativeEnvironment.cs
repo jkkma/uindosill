@@ -40,32 +40,33 @@ internal static partial class NativeEnvironment
     /// Sets <paramref name="name"/> for both managed code and any native library in this process.
     /// </summary>
     /// <returns>
-    /// <see langword="true"/> when the native table was updated. <see langword="false"/> means only
-    /// the managed copy was set, so native code will not see it — callers that need the value to
-    /// reach a native library should treat that as the operation having failed.
+    /// <see langword="true"/> when the native table was updated. On failure the managed copy
+    /// is left alone so a future attempt can retry.
     /// </returns>
     public static bool Set(string name, string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(value);
 
-        Environment.SetEnvironmentVariable(name, value);
-
         try
         {
-            if (OperatingSystem.IsWindows())
+            var status = OperatingSystem.IsWindows()
+                ? CrtPutEnv($"{name}={value}")
+                : SetEnv(name, value, overwrite: 1);
+            if (status != 0)
             {
-                return CrtPutEnv($"{name}={value}") == 0;
+                System.Diagnostics.Trace.TraceWarning($"Could not set {name} in the native environment (status {status}).");
+                return false;
             }
-
-            return SetEnv(name, value, overwrite: 1) == 0;
         }
-        // A runtime without the expected C runtime export leaves the managed copy set and reports
-        // failure, rather than taking the process down inside a diagnostic convenience.
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
+            System.Diagnostics.Trace.TraceWarning($"Could not set {name} in the native environment: {ex.Message}");
             return false;
         }
+
+        Environment.SetEnvironmentVariable(name, value);
+        return true;
     }
 
     /// <summary>True when the variable already has a value, from any source.</summary>

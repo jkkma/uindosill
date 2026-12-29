@@ -1,4 +1,5 @@
 using Parakeet.Audio;
+using Parakeet.Core.Licensing;
 using Parakeet.Core.Models;
 
 namespace Parakeet.Cli.Tests;
@@ -408,15 +409,20 @@ public class EndToEndTests
         Assert.Equal(ExitCodes.UsageError, exit);
     }
 
-    [Fact]
-    public async Task SegmentCapBeyondTheSafeRangeIsRefused()
+    [Theory]
+    [InlineData("3600")]
+    [InlineData("1e300")]
+    [InlineData("Infinity")]
+    [InlineData("NaN")]
+    public async Task InvalidSegmentCapIsRefused(string cap)
     {
         using var harness = new Harness();
         var input = harness.WriteWav("clip.wav", (0.4, false), (1, true));
 
-        var exit = await harness.RunAsync("transcribe", "--fake", "--max-segment", "3600", input);
+        var exit = await harness.RunAsync("transcribe", "--fake", "--max-segment", cap, input);
 
         Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("--max-segment", harness.Error.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -544,6 +550,34 @@ public class EndToEndTests
         Assert.Contains("will not load", error, StringComparison.Ordinal);
         Assert.Contains("models verify silero-vad-v5.1.2", error, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.ChangeExtension(path, ".txt")));
+    }
+
+    [Fact]
+    public async Task AnExplicitNeuralDetectorRequestReportsAmbiguousCatalogueEntries()
+    {
+        var catalog = ModelCatalog.Parse("""
+            { "models": [
+                {
+                    "id": "vad-a", "task": "voice-activity", "family": "silero-vad",
+                    "displayName": "Detector A", "quantisation": "fp32", "fileName": "a.onnx",
+                    "url": "https://example.invalid/a.onnx", "license": "MIT", "attributionId": "silero-vad"
+                },
+                {
+                    "id": "vad-b", "task": "voice-activity", "family": "silero-vad",
+                    "displayName": "Detector B", "quantisation": "fp32", "fileName": "b.onnx",
+                    "url": "https://example.invalid/b.onnx", "license": "MIT", "attributionId": "silero-vad"
+                }
+            ] }
+            """);
+        using var harness = new Harness(catalog);
+        var path = harness.WriteWav("talk.wav", (0.5, false), (2, true));
+
+        var exit = await harness.RunAsync("transcribe", "--fake", "--vad", "neural", path);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        var error = harness.Error.ToString();
+        Assert.Contains("cannot select between them", error, StringComparison.Ordinal);
+        Assert.Contains("vad-a, vad-b", error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -698,6 +732,10 @@ public class EndToEndTests
         Assert.Contains("without warranties", output, StringComparison.Ordinal);
         Assert.Contains("creativecommons.org/licenses/by/4.0", output, StringComparison.Ordinal);
         Assert.Contains("technological measures", output, StringComparison.Ordinal);
+        foreach (var restriction in Attributions.WeightUsageRestrictions)
+        {
+            Assert.Contains($"  - {restriction}", output, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

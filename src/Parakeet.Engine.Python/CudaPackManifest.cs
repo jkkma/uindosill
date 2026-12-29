@@ -162,7 +162,7 @@ public sealed record CudaPackManifest
         var manifest = JsonSerializer.Deserialize<CudaPackManifest>(json, ReadOptions)
             ?? throw new PythonSidecarException("The CUDA pack manifest is empty.");
 
-        if (manifest.Parts.Count == 0)
+        if (manifest.Parts is not { Count: > 0 })
         {
             throw new PythonSidecarException("The CUDA pack manifest declares no parts.");
         }
@@ -170,7 +170,26 @@ public sealed record CudaPackManifest
         // A manifest whose parts do not add up to the archive it claims is one somebody edited by
         // hand, and the failure it would otherwise produce is a digest mismatch after a 1.8 GB
         // download. Cheaper to say so before the first byte.
-        var total = manifest.Parts.Sum(p => p.SizeBytes);
+        if (!ValidFileName(manifest.ArchiveName) || string.IsNullOrWhiteSpace(manifest.ArchiveSha256)
+            || string.IsNullOrWhiteSpace(manifest.TorchVersion) || manifest.TorchVersion.StartsWith('+')
+            || !Uri.TryCreate(manifest.BaseUrl, UriKind.Absolute, out var url)
+            || url.Scheme is not ("http" or "https"))
+        {
+            throw new PythonSidecarException("The CUDA pack manifest has an invalid archive, torch version or download URL.");
+        }
+
+        long total = 0;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { manifest.ArchiveName };
+        foreach (var part in manifest.Parts)
+        {
+            if (part is null || !ValidFileName(part.FileName) || !names.Add(part.FileName)
+                || string.IsNullOrWhiteSpace(part.Sha256) || part.SizeBytes <= 0 || part.SizeBytes > long.MaxValue - total)
+            {
+                throw new PythonSidecarException("The CUDA pack manifest has an invalid part or total size.");
+            }
+
+            total += part.SizeBytes;
+        }
         if (total != manifest.ArchiveBytes)
         {
             throw new PythonSidecarException(
@@ -180,4 +199,8 @@ public sealed record CudaPackManifest
 
         return manifest;
     }
+
+    private static bool ValidFileName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name is not ("." or "..")
+        && name.IndexOfAny(['/', '\\', ':']) < 0 && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 }

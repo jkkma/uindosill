@@ -610,7 +610,7 @@ public static class Attributions
         // description of this project's own work rather than of somebody else's.
         [OpusMtBibleBigMulEn] = new ApacheAttribution
         {
-            Title = "OPUS-MT tc-bible-big mulâ†’deu+eng+nld (machine translation model weights)",
+            Title = "OPUS-MT tc-bible-big mul→deu+eng+nld (machine translation model weights)",
             Creator = "Helsinki-NLP, the Language Technology Research Group at the University of Helsinki",
             LicenceStatement = "Apache License, Version 2.0,",
             LicenceUri = new Uri("https://www.apache.org/licenses/LICENSE-2.0"),
@@ -620,11 +620,11 @@ public static class Attributions
                 "Modified: the original Marian checkpoint at revision bb1ef830d5 was exported to ONNX in the "
                 + "merged decoder layout by scripts/export-translation-onnx.py, which splits it into an encoder "
                 + "graph and a decoder graph with past key values exposed. The weights are unchanged and "
-                + "unquantised â€” float32 in, float32 out. Uindosill redistributes the exported graphs and does "
+                + "unquantised — float32 in, float32 out. Uindosill redistributes the exported graphs and does "
                 + "not redistribute the original checkpoint.",
             SourceNoticeFinding =
-                "The upstream repository was read at the pinned revision bb1ef830d5 on 2026-08-20 â€” its file "
-                + "listing and every text file in it. It ships no NOTICE file, so Â§4(d) has nothing to "
+                "The upstream repository was read at the pinned revision bb1ef830d5 on 2026-08-20 — its file "
+                + "listing and every text file in it. It ships no NOTICE file, so §4(d) has nothing to "
                 + "reproduce, and it carries no copyright, patent or trademark notice anywhere, so none is "
                 + "reproduced here rather than one being invented. The attribution notices it does carry are "
                 + "these:",
@@ -641,12 +641,12 @@ public static class Attributions
 
                 "The source asks to be cited: Tiedemann et al., \"Democratizing neural machine translation "
                 + "with OPUS-MT\" (Language Resources and Evaluation 58, 2023, doi:10.1007/s10579-023-09704-w); "
-                + "Tiedemann and Thottingal, \"OPUS-MT â€“ Building open translation services for the World\" "
-                + "(EAMT 2020); and Tiedemann, \"The Tatoeba Translation Challenge â€“ Realistic Data Sets for "
+                + "Tiedemann and Thottingal, \"OPUS-MT – Building open translation services for the World\" "
+                + "(EAMT 2020); and Tiedemann, \"The Tatoeba Translation Challenge – Realistic Data Sets for "
                 + "Low Resource and Multilingual MT\" (WMT 2020).",
 
                 "Acknowledgements, in the source's own words: \"The work is supported by the HPLT project, "
-                + "funded by the European Unionâ€™s Horizon Europe research and innovation programme under "
+                + "funded by the European Union’s Horizon Europe research and innovation programme under "
                 + "grant agreement No 101070350. We are also grateful for the generous computational resources "
                 + "and IT infrastructure provided by CSC -- IT Center for Science, Finland, and the EuroHPC "
                 + "supercomputer LUMI.\"",
@@ -984,13 +984,13 @@ public static class Attributions
         // Model License and have their own row. NOTICE.md carries the §4 check.
         new ComponentLicence
         {
-            Component = "NVIDIA NeMo (vendored source, python/uindosill_engines/_vendor/nemo/)",
+            Component = "NVIDIA NeMo (archived source, attic/sortformer/uindosill_engines/_vendor/nemo/)",
             License = "Apache-2.0",
             Uri = new Uri("https://github.com/NVIDIA/NeMo"),
             Notes =
-                "Copyright (c) 2025, NVIDIA CORPORATION. Two files carried unmodified so the diariser's " +
-                "arrival-order speaker cache is NVIDIA's own code rather than a port of it; the rest of " +
-                "the vendored tree is stubs written for this project. See NOTICE.md.",
+                "Copyright (c) 2025, NVIDIA CORPORATION. The source archive retains two unmodified files " +
+                "for the retired diariser's speaker cache and project-specific stubs. Current builds " +
+                "do not redistribute this code. See NOTICE.md.",
         },
         // The one entry here that is not MIT, and the reason this list is rendered rather than
         // summarised as "MIT dependencies". cudart64_12.dll, cublas64_12.dll and cublasLt64_12.dll

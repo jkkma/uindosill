@@ -154,10 +154,43 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
 
     /// <summary>
     /// The .gguf files in the models folder, largest first — the list the picker offers, read
-    /// fresh because the folder is not this application's alone to write.
+    /// fresh because the folder is not this application's alone to write. Files sharing a name
+    /// are identified by their relative paths.
     /// </summary>
-    public IReadOnlyList<string> AvailableModelFileNames() =>
-        [.. ModelFilesOnDisk().Select(file => file.Name)];
+    public IReadOnlyList<string> AvailableModelFileNames() => AvailableModelFileNames(out _);
+
+    internal IReadOnlyList<string> AvailableModelFileNames(out string? selectedFileName)
+    {
+        var files = ModelFilesOnDisk();
+        var chosen = FindChosenFile(files);
+        var counts = files.GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+
+        string Choice(FileInfo file) => counts[file.Name] > 1 ? ModelFileIdentity(file) : file.Name;
+
+        selectedFileName = chosen is null ? null : Choice(chosen);
+        return [.. files.Select(Choice)];
+    }
+
+    private string ModelFileIdentity(FileInfo file)
+    {
+        var relative = Path.GetRelativePath(_store.RootDirectory, file.FullName)
+            .Replace(Path.DirectorySeparatorChar, '/');
+        return relative.Contains('/') ? relative : "./" + relative;
+    }
+
+    private FileInfo? FindChosenFile(IReadOnlyList<FileInfo> files)
+    {
+        if (_chosenModel() is not { Length: > 0 } chosen)
+        {
+            return null;
+        }
+
+        return chosen.Contains('/')
+            ? files.FirstOrDefault(file => string.Equals(ModelFileIdentity(file), chosen,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            : files.FirstOrDefault(file => string.Equals(file.Name, chosen, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Every .gguf a person could ask questions of, largest first: the ones dropped into the
@@ -172,32 +205,41 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
     /// </remarks>
     private IReadOnlyList<FileInfo> ModelFilesOnDisk()
     {
-        var root = _store.RootDirectory;
-        if (!Directory.Exists(root))
+        var root = new DirectoryInfo(_store.RootDirectory);
+        var found = new List<(FileInfo File, long Length)>();
+        AddFiles(root);
+
+        try
         {
-            return [];
+            foreach (var directory in root.EnumerateDirectories())
+            {
+                AddFiles(directory);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Keep the models already found if the directory listing becomes unavailable.
         }
 
-        var found = new List<FileInfo>();
-        foreach (var directory in Directory.EnumerateDirectories(root).Prepend(root))
+        return [.. found.OrderByDescending(file => file.Length).Select(file => file.File)];
+
+        void AddFiles(DirectoryInfo directory)
         {
             try
             {
-                found.AddRange(Directory.EnumerateFiles(directory, "*.gguf", SearchOption.TopDirectoryOnly)
-                    .Where(IsPotentialAnswerModel)
-                    .Select(path => new FileInfo(path)));
+                foreach (var file in directory.EnumerateFiles("*.gguf"))
+                {
+                    if (IsPotentialAnswerModel(file.Name))
+                    {
+                        found.Add((file, file.Length));
+                    }
+                }
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                // A directory that vanished between listing and reading is one fewer model, not a
-                // panel that stops working.
-            }
-            catch (UnauthorizedAccessException)
-            {
+                // This directory changed or cannot be read. Other directories remain usable.
             }
         }
-
-        return [.. found.OrderByDescending(file => file.Length)];
     }
 
     internal static bool IsPotentialAnswerModel(string path) =>
@@ -311,18 +353,13 @@ public sealed class LlamaAnswerEngineProvider : IAnswerEngineProvider
     /// deleted was once selected would be a setting failing loudly at the wrong person.
     /// </para>
     /// </remarks>
-    private string? FindModelFile()
+    internal string? FindModelFile()
     {
         var files = ModelFilesOnDisk();
 
-        if (_chosenModel() is { Length: > 0 } chosen)
+        if (FindChosenFile(files) is { } chosen)
         {
-            var match = files.FirstOrDefault(
-                file => string.Equals(file.Name, chosen, StringComparison.OrdinalIgnoreCase));
-            if (match is not null)
-            {
-                return match.FullName;
-            }
+            return chosen.FullName;
         }
 
         if (CatalogueDefaultFileName() is { Length: > 0 } preferred)

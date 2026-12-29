@@ -85,7 +85,7 @@ public sealed record TidyUnit
     public bool IsSingleWholeSegment => Pieces.Count == 1 && Pieces[0].IsWholeSegment;
 
     /// <summary>Spoken words carried, by the pieces' word ranges; for an untimed segment, the words of its text.</summary>
-    public int WordCount => Composite.Words.Count > 0
+    public int WordCount => Composite.WordsReproduceText()
         ? Composite.Words.Count
         : Composite.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 

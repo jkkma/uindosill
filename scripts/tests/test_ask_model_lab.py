@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -2920,6 +2921,40 @@ class SelectionAndBoundsTests(LabTestCase):
         self.assertEqual(len(server.chat_requests), 4)
         for request in server.chat_requests:
             self.assertNotIn("GOLD_FACT_MARKER", request["body"]["messages"][1]["content"])
+
+    def test_oversized_results_file_fails_before_reading_full_payload(self):
+        results_path = self.root / "huge.json"
+        results_path.write_bytes(b" " * 4096)
+        real_open = Path.open
+        read_sizes: list[int | None] = []
+
+        class TrackingReader:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+            def fileno(self):
+                return self._inner.fileno()
+
+            def read(self, size=-1):
+                read_sizes.append(size)
+                return self._inner.read(size)
+
+        with (
+            unittest.mock.patch.object(LAB, "HARD_MAX_RESULTS_BYTES", 1024),
+            unittest.mock.patch.object(Path, "open", lambda p, *a, **kw: TrackingReader(real_open(p, *a, **kw)) if p == results_path else real_open(p, *a, **kw)),
+        ):
+            with self.assertRaises(LAB.SchemaError) as ctx:
+                LAB.load_results(results_path, None)
+        self.assertEqual(ctx.exception.code, "results_too_large")
+        self.assertIn("4096 bytes", str(ctx.exception))
+        self.assertEqual(read_sizes, [])
 
 
 if __name__ == "__main__":

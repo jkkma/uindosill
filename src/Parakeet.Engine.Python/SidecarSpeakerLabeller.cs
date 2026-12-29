@@ -310,7 +310,12 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             // marked loaded — and the next call would return immediately, having skipped both. In a
             // batch, where one labeller serves every file and a per-file failure does not stop the
             // run, that turns a refusal into a warning that fires once and is then never seen again.
-            var capabilities = ReadCapabilities(reply.GetProperty("capabilities"));
+            if (!reply.TryGetProperty("capabilities", out var reported) || reported.ValueKind != JsonValueKind.Object)
+            {
+                throw new PythonSidecarException("The diariser did not report its capabilities.");
+            }
+
+            var capabilities = ReadCapabilities(reported);
             CheckDeclaredLimits(capabilities);
 
             // **No parity check, and no backend is exempt from one — there is none to run.**
@@ -323,7 +328,7 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             // — and it is worth knowing that this build has no equivalent guard, which is why
             // docs/UNPROVEN.md carries it rather than this comment implying the risk left too.
             _capabilities = capabilities;
-            FellBackFrom = ExecutionProviders.ReadFellBackFrom(reply.GetProperty("capabilities"));
+            FellBackFrom = ExecutionProviders.ReadFellBackFrom(reported);
         }
         finally
         {
@@ -614,9 +619,17 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             await foreach (var block in audio.ReadAsync(ct).ConfigureAwait(false))
             {
                 var buffer = System.Buffers.ArrayPool<float>.Shared.Rent(block.Length);
-                block.Span.CopyTo(buffer);
-                await blocks.Writer.WriteAsync(new StagedBlock(buffer, block.Length), stopped.Token)
-                    .ConfigureAwait(false);
+                try
+                {
+                    block.Span.CopyTo(buffer);
+                    await blocks.Writer.WriteAsync(new StagedBlock(buffer, block.Length), stopped.Token)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    System.Buffers.ArrayPool<float>.Shared.Return(buffer);
+                    throw;
+                }
             }
         }
         catch (OperationCanceledException) when (stopped.IsCancellationRequested && !ct.IsCancellationRequested)
@@ -625,17 +638,17 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             // awaiting the task below is what raises it; swallowing this one only avoids replacing
             // a real fault with the cancellation it caused.
         }
-        catch
+        finally
         {
-            // The recording could not be read, or the caller gave up. The other half is still
-            // writing to a file that is about to be closed and deleted, so it is waited for first;
-            // what it has to say about being cut short is not the news.
+            // Stop both sides before draining blocks the consumer could not take. Preserve any
+            // producer exception first; on a successful read the await below reports consumer faults.
             blocks.Writer.Complete();
-            await ((Task)resampling).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            throw;
+            await resampling.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            while (blocks.Reader.TryRead(out var unread))
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(unread.Buffer);
+            }
         }
-
-        blocks.Writer.Complete();
 
         // Both halves are joined here, which is also what makes `samples` and the file safe to use
         // below: every write to them happened on the resampling task, and awaiting it is the fence.
@@ -751,9 +764,10 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             throw new PythonSidecarException(
                 $"The bundled Python's diariser reports a cap of {Describe(reported.MaxSpeakers)} speakers and " +
                 $"labels established to {Describe(reported.ReliableUpTo)}, and this build has been saying " +
-                $"{DescribeAlone(declared.MaxSpeakers)} and {Describe(declared.ReliableUpTo)}. Those " +
-                "numbers are what the warnings before a run are written from, so the two halves are out of step, " +
-                "reinstall rather than mixing them.");
+                $"{DescribeAlone(declared.MaxSpeakers)} and {Describe(declared.ReliableUpTo)}. " +
+                $"Fixed speaker count support was reported as {reported.SupportsFixedSpeakerCount} " +
+                $"and expected to be {declared.SupportsFixedSpeakerCount}. The two halves are out of step. " +
+                "Reinstall rather than mixing them.");
         }
     }
 
@@ -784,15 +798,27 @@ public sealed class SidecarSpeakerLabeller : ISpeakerLabeller
             ? batch.GetInt32()
             : null,
         SupportsFixedSpeakerCount = element.TryGetProperty("supportsFixedSpeakerCount", out var fixedCount)
-                                    && fixedCount.ValueKind == JsonValueKind.True,
-        MaxSpeakers = element.TryGetProperty("maxSpeakers", out var max) && max.ValueKind == JsonValueKind.Number
-            ? max.GetInt32()
-            : null,
-        ReliableUpTo = element.TryGetProperty("reliableUpToSeconds", out var reliable)
-                       && reliable.ValueKind == JsonValueKind.Number
-            ? TimeSpan.FromSeconds(reliable.GetDouble())
-            : null,
+                                    && fixedCount.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? fixedCount.GetBoolean()
+            : throw InvalidLimit("supportsFixedSpeakerCount"),
+        MaxSpeakers = element.TryGetProperty("maxSpeakers", out var max) ? max.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.Number when max.TryGetInt32(out var count) => count,
+            _ => throw InvalidLimit("maxSpeakers"),
+        } : throw InvalidLimit("maxSpeakers"),
+        ReliableUpTo = element.TryGetProperty("reliableUpToSeconds", out var reliable) ? reliable.ValueKind switch
+        {
+            JsonValueKind.Null => null,
+            JsonValueKind.Number when reliable.TryGetDouble(out var seconds)
+                                      && seconds >= 0 && seconds < TimeSpan.MaxValue.TotalSeconds =>
+                TimeSpan.FromSeconds(seconds),
+            _ => throw InvalidLimit("reliableUpToSeconds"),
+        } : throw InvalidLimit("reliableUpToSeconds"),
     };
+
+    private static PythonSidecarException InvalidLimit(string field) =>
+        new($"The diariser's capabilities contain a missing or invalid {field}.");
 
     private static IReadOnlyList<SpeakerTurn> ReadTurns(JsonElement reply)
     {

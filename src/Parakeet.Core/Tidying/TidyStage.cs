@@ -177,30 +177,7 @@ public sealed class TidyStage : IAsyncDisposable
 
         _queue.Writer.TryComplete();
 
-        try
-        {
-            await Task.WhenAll(_workers).ConfigureAwait(false);
-        }
-        catch
-        {
-            // One worker's failure; the others are told to stop rather than left to finish a
-            // pass whose result will be thrown away.
-            await _stop.CancelAsync().ConfigureAwait(false);
-            try
-            {
-                await Task.WhenAll(_workers).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-#pragma warning disable CA1031 // The first failure is the one reported; a second worker's is noise.
-            catch (Exception)
-#pragma warning restore CA1031
-            {
-            }
-
-            throw;
-        }
+        await Task.WhenAll(_workers).ConfigureAwait(false);
 
         lock (_gate)
         {
@@ -219,9 +196,23 @@ public sealed class TidyStage : IAsyncDisposable
 
     private async Task WorkAsync()
     {
-        var ct = _stop.Token;
+        try
+        {
+            await ConsumeAsync(_stop.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // A peer may itself be awaiting cancellation. The completion join cannot wake it.
+            await _stop.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task ConsumeAsync(CancellationToken ct)
+    {
         await foreach (var (ordinal, enqueuedAt, unit) in _queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
+            ct.ThrowIfCancellationRequested();
             var startedAt = _clock.Elapsed;
             var candidate = await _tidier.TidyLineAsync(unit.Composite.Text, ct).ConfigureAwait(false);
             var outcomes = TidyContract.Apply(

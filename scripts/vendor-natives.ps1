@@ -23,7 +23,8 @@ param(
     # build/NativeAssets.targets copies from.
     [string] $NativeRoot,
 
-    # Overwrite files already present in the backend directory instead of refusing on a mismatch.
+    # Overwrite files already present in the backend directory, and remove libraries and programs that
+    # the pinned release does not carry, instead of refusing on a mismatch.
     [switch] $Force
 )
 
@@ -194,6 +195,12 @@ function Install-Modules {
         }
         $destination = Join-Path $NativeRoot "$rid/$Folder"
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
+        # The build publishes every library and program in here, so one left by an earlier release ships.
+        $stale = @(Get-ChildItem -LiteralPath $destination -File -Force |
+            Where-Object { $_.Extension -in '.dll', '.exe' -and -not (Test-Path -LiteralPath (Join-Path $root $_.Name)) })
+        if ($stale -and -not $Force) {
+            throw "$destination holds files that transcribe.cpp $release does not carry: $($stale.Name -join ', '). Use -Force to remove them."
+        }
         foreach ($file in Get-ChildItem -LiteralPath $root -File) {
             if ($file.Name -eq 'contract.json') { continue }
             $out = Join-Path $destination $file.Name
@@ -205,6 +212,7 @@ function Install-Modules {
             }
             Copy-Item -LiteralPath $file.FullName -Destination $out -Force
         }
+        $stale | Remove-Item -Force
         Write-Host "Staged transcribe.cpp $release ($Lane) in $destination"
     }
     finally { $stage.Delete($true) }

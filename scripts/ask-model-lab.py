@@ -713,14 +713,29 @@ def load_results(
     allow_large: bool = False,
 ) -> NormalizedInput:
     try:
-        raw_bytes = results_path.read_bytes()
+        with results_path.open("rb") as handle:
+            if allow_large:
+                raw_bytes = handle.read()
+            else:
+                file_stat = os.fstat(handle.fileno())
+                if stat.S_ISREG(file_stat.st_mode) and file_stat.st_size > HARD_MAX_RESULTS_BYTES:
+                    raise SchemaError(
+                        "results_too_large",
+                        f"results file {results_path} is {file_stat.st_size} bytes, over the {HARD_MAX_RESULTS_BYTES}-byte bound",
+                    )
+                raw_bytes = handle.read(HARD_MAX_RESULTS_BYTES + 1)
+                if len(raw_bytes) > HARD_MAX_RESULTS_BYTES:
+                    reported_size = (
+                        file_stat.st_size
+                        if stat.S_ISREG(file_stat.st_mode) and file_stat.st_size >= len(raw_bytes)
+                        else len(raw_bytes)
+                    )
+                    raise SchemaError(
+                        "results_too_large",
+                        f"results file {results_path} is {reported_size} bytes, over the {HARD_MAX_RESULTS_BYTES}-byte bound",
+                    )
     except OSError as error:
         raise UsageError("results_read", f"cannot read --results file {results_path}: {error.strerror or error}") from error
-    if len(raw_bytes) > HARD_MAX_RESULTS_BYTES and not allow_large:
-        raise SchemaError(
-            "results_too_large",
-            f"results file {results_path} is {len(raw_bytes)} bytes, over the {HARD_MAX_RESULTS_BYTES}-byte bound",
-        )
     sha = hashlib.sha256(raw_bytes).hexdigest()
     try:
         payload = json.loads(raw_bytes.decode("utf-8-sig"))

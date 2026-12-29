@@ -125,9 +125,11 @@ try {
     Assert-Throws { Get-PcmSha256 $noData } 'has no data chunk' 'WAVE without data chunk must fail.'
 
     # 6. Batched Score mode against the real CLI (when already built) matches per-file scoring exactly.
+    $ranCliChecks = $false
     $exe = Join-Path $repo 'src/Parakeet.Cli/bin/Release/net10.0/uindosill.exe'
     if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $repo 'src/Parakeet.Cli/bin/Release/net10.0/uindosill' }
     if (Test-Path -LiteralPath $exe) {
+        $ranCliChecks = $true
         $scorerDir = Join-Path $repo 'tests/fixtures/diarisation/scorer'
         $refsDir = Join-Path $tempRoot 'refs'
         $hypsDir = Join-Path $tempRoot 'hyps'
@@ -193,9 +195,17 @@ try {
                 -OutputDirectory (Join-Path $tempRoot 'out-empty') -System 'empty' -SkipBuild
         } 'Nothing was scored' 'Zero ready stretches must still throw.'
     }
+    else {
+        Write-Warning "SKIPPED: Release CLI not found at $exe; batched DER CLI integration checks did not run."
+    }
 }
 finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-'DER harness checks passed.'
+if ($ranCliChecks) {
+    'DER harness checks passed.'
+}
+else {
+    'DER unit checks passed (CLI integration checks skipped: Release CLI not built).'
+}

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Parakeet.Core.Text;
 using Parakeet.Core.Transcription;
@@ -340,11 +342,7 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
                 return -1;
             }
 
-            var end = found + token.Length;
-            var before = found == 0 || !char.IsLetterOrDigit(text[found - 1]);
-            var after = end == text.Length || !char.IsLetterOrDigit(text[end]);
-
-            if (before && after)
+            if (IsTokenBoundary(text, found) && IsTokenBoundary(text, found + token.Length))
             {
                 return found;
             }
@@ -354,4 +352,30 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
 
         return -1;
     }
+
+    private static bool IsTokenBoundary(string text, int index)
+    {
+        if (index == 0 || index == text.Length)
+        {
+            return true;
+        }
+
+        Rune.DecodeLastFromUtf16(text.AsSpan(0, index), out var left, out _);
+        Rune.DecodeFromUtf16(text.AsSpan(index), out var right, out _);
+        if (Rune.GetUnicodeCategory(right) is UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark)
+        {
+            return false;
+        }
+
+        return !Rune.IsLetterOrDigit(left) || !Rune.IsLetterOrDigit(right)
+            || IsUnspacedLetter(left) || IsUnspacedLetter(right);
+    }
+
+    private static bool IsUnspacedLetter(Rune rune) => Rune.IsLetter(rune) && rune.Value is
+        >= 0x1100 and <= 0x11FF or >= 0x3040 and <= 0x30FF or >= 0x3130 and <= 0x318F
+        or >= 0x31F0 and <= 0x31FF or >= 0x3400 and <= 0x4DBF or >= 0x4E00 and <= 0x9FFF
+        or >= 0xA960 and <= 0xA97F or >= 0xAC00 and <= 0xD7FF or >= 0xF900 and <= 0xFAFF
+        or >= 0xFF66 and <= 0xFF9F or >= 0x1AFF0 and <= 0x1B16F or >= 0x20000 and <= 0x2FA1F
+        or >= 0x30000 and <= 0x3347F;
 }

@@ -763,17 +763,31 @@ public class GermanNumberWordsTests
     {
         var directory = Environment.GetEnvironmentVariable("UINDOSILL_FLEURS_DIR");
         Assert.SkipWhen(
-            string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory),
+            string.IsNullOrWhiteSpace(directory),
             "Set UINDOSILL_FLEURS_DIR to the data/ directory of a google/fleurs snapshot. The gate " +
             "figures were scored on that text, so a rewrite that touches it invalidates them.");
 
+        var root = Path.GetFullPath(directory!);
+        Assert.True(Directory.Exists(root), $"The configured FLEURS data directory does not exist: {root}");
+
+        // The published no-op check in docs/PHASES.md covers these 24 sources plus English.
+        string[] gateConfigurations =
+        [
+            "bg_bg", "cs_cz", "da_dk", "de_de", "el_gr", "en_us", "es_419", "et_ee", "fi_fi",
+            "fr_fr", "hr_hr", "hu_hu", "it_it", "lt_lt", "lv_lv", "mt_mt", "nl_nl", "pl_pl",
+            "pt_br", "ro_ro", "ru_ru", "sk_sk", "sl_si", "sv_se", "uk_ua",
+        ];
+        var missingSplits = gateConfigurations.Select(config => Path.Combine(root, config, "test.tsv"))
+            .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var offenders = new List<string>();
         var sentences = 0;
         var configs = 0;
+        var gateRows = 0;
 
-        foreach (var tsv in Directory.EnumerateFiles(directory!, "test.tsv", SearchOption.AllDirectories))
+        foreach (var tsv in Directory.EnumerateFiles(root, "test.tsv", SearchOption.AllDirectories))
         {
             configs++;
+            var sentencesBeforeSplit = sentences;
             var config = Path.GetFileName(Path.GetDirectoryName(tsv)) ?? "?";
             foreach (var line in File.ReadLines(tsv))
             {
@@ -796,10 +810,17 @@ public class GermanNumberWordsTests
                     offenders.Add($"{config} {fields[0]}: {raw}\n            -> {rewritten}");
                 }
             }
+
+            if (missingSplits.Remove(tsv))
+            {
+                var splitRows = sentences - sentencesBeforeSplit;
+                Assert.True(splitRows > 0, $"No sentences read from the required split {tsv}.");
+                gateRows += splitRows;
+            }
         }
 
-        Assert.True(configs > 0, $"no test.tsv found under {directory}");
-        Assert.True(sentences > 0, $"no sentences read from {directory}");
+        Assert.Empty(missingSplits);
+        Assert.Equal(20_146, gateRows);
 
         // Every offender is listed rather than only the count. If this ever fails, the question is
         // which word it caught and whether the grammar or the corpus is wrong, and a bare number

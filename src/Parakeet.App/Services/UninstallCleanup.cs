@@ -149,7 +149,7 @@ internal static class UninstallCleanup
         return new Plan(root, downloads, settings);
     }
 
-    internal static IEnumerable<DownloadPin> DownloadPins()
+    internal static IEnumerable<DownloadPin> DownloadPins(Func<CudaPackManifest>? readCudaManifest = null)
     {
         var catalogue = ModelCatalog.Default.Models;
         foreach (var model in catalogue)
@@ -165,7 +165,7 @@ internal static class UninstallCleanup
         yield return new DownloadPin(Path.Combine("models", RetiredSpeechModels.ParakeetJapanese), 927_021_280,
             "e4de4f3e7d7f255edb8606d954fbe83e0df61b0f88839e8af7e53b0ea52dec8b");
 
-        if (TryReadCudaManifest() is { } cuda)
+        if (TryReadCudaManifest(readCudaManifest) is { } cuda)
         {
             var directory = Path.Combine("models", CudaPackInstaller.PartsDirectoryName);
             foreach (var part in cuda.Parts)
@@ -178,13 +178,14 @@ internal static class UninstallCleanup
         }
     }
 
-    private static CudaPackManifest? TryReadCudaManifest()
+    private static CudaPackManifest? TryReadCudaManifest(Func<CudaPackManifest>? readManifest)
     {
         try
         {
-            return CudaPackManifest.Shipped;
+            return readManifest is null ? CudaPackManifest.Shipped : readManifest();
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or CudaPackException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                              or JsonException or PythonSidecarException)
         {
             return null;
         }

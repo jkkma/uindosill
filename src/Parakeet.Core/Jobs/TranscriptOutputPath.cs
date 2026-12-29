@@ -21,36 +21,79 @@ public static class TranscriptOutputPath
         var entry = ForWrite(path);
         yield return entry;
 
-        if (TryResolveLink(new FileInfo(entry)) is { } target)
+        var resolved = ResolveLink(new FileInfo(entry), resolvingLinks: null);
+        if (!Comparer.Equals(entry, resolved))
         {
-            yield return ForWrite(target.FullName);
+            yield return resolved;
         }
     }
 
-    private static string ResolveDirectory(DirectoryInfo directory)
+    private static string ResolveDirectory(DirectoryInfo directory, HashSet<string>? resolvingLinks = null)
     {
         if (directory.Parent is not { } parent)
         {
             return directory.FullName;
         }
 
-        var resolved = new DirectoryInfo(Path.Combine(ResolveDirectory(parent), directory.Name));
-        return TryResolveLink(resolved) is { } target
-            ? NormaliseWindowsPath(target.FullName)
-            : resolved.FullName;
+        var resolved = new DirectoryInfo(Path.Combine(ResolveDirectory(parent, resolvingLinks), directory.Name));
+        return ResolveLink(resolved, resolvingLinks);
     }
 
-    private static FileSystemInfo? TryResolveLink(FileSystemInfo path)
+    private static string ResolveLink(FileSystemInfo entry, HashSet<string>? resolvingLinks)
     {
+        string? target;
         try
         {
-            return path.LinkTarget is null ? null : path.ResolveLinkTarget(returnFinalTarget: true);
+            var link = entry.LinkTarget;
+            target = link is not null && OperatingSystem.IsWindows()
+                ? entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName
+                : link;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A broken, unreadable or cyclic link still reserves its own name. Let the ordinary
-            // file handling report the failed input or destination when it is actually opened.
-            return null;
+            // Leave unreadable and cyclic links for ordinary file handling to report.
+            return entry.FullName;
+        }
+
+        if (target is null)
+        {
+            return entry.FullName;
+        }
+
+        resolvingLinks ??= new HashSet<string>(Comparer);
+        if (!resolvingLinks.Add(entry.FullName))
+        {
+            return entry.FullName;
+        }
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // The final link target can still have symlinks in its parent directories.
+                return entry is DirectoryInfo
+                    ? ResolveDirectory(new DirectoryInfo(NormaliseWindowsPath(target)), resolvingLinks)
+                    : ForWrite(target);
+            }
+
+            // A relative target is interpreted from the link's physical directory. Resolve each
+            // component before applying '..' so it follows the same directory traversal as the OS.
+            var resolved = target.StartsWith('/') ? "/" : Path.GetDirectoryName(entry.FullName)!;
+            foreach (var part in target.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                resolved = part switch
+                {
+                    "." => resolved,
+                    ".." => Path.GetDirectoryName(resolved) ?? resolved,
+                    _ => ResolveLink(new FileInfo(Path.Combine(resolved, part)), resolvingLinks),
+                };
+            }
+
+            return resolved;
+        }
+        finally
+        {
+            resolvingLinks.Remove(entry.FullName);
         }
     }
 

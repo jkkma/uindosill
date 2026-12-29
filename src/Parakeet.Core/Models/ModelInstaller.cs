@@ -405,7 +405,7 @@ public sealed class ModelInstaller : IDisposable
 
         // Already staged and correct from an earlier interrupted run: eight good files are not
         // re-fetched because the ninth failed.
-        if (File.Exists(finalPath) && file.Sha256 is { } pinned)
+        if (model.IsMultiFile && File.Exists(finalPath) && file.Sha256 is { } pinned)
         {
             var existing = await ComputeSha256Async(finalPath, ct).ConfigureAwait(false);
             if (string.Equals(existing, pinned, StringComparison.OrdinalIgnoreCase))
@@ -743,9 +743,9 @@ public sealed class ModelInstaller : IDisposable
         {
             response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         }
-        catch (HttpRequestException ex)
+        catch (IOException ex)
         {
-            throw new ModelInstallException($"Could not reach {file.Url} to download '{model.Id}': {ex.Message}", ex);
+            throw new HttpRequestException($"Could not reach {file.Url} to download '{model.Id}': {ex.Message}", ex);
         }
 
         if (response.IsSuccessStatusCode
@@ -796,7 +796,17 @@ public sealed class ModelInstaller : IDisposable
         long total,
         CancellationToken ct)
     {
-        await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        Stream responseStream;
+        try
+        {
+            responseStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        }
+        catch (IOException ex)
+        {
+            throw new HttpRequestException(ex.Message, ex);
+        }
+
+        await using var source = responseStream;
         await using var destination = new FileStream(
             partPath,
             resumeOffset > 0 ? FileMode.Append : FileMode.Create,
@@ -812,7 +822,16 @@ public sealed class ModelInstaller : IDisposable
 
         while (true)
         {
-            var read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            int read;
+            try
+            {
+                read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            }
+            catch (IOException ex)
+            {
+                throw new HttpRequestException(ex.Message, ex);
+            }
+
             if (read == 0)
             {
                 break;
@@ -851,8 +870,9 @@ public sealed class ModelInstaller : IDisposable
     /// </para>
     /// <para>
     /// <b><see cref="HttpIOException"/> is the case that prompted this</b> and it is not obvious
-    /// from its name: it derives from <see cref="IOException"/>, so it is caught by the clause
-    /// below, and a response that ends early — which is what Hugging Face did after 149 KB of a
+    /// from its name: it derives from <see cref="IOException"/>. Only response reads and sends
+    /// wrap I/O failures as transport failures, so errors writing to local storage escape immediately.
+    /// A response that ends early — which is what Hugging Face did after 149 KB of a
     /// 6.3 GB file on 2026-08-29 — arrives as one. <see cref="TaskCanceledException"/> is included
     /// only when the caller's own token is not the reason: an <see cref="HttpClient"/> timeout
     /// presents as a cancellation with nobody having cancelled anything, and the caller's real
@@ -864,7 +884,6 @@ public sealed class ModelInstaller : IDisposable
         ModelInstallException => false,
         OperationCanceledException => true,
         HttpRequestException => true,
-        IOException => true,
         _ => false,
     };
 
@@ -887,7 +906,9 @@ public sealed class ModelInstaller : IDisposable
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(metaPath));
-            var storedUrl = document.RootElement.TryGetProperty("url", out var value) ? value.GetString() : null;
+            var storedUrl = document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("url", out var value)
+                && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             if (!string.Equals(storedUrl, url.ToString(), StringComparison.Ordinal))
             {
                 File.Delete(partPath);

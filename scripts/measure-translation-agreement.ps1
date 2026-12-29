@@ -149,15 +149,31 @@ Write-Host "languages  $($codes.Count)   sentences $(if ($Sentences -gt 0) { $Se
 Write-Host "out        $out"
 Write-Host ''
 
+# Reusing a run directory can leave an older language file beside a new floor-only or partial run.
+$reportPath = Join-Path $runDirectory 'translation-quality.json'
+$hasReport = Test-Path -LiteralPath $reportPath
+if ($hasReport) {
+    $report = Get-Content -LiteralPath $reportPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $scored = @($report.languages.PSObject.Properties |
+        Where-Object { $_.Value.PSObject.Properties['chrF2pp'] } | ForEach-Object { $_.Name })
+}
+
 $results = [ordered]@{}
+$missingLanguages = New-Object System.Collections.Generic.List[string]
 $totalSentences = 0
 $totalMatched = 0
 $totalSeconds = 0.0
 
 foreach ($code in $codes) {
     $jsonl = Join-Path $hypothesesDirectory "$code.jsonl"
+    if ($hasReport -and $scored -notcontains $code) {
+        Write-Host "$code  SKIPPED: no scored hypotheses in $reportPath" -ForegroundColor DarkYellow
+        $missingLanguages.Add($code)
+        continue
+    }
     if (-not (Test-Path -LiteralPath $jsonl)) {
         Write-Host "$code  SKIPPED: no $jsonl" -ForegroundColor DarkYellow
+        $missingLanguages.Add($code)
         continue
     }
 
@@ -230,7 +246,12 @@ foreach ($code in $codes) {
         $code, $matched, $rows.Count, $rate, $elapsed, ($elapsed / [math]::Max(1, $rows.Count))) -ForegroundColor $colour
 }
 
-$overall = if ($totalSentences -gt 0) { 100.0 * $totalMatched / $totalSentences } else { 0.0 }
+if ($totalSentences -eq 0) {
+    $missingNote = if ($missingLanguages.Count -gt 0) { " Missing: $($missingLanguages -join ', ')." } else { '' }
+    throw "No hypotheses were checked (0 sentences across $($codes.Count) requested language(s) under $hypothesesDirectory).$missingNote"
+}
+
+$overall = 100.0 * $totalMatched / $totalSentences
 
 $payload = [ordered]@{
     measuredUtc      = (Get-Date).ToUniversalTime().ToString('o')

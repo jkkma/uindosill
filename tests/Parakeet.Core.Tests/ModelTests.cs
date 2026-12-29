@@ -549,7 +549,9 @@ public class ModelFitTests
             "url":"https://e.com/t","sizeBytes":4215695776,"license":"Apache-2.0","attributionId":"x"}]}
             """).Get("tidy");
 
-        Assert.NotNull(ModelFit.WhyItMightNotRun(tidy, 4 * Gib));
+        var warning = ModelFit.WhyItMightNotRun(tidy, 4 * Gib);
+        Assert.NotNull(warning);
+        Assert.DoesNotContain("answer", warning, StringComparison.OrdinalIgnoreCase);
         Assert.Null(ModelFit.WhyItMightNotRun(tidy, 8 * Gib));
     }
 
@@ -578,6 +580,26 @@ public class ModelFitTests
 
 public class LocalModelStoreTests
 {
+    [Fact]
+    public void SideloadedDirectoryRemovalOnlyDeletesDirectChildren()
+    {
+        using var temp = new TempDirectory();
+        var root = Directory.CreateDirectory(Path.Combine(temp.Path, "models")).FullName;
+        var child = Directory.CreateDirectory(Path.Combine(root, "old")).FullName;
+        var store = new LocalModelStore(root + Path.DirectorySeparatorChar);
+        File.WriteAllText(Path.Combine(child, "payload"), "retired model");
+
+        foreach (var name in new[] { ".", "..", "old/..", "old/.", Path.Combine(root, "old") })
+        {
+            Assert.False(store.RemoveSideloadedDirectory(name, ModelCatalog.Default));
+            Assert.True(File.Exists(Path.Combine(child, "payload")));
+        }
+
+        Assert.True(store.RemoveSideloadedDirectory("old", ModelCatalog.Default));
+        Assert.False(Directory.Exists(child));
+        Assert.True(Directory.Exists(root));
+    }
+
     [Fact]
     public void ModelsAreNotStoredInTheInstallDirectory()
     {
@@ -712,6 +734,61 @@ public class ModelInstallerTests
     };
 
     private static string Sha256Of(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+
+    [Fact]
+    public async Task ForceFetchesEvenAMatchingPinAndKeepsTheInstalledFileUntilVerification()
+    {
+        byte[] payload = [1, 2, 3, 4];
+        using var temp = new TempDirectory();
+        var store = new LocalModelStore(temp.Path);
+        var descriptor = Descriptor(Sha256Of(payload), payload.Length);
+        var path = store.PathFor(descriptor);
+        File.WriteAllBytes(path, payload);
+        var handler = new StubHandler(payload);
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(store, client);
+        Assert.True((await installer.InstallAsync(descriptor)).AlreadyPresent);
+        Assert.Equal(0, handler.RequestCount);
+        var observed = false;
+        var progress = new InlineModelProgress(p =>
+        {
+            if (p.Phase == ModelInstallPhase.Verifying)
+            {
+                observed = true;
+                Assert.Equal(payload, File.ReadAllBytes(path));
+                Assert.True(File.Exists(path + ".part"));
+            }
+        });
+
+        var result = await installer.InstallAsync(descriptor, new ModelInstallOptions { Force = true }, progress);
+
+        Assert.True(observed);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.False(result.AlreadyPresent);
+        Assert.False(result.Resumed);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("123")]
+    [InlineData("{\"url\":true}")]
+    public async Task WrongShapedResumeDataRestartsFromZero(string metadata)
+    {
+        byte[] payload = [1, 2, 3, 4];
+        using var temp = new TempDirectory();
+        var store = new LocalModelStore(temp.Path);
+        var descriptor = Descriptor(Sha256Of(payload));
+        var path = store.PathFor(descriptor);
+        File.WriteAllBytes(path + ".part", [9, 9]);
+        File.WriteAllText(path + ".part.json", metadata);
+        var handler = new StubHandler(payload);
+        using var client = new HttpClient(handler);
+        using var installer = new ModelInstaller(store, client);
+
+        Assert.False((await installer.InstallAsync(descriptor)).Resumed);
+        Assert.Equal(0, handler.LastRangeFrom);
+        Assert.Equal(payload, File.ReadAllBytes(path));
+    }
 
     [Fact]
     public async Task UnpinnedDigestIsRefusedByDefault()

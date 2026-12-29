@@ -78,6 +78,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,7 +187,7 @@ def extract(tarball: Path, wanted: dict[str, str], into: Path) -> dict[str, Path
     by_name = {filename: sentence_id for sentence_id, filename in wanted.items()}
     found: dict[str, Path] = {}
 
-    with tarfile.open(tarball, "r:gz") as archive:
+    with tempfile.TemporaryDirectory(dir=into) as staging, tarfile.open(tarball, "r:gz") as archive:
         for member in archive:
             if not member.isfile():
                 continue
@@ -195,12 +196,14 @@ def extract(tarball: Path, wanted: dict[str, str], into: Path) -> dict[str, Path
             if sentence_id is None:
                 continue
             target = into / f"{sentence_id}.wav"
-            if not target.exists() or target.stat().st_size != member.size:
-                source = archive.extractfile(member)
-                if source is None:
-                    continue
-                with target.open("wb") as handle:
-                    shutil.copyfileobj(source, handle)
+            # Size alone cannot establish that an older clip is from the pinned archive.
+            source = archive.extractfile(member)
+            if source is None:
+                continue
+            fresh = Path(staging) / target.name
+            with source, fresh.open("wb") as handle:
+                shutil.copyfileobj(source, handle)
+            fresh.replace(target)
             found[sentence_id] = target
 
     return found
@@ -209,6 +212,8 @@ def extract(tarball: Path, wanted: dict[str, str], into: Path) -> dict[str, Path
 def uindosill(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     """The built CLI, run from the repository. Release, because that is what the numbers describe."""
     binary = ROOT / "src" / "Parakeet.Cli" / "bin" / "Release" / "net10.0" / "uindosill.exe"
+    if not binary.exists() and sys.platform != "win32":
+        binary = binary.with_suffix("")
     if not binary.exists():
         raise SystemExit(
             f"{binary} is not there. Build first:  dotnet build Uindosill.slnx -c Release")
@@ -225,6 +230,8 @@ def transcribe(audio: dict[str, Path], into: Path, threads: int) -> tuple[dict[s
     the point — every figure in this file is meant to be reproducible without a GPU.
     """
     into.mkdir(parents=True, exist_ok=True)
+    if not audio:
+        raise SystemExit("no audio clips to transcribe")
 
     # Bare file names with the working directory set to where they live, not absolute paths.
     # Windows caps a command line at 32,767 characters, and 348 absolute paths under runs/cascade/
@@ -235,27 +242,32 @@ def transcribe(audio: dict[str, Path], into: Path, threads: int) -> tuple[dict[s
     names = [audio[key].name for key in sorted(audio)]
     directory = next(iter(audio.values())).parent
 
-    started = time.perf_counter()
-    result = uindosill(
-        "transcribe", "--backend", "cpu", "--threads", str(threads),
-        "-f", "txt", "-o", str(into.resolve()), *names, cwd=directory)
-    elapsed = time.perf_counter() - started
+    # A fresh directory prevents both collision renames and stale results on partial failure.
+    with tempfile.TemporaryDirectory(dir=into) as staging:
+        work = Path(staging).resolve()
+        started = time.perf_counter()
+        result = uindosill(
+            "transcribe", "--backend", "cpu", "--threads", str(threads),
+            "-f", "txt", "-o", str(work), *names, cwd=directory)
+        elapsed = time.perf_counter() - started
 
-    if result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        raise SystemExit(f"transcribe exited {result.returncode}")
+        if result.returncode != 0:
+            sys.stderr.write(result.stdout)
+            sys.stderr.write(result.stderr)
+            raise SystemExit(f"transcribe exited {result.returncode}")
 
-    recognised: dict[str, str] = {}
-    for sentence_id in audio:
-        written = into / f"{sentence_id}.txt"
-        if not written.exists():
-            recognised[sentence_id] = ""
-            continue
-        # The .txt carries [hh:mm:ss] prefixes per segment; the sentence is what is left.
-        text = written.read_text(encoding="utf-8")
-        text = re.sub(r"^\[\d{2}:\d{2}:\d{2}\]\s*", "", text, flags=re.MULTILINE)
-        recognised[sentence_id] = " ".join(text.split())
+        recognised: dict[str, str] = {}
+        for sentence_id in audio:
+            written = work / f"{sentence_id}.txt"
+            if not written.is_file():
+                raise SystemExit(f"transcribe produced no output for {sentence_id}")
+            # The .txt carries [hh:mm:ss] prefixes per segment; the sentence is what is left.
+            text = written.read_text(encoding="utf-8")
+            text = re.sub(r"^\[\d{2}:\d{2}:\d{2}\]\s*", "", text, flags=re.MULTILINE)
+            recognised[sentence_id] = " ".join(text.split())
+
+        for sentence_id in audio:
+            (work / f"{sentence_id}.txt").replace(into / f"{sentence_id}.txt")
 
     return recognised, elapsed
 
@@ -267,9 +279,10 @@ def word_error_rate(hypotheses: Path, references: dict[str, str], into: Path) ->
     for sentence_id, text in references.items():
         (reference_dir / f"{sentence_id}.txt").write_text(text, encoding="utf-8")
 
-    files = sorted(path.name for path in hypotheses.glob("*.txt"))
-    if not files:
-        return {"error": "no hypotheses to score"}
+    # Score only the exact sentence ids requested for this run, never stale or renamed files.
+    files = [f"{sentence_id}.txt" for sentence_id in sorted(references)]
+    if not files or any(not (hypotheses / name).is_file() for name in files):
+        return {"error": "missing hypotheses for this run"}
 
     # Bare names again, for the argument-length reason in `transcribe` above.
     result = uindosill(
@@ -320,45 +333,99 @@ def numeral_recall(hypotheses: list[str], references: list[str]) -> tuple[int, i
     return hit, total
 
 
-def compare_normaliser(run: Path, language: str) -> int:
-    """Score a finished cascade run's own text through the shipping C# path and diff the two.
+# The merged ONNX graphs and tokenizer/configuration consumed by the shipping translator.
+SHIPPING_FILES = {
+    "encoder_model.onnx", "decoder_model_merged.onnx", "config.json", "generation_config.json",
+    "source.spm", "target.spm", "vocab.json", "tokenizer_config.json",
+}
 
-    The cascade arm above translates in Python, so it does **not** apply
-    `GermanNumberWords` — that rewrite lives in `TranslationRequest.Mark`, on the C# side. Running
-    the same recognised text through `uindosill translate` therefore produces the *shipping*
-    output, and the difference between the two is what the rewrite buys. Both halves come from one
-    finished run, so the sentences, the recogniser output and the references are identical and the
-    only variable is the path.
 
-    What the difference is **not** cleanly attributable to: the C# beam search is a port, and its
-    agreement with Python was established on FLEURS transcripts rather than on recogniser output.
-    So this reports how many of the differing lines carry a German compound number token, which is
-    what says whether the rewrite explains them or something else does.
-    """
-    directory = run / language
-    sentences = [json.loads(line) for line in (directory / "sentences.jsonl").read_text(encoding="utf-8").splitlines()]
-    if not sentences:
-        raise SystemExit(f"no sentences in {directory / 'sentences.jsonl'}")
+def verify_variant(variant: Path, manifest: dict, *, shipping: bool = False) -> None:
+    expected = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(expected, dict) or not expected:
+        raise SystemExit("cannot verify weights: no variantManifest file digests")
+    if shipping and (not SHIPPING_FILES.issubset(expected) or
+                     set(expected).intersection({"decoder_model.onnx", "decoder_with_past_model.onnx"})):
+        raise SystemExit("weight verification failed: expected a complete merged ONNX export")
+
+    # Enumerate the actual directory instead of following filenames from a report. An extra graph,
+    # tokenizer or external data file could otherwise change what the loader consumes.
+    files = {path.relative_to(variant).as_posix(): path for path in variant.rglob("*")
+             if path.is_file() and path.name != "manifest.json"}
+    if files.keys() != expected.keys():
+        raise SystemExit(f"weight verification failed: files in {variant} differ from the manifest")
+    for name, path in files.items():
+        if sha256_of(path) != expected[name]:
+            raise SystemExit(f"weight verification failed: SHA-256 mismatch for {path}")
+
+
+def verify_cascade_weights(run: Path, variant_override: Path | None = None) -> tuple[Path, dict]:
+    """Verify the ONNX variant directory matches the cascade run's recorded manifest digests."""
+    cascade_path = run / "cascade.json"
+    if not cascade_path.exists():
+        raise SystemExit(
+            f"cannot verify weights: {cascade_path} does not exist. "
+            "compare_normaliser requires a finished cascade run with recorded variantManifest digests."
+        )
+    try:
+        meta = json.loads(cascade_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(f"cannot read {cascade_path}: {error}") from error
+
+    if not isinstance(meta, dict):
+        raise SystemExit(f"cannot read {cascade_path}: expected a run object")
+    recorded_variant = meta.get("variant")
+    variant_dir = variant_override if variant_override is not None else (
+        Path(recorded_variant) if isinstance(recorded_variant, str) and recorded_variant else None
+    )
+    if variant_dir is None or not variant_dir.is_dir():
+        raise SystemExit(
+            f"cannot verify weights: variant directory {variant_dir!r} does not exist. "
+            "Pass --variant pointing to the exported ONNX directory that produced this cascade run."
+        )
+
+    verify_variant(variant_dir, meta.get("variantManifest"), shipping=True)
+    return variant_dir, meta
+
+
+def compare_normaliser(run: Path, language: str, variant_override: Path | None = None) -> int:
+    """Compare the cascade and shipping paths on the recorded sentences and pinned weights."""
+    variant_dir, cascade_meta = verify_cascade_weights(run, variant_override)
+    languages = cascade_meta.get("languages")
+    if not isinstance(languages, dict) or not isinstance(languages.get(language), dict):
+        raise SystemExit(f"the recorded cascade run did not score {language}")
+    path = run / language / "sentences.jsonl"
+    recorded = languages[language]
+    if recorded.get("sentencesSha256") and sha256_of(path) != recorded["sentencesSha256"]:
+        raise SystemExit(f"recorded sentences differ from {path}")
+    sentences = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    if not sentences or len(sentences) != recorded.get("scoredSentences"):
+        raise SystemExit(f"sentence count in {path} does not match the recorded cascade run")
 
     out = run / "normaliser"
     out.mkdir(parents=True, exist_ok=True)
-    source = out / f"{language}-asr.txt"
-    source.write_text(NEWLINE.join(s["recognised"] for s in sentences) + NEWLINE, encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=out) as staging:
+        work = Path(staging).resolve()
+        source = work / f"{language}-asr.txt"
+        source.write_text(NEWLINE.join(s["recognised"] for s in sentences) + NEWLINE, encoding="utf-8")
+        print(f"translating {len(sentences)} {language} lines through the shipping path ...", flush=True)
+        result = uindosill(
+            "translate", "--model-path", str(variant_dir.resolve()), "-o", str(work), source.name, cwd=work)
+        if result.returncode != 0:
+            sys.stderr.write(result.stdout)
+            sys.stderr.write(result.stderr)
+            raise SystemExit(f"translate exited {result.returncode}")
 
-    print(f"translating {len(sentences)} {language} lines through the C# shipping path ...", flush=True)
-    result = uindosill("translate", "-o", str(out.resolve()), source.name, cwd=out)
-    if result.returncode != 0:
-        sys.stderr.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        raise SystemExit(f"translate exited {result.returncode}")
+        translated = work / f"{language}-asr.en.txt"
+        if not translated.is_file():
+            raise SystemExit(f"translate produced no {translated.name}")
+        shipping = translated.read_text(encoding="utf-8").splitlines()
+        if len(shipping) != len(sentences):
+            raise SystemExit(f"{len(shipping)} lines back for {len(sentences)} in")
+        source.replace(out / source.name)
+        translated.replace(out / translated.name)
 
-    # The command's own numeral flag, which is the other thing worth recording: how often it fires
-    # on real recogniser output, which nothing had measured.
     flag = [line for line in result.stderr.splitlines() if "a number the English does not" in line]
-
-    shipping = (out / f"{language}-asr.en.txt").read_text(encoding="utf-8").splitlines()
-    if len(shipping) != len(sentences):
-        raise SystemExit(f"{len(shipping)} lines back for {len(sentences)} in")
 
     harness = load_translation_harness()
     references = [s["reference"] for s in sentences]
@@ -379,6 +446,11 @@ def compare_normaliser(run: Path, language: str) -> int:
 
     report = {
         "language": language,
+        "model": cascade_meta.get("model"),
+        "variant": str(variant_dir),
+        "verifiedWeightFiles": len(cascade_meta["variantManifest"]["files"]),
+        "cascadeDecode": cascade_meta.get("decode"),
+        "comparison": "Cascade versus shipping translation path, including the German number rewrite.",
         "sentences": len(sentences),
         "chrF2ppWithoutNormaliser": without,
         "chrF2ppWithNormaliser": with_it,
@@ -398,7 +470,7 @@ def compare_normaliser(run: Path, language: str) -> int:
     # summary.json and nothing else, so a figure that exists only in a differently-named JSON is a
     # figure the other machine never sees.
     lines = [
-        f"# What the German number rewrite buys — {language}, {len(sentences)} sentences",
+        f"# German number rewrite and translation path comparison — {language}, {len(sentences)} sentences",
         "",
         "Both columns are the same recognised text through the same weights. The left is the Python",
         "path the cascade arm uses, which does **not** apply `GermanNumberWords`; the right is",
@@ -413,8 +485,7 @@ def compare_normaliser(run: Path, language: str) -> int:
         f"chrF++ signature `{signature}`.",
         "",
         f"**{len(changed)} lines changed and {len(compound)} of them carry a German compound number token.**",
-        "That is what attributes the difference to the rewrite rather than to the C# port, whose",
-        "agreement with Python was established on FLEURS transcripts and never on recogniser output.",
+        "Both the number rewrite and decoding differences can affect the result.",
         "",
         "**chrF++ understates this by design.** A corpus metric cannot report a number error — the",
         "difference between *\"in 1889\"* and *\"in the eighteenth century\"* is a handful of character",
@@ -472,9 +543,10 @@ def wer_rate(wer: dict) -> float | str:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--variant", type=Path,
-                        default=ROOT / "runs" / "translation-onnx" / "fp32-merged",
-                        help="the exported ONNX directory, which must be the one that ships")
+    default_variant = ROOT / "runs" / "translation-onnx" / "fp32-merged"
+    parser.add_argument("--variant", type=Path, default=None,
+                        help="the exported ONNX directory, which must be the one that ships "
+                             f"(default: {default_variant})")
     parser.add_argument("--languages", default=",".join(CASCADE_LANGUAGES))
     parser.add_argument("--sentences", type=int, default=0,
                         help="sentences per language; 0 (the default) for every shared sentence")
@@ -486,13 +558,18 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--compare-normaliser", type=Path, default=None,
                         help="a finished run directory: re-translate its recognised text through "
-                             "the C# shipping path and report what GermanNumberWords buys")
+                             "the shipping path using the run's recorded ONNX weights")
     args = parser.parse_args()
 
     if args.compare_normaliser is not None:
-        return compare_normaliser(args.compare_normaliser, "de")
+        return compare_normaliser(args.compare_normaliser, "de", variant_override=args.variant)
 
+    args.variant = (args.variant or default_variant).resolve()
     harness = load_translation_harness()
+    variant_manifest = harness.manifest_digests(args.variant)
+    if variant_manifest is not None:
+        verify_variant(args.variant, variant_manifest)
+    model_name = harness.manifest_model(args.variant)
 
     languages = [code.strip() for code in args.languages.split(",") if code.strip()]
     unknown = [code for code in languages
@@ -603,6 +680,7 @@ def main() -> int:
         per_language[code] = {
             "config": config,
             "scoredSentences": len(ids),
+            "sentencesSha256": sha256_of(out / code / "sentences.jsonl"),
             "clipsMissing": len(missing),
             "emptyTranscripts": empty,
             "chrF2ppTextIn": text_in_score,
@@ -616,9 +694,9 @@ def main() -> int:
 
     result = {
         "producedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "model": harness.manifest_model(args.variant),
+        "model": model_name,
         "variant": str(args.variant),
-        "variantManifest": harness.manifest_digests(args.variant),
+        "variantManifest": variant_manifest,
         "corpus": {"dataset": "google/fleurs", "split": "test", "revision": FLEURS_REVISION,
                    "files": corpus},
         "decode": {"numBeams": args.num_beams, "batchSize": args.batch_size,

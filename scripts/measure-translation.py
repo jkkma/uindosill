@@ -358,6 +358,7 @@ def main() -> int:
 
     corpus = {FLEURS_CONFIGS[TARGET]: {"sha256": english_digest, "sentences": len(english)}}
     per_language: dict[str, dict] = {}
+    degenerate_rows: list[dict] = []
 
     model = tokenizer = None
     degenerate_repetition = None
@@ -467,19 +468,27 @@ def main() -> int:
                     }, ensure_ascii=False) + "\n")
 
             # Every flagged hypothesis in one file, verbatim, across all languages, with which of
-            # the two failures it is. A count says how many and a rate says how often; only the text
-            # says what the failure looks like, and the two failures do not look alike.
+            # the two failures it is. Collected per run and written fresh so reusing --out never
+            # appends duplicate or stale rows.
             if collapsed or trailing:
-                with (out / "degenerate.jsonl").open("a", encoding="utf-8") as handle:
-                    for sentence_id, source, hypothesis, unit, kind in zip(
-                            chosen, sources, hypotheses, units, kinds):
-                        if unit is not None:
-                            handle.write(json.dumps({
-                                "language": code, "id": sentence_id, "kind": kind,
-                                "repeatedUnit": unit, "source": source, "hypothesis": hypothesis,
-                            }, ensure_ascii=False) + "\n")
+                for sentence_id, source, hypothesis, unit, kind in zip(
+                        chosen, sources, hypotheses, units, kinds):
+                    if unit is not None:
+                        degenerate_rows.append({
+                            "language": code, "id": sentence_id, "kind": kind,
+                            "repeatedUnit": unit, "source": source, "hypothesis": hypothesis,
+                        })
 
         per_language[code] = entry
+
+    if not args.floor_only:
+        degenerate_path = out / "degenerate.jsonl"
+        if degenerate_rows:
+            with degenerate_path.open("w", encoding="utf-8") as handle:
+                for row in degenerate_rows:
+                    handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        else:
+            degenerate_path.unlink(missing_ok=True)
 
     result = {
         "producedAt": datetime.now(timezone.utc).isoformat(),
@@ -498,8 +507,6 @@ def main() -> int:
             "Spanish is es_419, the only Spanish config FLEURS publishes.",
             "Whether the same sentence id is the same sentence across configs. The id overlap is "
             "checked and reported; semantic alignment is taken on the dataset card's word.",
-            "The per-language margins the gate requires. This computes the floors; what margin "
-            "clears them is the maintainer's to ratify.",
         ],
     }
 
@@ -509,7 +516,12 @@ def main() -> int:
     print(f"\nwrote {out / 'translation-quality.json'} and summary.md")
 
     if args.adequacy_sheet:
-        written = write_adequacy_sheet(out / "adequacy-es-en.md", out, args.adequacy_rows, args.seed)
+        es_scored = not args.floor_only and "chrF2pp" in per_language.get("es", {})
+        written = (
+            write_adequacy_sheet(out / "adequacy-es-en.md", out, args.adequacy_rows, args.seed)
+            if es_scored
+            else 0
+        )
         print(f"wrote {out / 'adequacy-es-en.md'} — {written} rows to rate" if written
               else "no Spanish hypotheses to build an adequacy sheet from (run without --floor-only)")
 
@@ -536,10 +548,11 @@ def manifest_model(variant: Path) -> str | None:
         return None
 
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    if variant.name not in data.get("variants", {}):
+    entry = data.get("variants", {}).get(variant.name)
+    if entry is None:
         return None
 
-    return data.get("model")
+    return entry.get("model", data.get("model"))
 
 
 def manifest_digests(variant: Path) -> dict | None:
@@ -554,7 +567,7 @@ def manifest_digests(variant: Path) -> dict | None:
         return None
 
     return {
-        "revision": data.get("revision"),
+        "revision": entry.get("revision") if "revision" in entry else data.get("revision"),
         "layout": entry.get("layout"),
         "totalBytes": entry.get("totalBytes"),
         "files": {f["fileName"]: f["sha256"] for f in entry.get("files", [])},

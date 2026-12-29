@@ -251,34 +251,12 @@ internal static class TranscribeCommand
 
         WarnAboutThreads(context, parsed, engine);
 
-        // Pre-tripped by --fake, which is the canned engine's whole point: it answers cpu whatever
-        // was asked for, and a fallback line about a backend it was never going to use is noise.
-        var backendChecked = parsed.HasFlag("fake");
         var backendWasNamed = parsed.Value("backend") is { Length: > 0 };
-
-        // The engine loads lazily, on the first decode, so the backend it resolved to is not
-        // knowable until something asks it to load. Doing that here — once for the batch, from the
-        // first file that exists — is what puts the fallback line ahead of the fifty minutes it is
-        // there to explain, rather than after them or, as it was, never.
-        async ValueTask EnsureEngineLoadedAsync(CancellationToken token)
-        {
-            if (backendChecked)
-            {
-                await engine.LoadAsync(token).ConfigureAwait(false);
-                return;
-            }
-
-            backendChecked = true;
-
-            if (await LoadAndDescribeBackendAsync(engine, requestedBackend, backendWasNamed, token)
-                    .ConfigureAwait(false) is { } fallback)
-            {
-                context.WriteError(fallback);
-            }
-        }
+        var ensureEngineLoadedAsync = CreateEngineLoader(
+            context, engine, requestedBackend, backendWasNamed, parsed.HasFlag("fake"));
 
         var runner = new BatchTranscriptionRunner((job, progress, token) => RunOneAsync(
-            context, engine, EnsureEngineLoadedAsync, labeller, translator, job, options, speakerOptions,
+            context, engine, ensureEngineLoadedAsync, labeller, translator, job, options, speakerOptions,
             translationOptions, tidier, tidyOptions, progress, quiet, token, tracePaths.GetValueOrDefault(job.InputPath)));
 
         var results = await runner.RunAsync(jobs, progress: null, ct).ConfigureAwait(false);
@@ -367,9 +345,14 @@ internal static class TranscribeCommand
         var maxSegment = TimeSpan.FromSeconds(30);
         if (parsed.Value("max-segment") is { Length: > 0 } raw)
         {
-            if (!CommandLineParser.TryParseDouble(raw, out var seconds) || seconds <= 0)
+            if (!CommandLineParser.TryParseDouble(raw, out var seconds) || !double.IsFinite(seconds) || seconds <= 0)
             {
-                throw new CliUsageException($"--max-segment needs a positive number of seconds, got '{raw}'.");
+                throw new CliUsageException($"--max-segment needs a finite positive number of seconds, got '{raw}'.");
+            }
+
+            if (seconds > TimeSpan.FromMinutes(5).TotalSeconds)
+            {
+                throw new CliUsageException($"--max-segment supports at most 300 seconds, got '{raw}'.");
             }
 
             maxSegment = TimeSpan.FromSeconds(seconds);
@@ -622,6 +605,29 @@ internal static class TranscribeCommand
 
         await engine.LoadAsync(ct).ConfigureAwait(false);
         return DescribeBackendFallback(requested, engine.Capabilities.Backend, wasNamed);
+    }
+
+    internal static Func<CancellationToken, ValueTask> CreateEngineLoader(
+        CliContext context, ITranscriptionEngine engine, ComputeBackend requested, bool wasNamed, bool usingFake)
+    {
+        // A failed load can be retried on the next file. Only a successful load can tell us the
+        // actual backend. The fake intentionally reports CPU regardless of the requested backend.
+        var backendChecked = usingFake;
+        return async ct =>
+        {
+            if (backendChecked)
+            {
+                await engine.LoadAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            var fallback = await LoadAndDescribeBackendAsync(engine, requested, wasNamed, ct).ConfigureAwait(false);
+            backendChecked = true;
+            if (fallback is not null)
+            {
+                context.WriteError(fallback);
+            }
+        };
     }
 
     /// <summary>

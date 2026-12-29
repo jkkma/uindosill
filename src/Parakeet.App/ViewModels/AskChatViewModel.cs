@@ -208,6 +208,12 @@ public sealed partial class AskChatViewModel : ObservableObject
 
     partial void OnIsAskingChanged(bool value) => NotifySearchMoreAvailability();
 
+    internal void RefreshTranscriptionAvailability()
+    {
+        NotifySearchMoreAvailability();
+        AskCommand.NotifyCanExecuteChanged();
+    }
+
     private void NotifySearchMoreAvailability()
     {
         foreach (var entry in Entries)

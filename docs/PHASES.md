@@ -53,9 +53,11 @@ engine.
 
 *Exit:* `dotnet test` green on Linux with no weights present.
 
-**Status:** met. Linux CI ran 2389 tests with no weights, display or network — **2376 passed and 13
-skipped**. The Windows run recorded 2377 passed, 12 skipped. The suite exercises platform-specific
-file locking, links and Media Foundation. Other pass and skip figures in this document use Linux CI.
+**Status:** met. The current Release suite has 2558 tests. In the offline Linux run,
+2545 passed and 13 skipped. The Windows CI expectation is 2537 passed, 21 skipped.
+The last observed Windows run recorded 2377 passed, 12 skipped before these changes. The suite
+exercises platform-specific file locking, links and Media Foundation. Other figures below reflect
+historical runs.
 
 **Tests that need an artefact are opt-in.** Earlier tests ran whenever they found an artefact in the
 expected location, so the results depended on what happened to be installed. Pass the FLEURS
@@ -99,7 +101,7 @@ converter the speaker measurement is scored with.
 
 *Exit:* usable on its own; `bench` reproduces Phase 0.
 
-**Status:** the suite includes 258 CLI tests. The end-to-end tests use a fake recogniser.
+**Status:** The suite includes 279 CLI tests. The end-to-end tests use a fake recogniser.
 `bench` sweeps batch size and reports the default CPU thread count. `transcribe --threads`
 sets the session thread count for Cohere Transcribe 2.
 

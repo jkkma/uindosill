@@ -429,19 +429,32 @@ public static class PythonRuntime
             return true;
         }
 
-        // An archive can supply only the bundled interpreter. It cannot repair an explicit bad
-        // interpreter or package override, so keep the resolver's reason in those cases.
-        var interpreterOverride = Environment.GetEnvironmentVariable(InterpreterVariable);
-        var packagesOverride = Environment.GetEnvironmentVariable(PackagesVariable);
-        if (interpreterOverride is not { Length: > 0 }
-            && (packagesOverride is not { Length: > 0 } || HasEngines(packagesOverride))
-            && FindArchive(baseDirectory) is not null)
+        if (CanSupplyInterpreterFromArchive() && FindArchive(baseDirectory) is not null)
         {
+            // A fresh install still needs the manifest to name the unpacked interpreter.
+            try
+            {
+                _ = ReadArchiveManifest(baseDirectory);
+            }
+            catch (PythonSidecarException exception)
+            {
+                reason = exception.Message;
+                return false;
+            }
+
             reason = null;
             return true;
         }
 
         return false;
+    }
+
+    internal static bool CanSupplyInterpreterFromArchive()
+    {
+        // Unpacking cannot repair an explicit bad interpreter or package override.
+        var packages = Environment.GetEnvironmentVariable(PackagesVariable);
+        return Environment.GetEnvironmentVariable(InterpreterVariable) is not { Length: > 0 }
+            && (packages is not { Length: > 0 } || HasEngines(packages));
     }
 
     /// <summary>The shipped archive beside the application, or null where this build has none.</summary>
@@ -477,14 +490,9 @@ public static class PythonRuntime
 
         try
         {
-            var read = JsonSerializer.Deserialize<ArchiveManifest>(File.ReadAllText(manifest));
-            return read is { Id.Length: > 0 } ? read : null;
+            return ReadArchiveManifest(baseDirectory);
         }
-        catch (JsonException)
-        {
-            return null;
-        }
-        catch (IOException)
+        catch (PythonSidecarException)
         {
             return null;
         }
@@ -530,12 +538,16 @@ public static class PythonRuntime
                 "whole numbers and the reader takes them as such. This is a packaging fault.",
                 exception);
         }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PythonSidecarException(
+                $"{ArchiveManifestFileName} could not be read: {exception.Message}", exception);
+        }
 
-        return read is { Id.Length: > 0 }
+        return read is not null && PythonBundleInstaller.IsUnpackedBundleName(read.Id)
             ? read
             : throw new PythonSidecarException(
-                $"{ArchiveManifestFileName} parsed but names no bundle id, so there is no directory " +
-                "to unpack into. This is a packaging fault.");
+                $"{ArchiveManifestFileName} has an invalid bundle id. Expected a 64-character lowercase SHA-256 digest.");
     }
 
     /// <summary>

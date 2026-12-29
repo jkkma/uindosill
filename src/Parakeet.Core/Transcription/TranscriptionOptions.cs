@@ -125,7 +125,7 @@ public sealed record TranscriptionOptions
             throw new ArgumentOutOfRangeException(nameof(ThreadCount), threads, "Thread count must be at least one.");
         }
 
-        if (LowConfidenceThreshold is { } threshold && (threshold < 0f || threshold > 1f))
+        if (LowConfidenceThreshold is { } threshold && !(threshold >= 0f && threshold <= 1f))
         {
             throw new ArgumentOutOfRangeException(
                 nameof(LowConfidenceThreshold), threshold, "Confidence threshold must be within [0, 1].");

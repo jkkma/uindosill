@@ -82,8 +82,15 @@ def fixture_for(engine: Any) -> dict[str, Any] | None:
     return matching[0] if matching else None
 
 
+def _sentences(document: dict[str, Any], key: str) -> list[str]:
+    items = document.get(key) if isinstance(document, dict) else None
+    if not isinstance(items, list) or not items or not all(isinstance(item, str) and item.strip() for item in items):
+        raise ValueError(f"parity {key} must be a nonempty array of nonblank strings")
+    return items
+
+
 def sources(fixture: dict[str, Any]) -> list[str]:
-    return list(fixture["sources"])
+    return _sentences(fixture, "sources")
 
 
 def compute(engine: Any, fixture: dict[str, Any]) -> list[str]:
@@ -111,7 +118,7 @@ def check(engine: Any) -> dict[str, Any]:
         return {"available": False, "reason": f"no parity reference committed at {path}"}
 
     with open(path, encoding="utf-8") as handle:
-        expected = list(json.load(handle)["translations"])
+        expected = _sentences(json.load(handle), "translations")
 
     actual = compute(engine, fixture)
     if len(expected) != len(actual):

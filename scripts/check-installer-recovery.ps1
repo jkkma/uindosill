@@ -371,6 +371,18 @@ function Set-Renamable([string] $Relative, [bool] $Allowed) {
     }
 }
 
+function Set-Denied([string] $Path, [string] $Right, [bool] $Denied) {
+    if ($Denied) { & icacls.exe $Path /deny "*S-1-1-0:($Right)" | Out-Null }
+    else { & icacls.exe $Path /remove:d '*S-1-1-0' | Out-Null }
+    if ($LASTEXITCODE -ne 0) { throw "Could not change the permissions of $Path." }
+}
+
+# Files with the names that Setup gives its temporary files.
+$lookalikes = 'is-0A1B2C3D4E.tmp', 'asr/is-0A1B2C3D4E.tmp', 'install-staging/is-0A1B2C3D4E.tmp', 'install-backup/is-0A1B2C3D4E.tmp'
+
+# Every file here with such a name, including any that a stopped Setup left.
+function Get-Temporaries { (Get-Tree $app).Keys | Where-Object { $_ -match '(^|/)is-[0-9A-Z]{10}\.tmp$' } }
+
 # Stops Setup part-way through the swap: earlier files are replaced and the old ones are in the backup.
 function Stop-SetupDuringSwap {
     Set-Renamable 'zz/last.dll' $false
@@ -384,6 +396,23 @@ function Stop-SetupDuringSwap {
     }
     finally { Set-Renamable 'zz/last.dll' $true }
     Assert (Test-Path -LiteralPath $pending) 'An interrupted install must leave its pending inventory.'
+}
+
+# Stops an uninstall part-way: every file but the last is in the backup. Leaves install-backup/zz/notes.txt.
+function Stop-UninstallDuringMove {
+    # A backup folder that takes no new files holds up the last move.
+    Write-Text (Join-Path $backup 'zz/notes.txt')
+    Set-Denied (Join-Path $backup 'zz') 'WD' $true
+    try {
+        $uninstall = Start-Uninstall
+        Wait-Until 'the removal to begin' { Test-Path -LiteralPath (Join-Path $backup 'asr/transcribe.dll') }
+        Start-Sleep -Milliseconds 300
+        $uninstall.Kill($true)
+        $uninstall.WaitForExit()
+        $uninstall.Dispose()
+    }
+    finally { Set-Denied (Join-Path $backup 'zz') 'WD' $false }
+    Assert (Test-Path -LiteralPath $pending) 'An interrupted uninstall must leave a pending inventory.'
 }
 
 function Reset-Install([switch] $Empty) {
@@ -574,21 +603,39 @@ switch ($Group) {
     'recovery' {
         Test-Case 'update after Setup was stopped during the swap' {
             Stop-SetupDuringSwap
-            Write-Text (Join-Path $app 'is-important1.tmp')
+            $leftover = @(Get-Temporaries)
             Assert-Code (Invoke-Setup 'new') 0
-            Assert-Installed 'new' 'is-important1.tmp'
+            Assert-Installed 'new' $leftover
+        }
+        Test-Case 'files named like temporary files survive a stopped Setup, a retry and an uninstall' {
+            foreach ($file in $lookalikes) { Write-Text (Join-Path $app $file) }
+            Stop-SetupDuringSwap
+            # The stopped Setup can leave some of its own, and nothing tells the two apart.
+            $kept = @(Get-Temporaries)
+            foreach ($file in $lookalikes) { Assert ($file -in $kept) "The stopped Setup removed $file." }
+            $running = Hold-Mutex
+            try { Assert-Code (Invoke-Setup 'new') 5 } finally { $running.Dispose() }
+            Assert-Installed 'old' ($kept + 'install-files.pending', 'asr/cohere.dll')
+            Assert-Code (Invoke-Setup 'new') 0
+            Assert-Installed 'new' $kept
+            Assert-Code (Invoke-Uninstall) 0
+            Assert-Removed $kept
+            foreach ($file in $lookalikes) {
+                Assert ([IO.File]::ReadAllText((Join-Path $app $file)) -eq 'Not part of the application.') "$file changed."
+            }
         }
         Test-Case 'failed retry after an interrupted swap restores the previous version' {
             Stop-SetupDuringSwap
+            $leftover = @(Get-Temporaries)
             $running = Hold-Mutex
             try { Assert-Code (Invoke-Setup 'new') 5 } finally { $running.Dispose() }
             # What the stopped Setup added stays listed as pending until an install succeeds.
-            $leftover = @(Get-ChildItem -LiteralPath $app -Filter 'is-*.tmp' | ForEach-Object Name)
             Assert-Installed 'old' ($leftover + 'install-files.pending', 'asr/cohere.dll')
             Assert-Code (Invoke-Setup 'old') 0
-            Assert-Installed 'old'
+            Assert-Installed 'old' $leftover
         }
         Test-Case 'originals survive when the first attempt to restore them is incomplete' {
+            $file = $null
             Set-Renamable 'zz/last.dll' $false
             try {
                 $setup = Start-Setup 'new' '/RESTARTAPP', "/DIR=$app"
@@ -598,7 +645,7 @@ switch ($Group) {
             }
             finally {
                 Set-Renamable 'zz/last.dll' $true
-                $file.Dispose()
+                if ($file) { $file.Dispose() }
             }
             $log = Read-Log
             foreach ($sentence in 'could not be fully restored', 'was not updated.', 'needs repair') {
@@ -632,17 +679,73 @@ switch ($Group) {
             try { Assert-Code (Invoke-Setup 'new') 5 } finally { $running.Dispose() }
             Assert-Installed 'old'
         }
+        Test-Case 'a leftover backup that Windows will not describe is not taken as gone' {
+            $hidden = Join-Path $backup 'readme.txt'
+            Write-Text $hidden 'out of date'
+            # Reading a file's attributes takes this right on the file or the right to list its folder.
+            Set-Denied $hidden 'RA' $true
+            try {
+                Set-Denied $backup 'RD' $true
+                try { Assert-Code (Invoke-Setup 'new') 7, 8 } finally { Set-Denied $backup 'RD' $false }
+            }
+            finally { Set-Denied $hidden 'RA' $false }
+            Assert ((Read-Log).Contains('earlier update are still in use')) 'The Setup log does not name the reason.'
+            Assert-Installed 'old' 'install-backup/readme.txt'
+            Assert-Code (Invoke-Setup 'new') 0
+            Assert-Installed 'new'
+        }
         Test-Case 'interrupted swap with damaged inventories' {
             Stop-SetupDuringSwap
+            $leftover = @(Get-Temporaries)
             foreach ($path in $pending, (Join-Path $app 'install-files.txt')) {
                 if (Test-Path -LiteralPath $path) { [IO.File]::WriteAllBytes($path, [byte[]]::new(400)) }
             }
             Assert-Code (Invoke-Setup 'new') 0
             # Without an inventory, files only the previous version owned are no longer known.
-            Assert-Installed 'new' 'parakeet.dll', 'native/vulkan/gone.dll'
+            Assert-Installed 'new' ($leftover + 'parakeet.dll', 'native/vulkan/gone.dll')
         }
         Test-Case 'uninstall after an interrupted swap' {
+            foreach ($file in $lookalikes) { Write-Text (Join-Path $app $file) }
             Stop-SetupDuringSwap
+            $kept = @(Get-Temporaries)
+            Assert-Code (Invoke-Uninstall) 0
+            Assert-Removed $kept
+            foreach ($file in $lookalikes) { Assert ($file -in $kept) "The stopped Setup removed $file." }
+        }
+        Test-Case 'an uninstall that was stopped part-way is restored by the next Setup' {
+            $kept = $lookalikes + 'install-backup/zz/notes.txt'
+            foreach ($file in $kept) { Write-Text (Join-Path $app $file) }
+            Stop-UninstallDuringMove
+            $running = Hold-Mutex
+            try { Assert-Code (Invoke-Setup 'new') 5 } finally { $running.Dispose() }
+            Assert-Installed 'old' ($kept + 'install-files.pending')
+            Assert-Code (Invoke-Setup 'new') 0
+            Assert-Installed 'new' $kept
+        }
+        Test-Case 'an uninstall that was stopped part-way can be repeated' {
+            $kept = $lookalikes + 'install-backup/zz/notes.txt'
+            foreach ($file in $kept) { Write-Text (Join-Path $app $file) }
+            Stop-UninstallDuringMove
+            Assert-Code (Invoke-Uninstall) 0
+            Assert-Removed $kept
+        }
+        Test-Case 'uninstall puts the files back when it cannot remove its list of them' {
+            Write-Text $pending "readme.txt`r`n"
+            $file = Lock-File 'install-files.pending'
+            try { Assert ((Invoke-Uninstall) -ne 0) 'Uninstall deleted files that were still listed as pending.' }
+            finally { $file.Dispose() }
+            Assert ((Read-Log).Contains('could not remove the list of files to put back')) 'The log does not name the reason.'
+            Assert-Installed 'old' 'install-files.pending'
+            Assert-Code (Invoke-Uninstall) 0
+            Assert-Removed
+        }
+        Test-Case 'uninstall moves nothing when it cannot save its list of files' {
+            # A folder with the name of the inventory stands in for a disk with no room for it.
+            Write-Text (Join-Path $pending 'notes.txt')
+            Assert ((Invoke-Uninstall) -ne 0) 'Uninstall went on without a list of the files it moves.'
+            Assert ((Read-Log).Contains('could not save the list of files to remove')) 'The log does not name the reason.'
+            Assert-Installed 'old' 'install-files.pending/notes.txt'
+            Remove-Item -LiteralPath $pending -Recurse
             Assert-Code (Invoke-Uninstall) 0
             Assert-Removed
         }

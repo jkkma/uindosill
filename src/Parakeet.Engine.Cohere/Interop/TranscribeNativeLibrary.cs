@@ -231,9 +231,10 @@ public static class TranscribeNativeLibrary
         if (OperatingSystem.IsWindows() && backend == Backend.Cuda)
         {
             var plugin = Path.Combine(directory, "ggml-cuda.dll");
-            if (File.Exists(plugin))
+            if (File.Exists(plugin) && !TryLoad(plugin, out preload))
             {
-                TryLoad(plugin, out preload);
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Could not preload {plugin} with its sibling dependencies. Continuing with ggml's loader.");
             }
         }
 

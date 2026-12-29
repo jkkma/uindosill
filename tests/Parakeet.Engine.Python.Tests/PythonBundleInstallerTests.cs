@@ -110,6 +110,107 @@ public sealed class PythonBundleInstallerTests : IDisposable
         return root;
     }
 
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("not-a-digest")]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    public void InvalidBundleIdentitiesNeverBecomeDirectories(string invalid)
+    {
+        var (appRoot, id) = StageArchive();
+        var userData = TestTemp.NewDirectory("uindosill-data");
+        var path = Path.Combine(appRoot, PythonRuntime.ArchiveManifestFileName);
+        File.WriteAllText(path, File.ReadAllText(path).Replace(id, invalid));
+
+        Assert.Null(PythonRuntime.TryReadArchiveManifest(appRoot));
+        Assert.Null(PythonRuntime.UnpackedDirectory(appRoot, userData));
+        Assert.False(PythonRuntime.CanRun(out var reason, appRoot, userData));
+        var failure = Assert.Throws<PythonSidecarException>(() => PythonBundleInstaller.EnsureUnpacked(
+            baseDirectory: appRoot, userDataDirectory: userData));
+        Assert.Equal(failure.Message, reason);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(userData));
+    }
+
+    [Fact]
+    public void AMissingManifestOnlyDisablesTheArchiveFallback()
+    {
+        var (appRoot, _) = StageArchive();
+        var userData = TestTemp.NewDirectory("uindosill-data");
+        File.Delete(Path.Combine(appRoot, PythonRuntime.ArchiveManifestFileName));
+
+        Assert.False(PythonRuntime.CanRun(out var reason, appRoot, userData));
+        Assert.Contains(PythonRuntime.ArchiveManifestFileName, reason, StringComparison.Ordinal);
+
+        var bundle = StagePackageRoot();
+        Directory.CreateDirectory(Path.GetDirectoryName(Interpreter(bundle))!);
+        File.WriteAllText(Interpreter(bundle), "stand-in");
+        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, bundle);
+        Assert.True(PythonRuntime.CanRun(out reason, appRoot, userData));
+        Assert.Null(reason);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(userData));
+    }
+
+    [Theory]
+    [InlineData(PythonRuntime.InterpreterVariable)]
+    [InlineData(PythonRuntime.PackagesVariable)]
+    public void AnInvalidOverrideDoesNotRebuildTheInstalledBundle(string variable)
+    {
+        var (appRoot, _) = StageArchive();
+        var userData = TestTemp.NewDirectory("uindosill-data");
+        var bundle = PythonBundleInstaller.EnsureUnpacked(baseDirectory: appRoot, userDataDirectory: userData);
+        var marker = Path.Combine(bundle.PackageRoot, "keep");
+        File.WriteAllText(marker, "existing");
+        Environment.SetEnvironmentVariable(variable, Path.Combine(userData, "missing"));
+
+        Assert.Throws<PythonSidecarException>(() => PythonBundleInstaller.EnsureUnpacked(
+            baseDirectory: appRoot, userDataDirectory: userData));
+        Assert.Equal("existing", File.ReadAllText(marker));
+    }
+
+    [Fact]
+    public void UnpackingDoesNotDependOnRemovingAStaleStagingPath()
+    {
+        var (appRoot, id) = StageArchive();
+        var userData = TestTemp.NewDirectory("uindosill-data");
+        var root = Directory.CreateDirectory(Path.Combine(userData, PythonRuntime.BundleDirectoryName));
+        var stale = Path.Combine(root.FullName, ".staging-" + id);
+        File.WriteAllText(stale, "old");
+
+        var bundle = PythonBundleInstaller.EnsureUnpacked(baseDirectory: appRoot, userDataDirectory: userData);
+        Assert.True(File.Exists(bundle.Interpreter));
+        Assert.Equal("old", File.ReadAllText(stale));
+    }
+
+    [Fact]
+    public void AReadFailureIsQuietOnlyDuringAProbe()
+    {
+        var (appRoot, _) = StageArchive();
+        using var held = File.Open(Path.Combine(appRoot, PythonRuntime.ArchiveManifestFileName),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.Null(PythonRuntime.TryReadArchiveManifest(appRoot));
+        var failure = Assert.Throws<PythonSidecarException>(() => PythonRuntime.ReadArchiveManifest(appRoot));
+        Assert.IsAssignableFrom<IOException>(failure.InnerException);
+    }
+
+    [Fact]
+    public async Task AFailedProviderProbeLeavesTheNextVisitFreeToRetry()
+    {
+        var missing = Path.Combine(TestTemp.NewDirectory("uindosill-data"), "missing");
+        Environment.SetEnvironmentVariable(PythonRuntime.InterpreterVariable, missing);
+        Environment.SetEnvironmentVariable(PythonRuntime.CudaPackVariable, missing);
+        SidecarExecutionProviders.Reset();
+        try
+        {
+            Assert.Null(await SidecarExecutionProviders.QueryAsync());
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => SidecarExecutionProviders.QueryAsync(new CancellationToken(true)));
+        }
+        finally
+        {
+            SidecarExecutionProviders.Reset();
+        }
+    }
+
     [Fact]
     public void TheShippedArchiveIsUnpackedUnderTheUserDataDirectoryAndNamedForItsDigest()
     {

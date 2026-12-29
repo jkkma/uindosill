@@ -220,18 +220,22 @@ try {
         Copy-Item -LiteralPath $fresh[-1].FullName -Destination $destination -Force
 
         $document = Get-Content -LiteralPath $destination -Raw | ConvertFrom-Json
+        $actualColdVulkan = $isColdVulkan -and ([string]$document.backend -eq 'vulkan')
         $summary += [PSCustomObject]@{
             Requested = $backend
             Loaded    = $document.backend
             Rtf       = $document.realTimeFactor
-            Cold      = $isColdVulkan
+            Cold      = $actualColdVulkan
             File      = $destination
         }
 
-        if ($isColdVulkan) {
+        if ($actualColdVulkan) {
             "Cold Vulkan run spent $(Get-Date -Format o). RTF $($document.realTimeFactor), processingSec $($document.processingSec)." |
                 Set-Content -LiteralPath $coldMarker
             $coldSpent = $true
+        }
+        elseif ($isColdVulkan) {
+            Write-Host "  Vulkan fell back to '$($document.backend)' — cold Vulkan marker was NOT written." -ForegroundColor Yellow
         }
     }
 
@@ -240,8 +244,8 @@ try {
     Write-Host '── backends ────────────────────────────────────' -ForegroundColor Green
     foreach ($run in $summary) {
         $note = if (-not $run.Loaded) { '  <- the run failed; nothing was measured' }
-                elseif ($run.Cold) { '  <- cold, first ever run on this machine' }
                 elseif ($run.Requested -ne $run.Loaded) { "  <- FELL BACK to $($run.Loaded)" }
+                elseif ($run.Cold) { '  <- cold, first ever run on this machine' }
                 else { '' }
         $colour = if (-not $run.Loaded) { 'Red' } else { 'Gray' }
         Write-Host ("  {0,-8} loaded {1,-8} rtf {2,-8} {3}" -f
@@ -286,7 +290,7 @@ try {
             $block += "| $($run.Requested) | *the run failed — nothing measured* | — |"
             continue
         }
-        $tag = if ($run.Cold) { ' (cold, first ever run)' } else { '' }
+        $tag = if ($run.Cold -and $run.Requested -eq $run.Loaded) { ' (cold, first ever run)' } else { '' }
         $block += "| $($run.Requested)$tag | $($run.Loaded) | $($run.Rtf) |"
     }
 

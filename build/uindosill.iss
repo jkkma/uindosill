@@ -2,11 +2,14 @@
 ; installed copy stays usable until every new file is on disk, and a failed swap restores it.
 ;
 ; install-files.txt      the files this version owns
-; install-files.pending  every file an unfinished install may own; present only until it succeeds
+; install-files.pending  every file an unfinished install may own; present only until it succeeds.
+;                        An uninstall writes it too, for as long as it is moving files aside
 ; install-staging\       the new payload before the swap
-; install-backup\        the previous payload during the swap
+; install-backup\        the previous payload during the swap, or the installed one during an uninstall
 ;
-; Only files named by an inventory or by this version are moved or deleted, in every folder.
+; Only files named by an inventory or by this version are moved or deleted, in every folder. A Setup that
+; is stopped can also leave files like is-0A1B2C3D4E.tmp. Those stay, because the name does not prove
+; that Setup wrote them.
 ;
 ; scripts/check-installer-recovery.ps1 compiles this same script with IsolatedRoot, which moves it
 ; to a scratch folder and leaves out the shortcuts and the Windows registration.
@@ -107,6 +110,8 @@ const
   WriteAndDeleteAccess = $40010000;
   ShareAll = 7;
   OpenExisting = 3;
+  FileNotFound = 2;
+  PathNotFound = 3;
   SharingViolation = 32;
   LockViolation = 33;
   ReplaceExisting = 1;
@@ -277,18 +282,26 @@ end;
 function DeleteWithRetry(const Path: String): Boolean;
 var
   Attributes: Cardinal;
-  Attempt: Integer;
+  Attempt, ErrorCode: Integer;
 begin
   Result := True;
   for Attempt := 1 to 10 do
   begin
     Attributes := GetFileAttributes(Path);
     if Attributes = InvalidAttributes then
-      exit;
-    if (Attributes and (ReadOnlyAttribute or ReparsePoint)) = ReadOnlyAttribute then
-      SetFileAttributes(Path, Attributes and not ReadOnlyAttribute);
-    if DeleteFile(Path) then
-      exit;
+    begin
+      // Any other error means that Windows would not describe the file, not that it is gone.
+      ErrorCode := DLLGetLastError;
+      if (ErrorCode = FileNotFound) or (ErrorCode = PathNotFound) then
+        exit;
+    end
+    else
+    begin
+      if (Attributes and (ReadOnlyAttribute or ReparsePoint)) = ReadOnlyAttribute then
+        SetFileAttributes(Path, Attributes and not ReadOnlyAttribute);
+      if DeleteFile(Path) then
+        exit;
+    end;
     Sleep(200);
   end;
   Result := False;
@@ -305,48 +318,6 @@ begin
     Parent := ExtractFileDir(Parent);
 end;
 
-// Setup writes each file, and its own uninstaller, under a name like is-0A1B2C3D4E.tmp before renaming
-// it. Stopping Setup can leave one of those beside the known files.
-function IsSetupTemporary(const Name: String): Boolean;
-var
-  Position: Integer;
-begin
-  Result := (Length(Name) = 17) and (Copy(Name, 1, 3) = 'is-') and (Copy(Name, 14, 4) = '.tmp');
-  for Position := 4 to 13 do
-    if Result then
-      Result := Pos(Name[Position], '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ') > 0;
-end;
-
-procedure RemoveSetupTemporaries(const Folder: String);
-var
-  Folders: TStringList;
-  Found: TFindRec;
-  Index: Integer;
-  Name: String;
-begin
-  // Without a pending inventory no install was interrupted, so a file with such a name is not ours.
-  if not HadPending then
-    exit;
-  Folders := NewFileList;
-  try
-    for Index := 0 to KnownFiles.Count - 1 do
-      Folders.Add(ExtractFilePath(KnownFiles[Index]));
-    for Index := 0 to Folders.Count - 1 do
-      if FindFirst(Folder + '\' + Folders[Index] + 'is-*.tmp', Found) then
-      try
-        repeat
-          Name := Folders[Index] + Found.Name;
-          if IsSetupTemporary(Found.Name) and PathIsSafe(Folder, Name) then
-            DeleteWithRetry(Folder + '\' + Name);
-        until not FindNext(Found);
-      finally
-        FindClose(Found);
-      end;
-  finally
-    Folders.Free;
-  end;
-end;
-
 // Removes the known files in a folder, then the folders that leaves empty. Anything else stays.
 function RemoveKnownFiles(const Folder: String): Boolean;
 var
@@ -355,7 +326,6 @@ begin
   Result := True;
   if UnsafePath(Folder, True) or not DirExists(Folder) then
     exit;
-  RemoveSetupTemporaries(Folder);
   for Index := 0 to KnownFiles.Count - 1 do
     if PathIsSafe(Folder, KnownFiles[Index]) then
     begin
@@ -466,6 +436,26 @@ begin
     Log('Previous application files restored: ' + IntToStr(Restored));
   if Result then
     RemoveKnownFiles(Root + '\{#BackupFolder}');
+end;
+
+// Marks the backup as files to put back. Without it, the next Setup or uninstall deletes them as
+// leftovers.
+function WritePendingInventory(const Root: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Index: Integer;
+  Pending: String;
+begin
+  Result := False;
+  Pending := Root + '\{#PendingInventory}';
+  if UnsafePath(Pending, False) or UnsafePath(Pending + '.tmp', False) then
+    exit;
+  SetArrayLength(Lines, KnownFiles.Count);
+  for Index := 0 to KnownFiles.Count - 1 do
+    Lines[Index] := KnownFiles[Index];
+  Result := ForceDirectories(Root) and
+    SaveStringsToUTF8File(Pending + '.tmp', Lines, False) and
+    MoveFileEx(Pending + '.tmp', Pending, ReplaceExisting or WriteThrough);
 end;
 
 procedure SetAside(const Root, RelativePath: String);
@@ -621,7 +611,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Root: String;
+  Root, Busy: String;
   Index: Integer;
 begin
   if LegacyInstallExists then
@@ -660,9 +650,15 @@ begin
     KnownFiles.AddStrings(IncomingFiles);
     ReadKnownFiles(Root);
     if not WizardSilent then
-      while BusyReason(Root) <> '' do
-        if SuppressibleMsgBox(BusyReason(Root), mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Busy := BusyReason(Root);
+      while Busy <> '' do
+      begin
+        if SuppressibleMsgBox(Busy, mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
           RaiseException('Close {#PackageTitle}, then run Setup again.');
+        Busy := BusyReason(Root);
+      end;
+    end;
 
     // A backup beside a pending inventory is an interrupted swap, and SwapPayload restores it.
     // Without one, the install had finished and the backup is only left over. It has to go before
@@ -680,20 +676,12 @@ end;
 
 procedure SavePendingInventory;
 var
-  Lines: TArrayOfString;
-  Index: Integer;
-  Root, Pending: String;
+  Root: String;
 begin
   // Record both payloads first. A retry then knows every file this install may have added, even
   // when the next installer carries a different flavour.
   Root := ExpandConstant('{app}');
-  Pending := Root + '\{#PendingInventory}';
-  SetArrayLength(Lines, KnownFiles.Count);
-  for Index := 0 to KnownFiles.Count - 1 do
-    Lines[Index] := KnownFiles[Index];
-  if not ForceDirectories(Root) or
-     not SaveStringsToUTF8File(Pending + '.tmp', Lines, False) or
-     not MoveFileEx(Pending + '.tmp', Pending, ReplaceExisting or WriteThrough) then
+  if not WritePendingInventory(Root) then
   begin
     Failure := 'Setup could not save the application file list in ' + Root;
     RaiseException(Failure);
@@ -715,7 +703,6 @@ begin
     if IncomingFiles.IndexOf(KnownFiles[Index]) < 0 then
       RemoveEmptyParents(Root, KnownFiles[Index]);
   RemoveKnownFiles(Root + '\{#StagingFolder}');
-  RemoveSetupTemporaries(Root);
   // Keep the backup if the pending inventory cannot go: together they describe a repeatable swap.
   if not DeleteWithRetry(Root + '\{#PendingInventory}') then
     Log('The pending inventory is still present. The next install will repeat this one.')
@@ -903,12 +890,25 @@ begin
       Ready := RemoveKnownFiles(Root + '\{#BackupFolder}');
     if not Ready then
       RaiseException('Files from an earlier update are still in use. Restart Windows, then try again.');
+    // RestoreBackup does not follow a link, so files moved through one would not come back.
+    if UnsafePath(Root + '\{#BackupFolder}', True) then
+      RaiseException('A folder or link is in the way: ' + Root + '\{#BackupFolder}');
+    // Nothing moves without an inventory, because the next Setup would delete the backup as a leftover.
+    // An earlier one still serves: a failed write does not touch it.
+    if not WritePendingInventory(Root) and not HadPending then
+      RaiseException('Windows could not save the list of files to remove: ' + Root + '\{#PendingInventory}. ' +
+        'Free some disk space or remove what is in the way, then try again.');
     for Index := 0 to KnownFiles.Count - 1 do
       if PathIsSafe(Root, KnownFiles[Index]) then
         SetAside(Root, KnownFiles[Index]);
+    // The backup goes only once nothing marks it as files to put back.
+    if not DeleteWithRetry(Root + '\{#PendingInventory}') then
+      RaiseException('Windows could not remove the list of files to put back: ' + Root + '\{#PendingInventory}');
   except
     Failure := GetExceptionMessage;
-    RestoreBackup(Root);
+    if RestoreBackup(Root) and not HadPending then
+      DeleteWithRetry(Root + '\{#PendingInventory}');
+    DeleteWithRetry(Root + '\{#PendingInventory}.tmp');
   end;
   if Failure <> '' then
   begin
@@ -922,7 +922,7 @@ begin
   if not RemoveKnownFiles(Root + '\{#BackupFolder}') then
     SuppressibleMsgBox('Some {#PackageTitle} files could not be removed. You can delete this folder: ' + Root,
       mbInformation, MB_OK, IDOK);
-  // Every file has gone from here, so this clears what an interrupted install left and empty folders.
+  // Every file has gone from here, so this only clears empty folders.
   RemoveKnownFiles(Root);
 end;
 

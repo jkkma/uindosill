@@ -141,17 +141,12 @@ public static class TranscriptSummaryBuilder
                     "A summary pass returned unchecked quotations or times. Use paraphrases or verified quotations in «».");
             }
 
-            if (resolved.SupportCaveat is { } caveat)
-            {
-                throw new SummaryNoteValidationException(caveat);
-            }
-
             if (resolved.QuoteDependsOnTidyReplacement)
             {
                 throw new SummaryNoteValidationException("A summary pass quoted wording changed by transcript cleanup. It could not be verified as spoken words.");
             }
 
-            var labels = new List<string>();
+            var claimSources = new List<TranscriptWindow>();
             foreach (var citation in resolved.Citations)
             {
                 if (!citation.Check.Resolves || !citation.Check.NonEmpty
@@ -177,11 +172,22 @@ public static class TranscriptSummaryBuilder
                 }
 
                 var source = TranscriptWindowBuilder.FromRun(document, first, last);
-                labels.Add(source.CitationId);
+                claimSources.Add(source);
                 if (seen.Add((first, last)))
                 {
                     sources.Add(source);
                 }
+            }
+
+            // Narrow unquoted labels could not anchor speech during initial validation.
+            // Check this claim against exactly the source windows the note will carry.
+            var caveat = resolved.Citations.Any(c => c.FullPassage is not null)
+                ? ClaimSupport.FindCaveat(claim, claimSources.SelectMany(source => CitationValidator.SpokenRuns(
+                    citationTranscript ?? document, source.FirstSegment, source.LastSegment)).ToArray(), speakerNames)
+                : resolved.SupportCaveat;
+            if (caveat is not null)
+            {
+                throw new SummaryNoteValidationException(caveat);
             }
 
             if (claim.Quote is not null && resolved.QuoteFound != true)
@@ -199,7 +205,7 @@ public static class TranscriptSummaryBuilder
             // same words and have them checked again.
             line.Append(claim.Text);
 
-            line.Append(" [").AppendJoin(", ", labels.Distinct(StringComparer.Ordinal)).Append(']');
+            line.Append(" [").AppendJoin(", ", claimSources.Select(s => s.CitationId).Distinct(StringComparer.Ordinal)).Append(']');
             lines.Add(line.ToString());
         }
 

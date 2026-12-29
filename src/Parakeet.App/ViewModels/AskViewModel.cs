@@ -53,6 +53,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     private bool _hadTranslation;
     private bool _hadTidy;
     private bool _disposed;
+    private readonly HashSet<SpeakerViewModel> _watchedVoices = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The lines carrying the search term, in the order they are spoken.</summary>
     private readonly List<TranscriptLineViewModel> _matches = [];
@@ -649,7 +650,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             // disposed, so a handler left on one of its speakers is a disposed tab still being
             // told about renames.
             job.Speakers.CollectionChanged -= OnSpeakersChanged;
-            Unwatch(job.Speakers);
+            UnwatchAllVoices();
         }
 
         CancelOpening();
@@ -676,7 +677,7 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
             oldValue.TidiedLines.CollectionChanged -= OnLinesChanged;
             oldValue.PropertyChanged -= OnRecordingChanged;
             oldValue.Speakers.CollectionChanged -= OnSpeakersChanged;
-            Unwatch(oldValue.Speakers);
+            UnwatchAllVoices();
         }
 
         if (newValue is not null)
@@ -848,14 +849,15 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     {
         if (sender is System.Collections.ObjectModel.ObservableCollection<SpeakerViewModel> voices)
         {
-            Unwatch(e.OldItems?.OfType<SpeakerViewModel>());
-            Watch(e.NewItems?.OfType<SpeakerViewModel>());
-
-            // Clear() reports neither, so the whole collection is re-read rather than trusted to
-            // have told us what left it.
             if (e.Action == NotifyCollectionChangedAction.Reset)
             {
+                UnwatchAllVoices();
                 Watch(voices);
+            }
+            else
+            {
+                Unwatch(e.OldItems?.OfType<SpeakerViewModel>().Where(voice => !voices.Contains(voice)));
+                Watch(e.NewItems?.OfType<SpeakerViewModel>());
             }
         }
 
@@ -876,8 +878,10 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     {
         foreach (var voice in voices ?? [])
         {
-            voice.PropertyChanged -= OnVoiceChanged;
-            voice.PropertyChanged += OnVoiceChanged;
+            if (_watchedVoices.Add(voice))
+            {
+                voice.PropertyChanged += OnVoiceChanged;
+            }
         }
     }
 
@@ -885,8 +889,21 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
     {
         foreach (var voice in voices ?? [])
         {
+            if (_watchedVoices.Remove(voice))
+            {
+                voice.PropertyChanged -= OnVoiceChanged;
+            }
+        }
+    }
+
+    private void UnwatchAllVoices()
+    {
+        foreach (var voice in _watchedVoices)
+        {
             voice.PropertyChanged -= OnVoiceChanged;
         }
+
+        _watchedVoices.Clear();
     }
 
     private void OnVoiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

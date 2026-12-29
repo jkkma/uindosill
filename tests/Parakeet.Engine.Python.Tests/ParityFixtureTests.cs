@@ -149,9 +149,12 @@ public sealed class ParityFixtureTests
             .Select(path => (path, path.Replace("parity-sources", "parity-reference", StringComparison.Ordinal)))
             .ToList();
 
-    private static JsonElement Read(params string[] parts) =>
-        JsonDocument.Parse(File.ReadAllText(
-            parts.Length == 1 ? parts[0] : Path.Combine([RepositoryRoot, .. parts]))).RootElement.Clone();
+    private static JsonElement Read(params string[] parts)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(
+            parts.Length == 1 ? parts[0] : Path.Combine([RepositoryRoot, .. parts])));
+        return document.RootElement.Clone();
+    }
 
     private static string RepositoryRoot
     {

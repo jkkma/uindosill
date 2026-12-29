@@ -948,57 +948,74 @@ public partial class AskChatTests
     public async Task StoppingDuringASecondSectionDoesNotPublishTheFirstSectionsNotes()
     {
         var secondSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var seenSections = 0;
         var (chat, provider) = SectionChat(async (request, _, ct) =>
         {
             if (request.SummaryStage == SummaryStage.Section && ++seenSections == 2)
             {
                 secondSection.SetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                await releaseSection.Task.WaitAsync(ct);
             }
             return SectionAnswer(request);
         });
 
         chat.QuestionText = "Summarize the video";
         var asking = chat.AskCommand.ExecuteAsync(null);
-        await secondSection.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var entry = Assert.Single(chat.Entries);
-        Assert.False(entry.IsDone);
-        Assert.Empty(entry.Bullets);
-        Assert.Null(entry.Lead);
-        Assert.Null(entry.StreamingText);
-        Assert.False(entry.CanCopy);
-        chat.StopCommand.Execute(null);
-        await asking;
+        try
+        {
+            await secondSection.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var entry = Assert.Single(chat.Entries);
+            Assert.False(entry.IsDone);
+            Assert.Empty(entry.Bullets);
+            Assert.Null(entry.Lead);
+            Assert.Null(entry.StreamingText);
+            Assert.False(entry.CanCopy);
+            chat.StopCommand.Execute(null);
+            await asking.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal("Stopped.", entry.Failure);
-        Assert.False(chat.IsAsking);
-        Assert.Empty(entry.Bullets);
-        Assert.False(entry.CanCopy);
-        Assert.DoesNotContain(provider.Requests, r => r.SummaryStage == SummaryStage.Synthesis);
+            Assert.Equal("Stopped.", entry.Failure);
+            Assert.False(chat.IsAsking);
+            Assert.Empty(entry.Bullets);
+            Assert.False(entry.CanCopy);
+            Assert.DoesNotContain(provider.Requests, r => r.SummaryStage == SummaryStage.Synthesis);
+        }
+        finally
+        {
+            releaseSection.TrySetCanceled();
+        }
     }
 
     [Fact]
     public async Task SwitchingRecordingsDuringASectionDiscardsItsNotesAndUsesTheNewTranscript()
     {
         var secondSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var seenSections = 0;
         var (chat, provider) = SectionChat(async (request, _, ct) =>
         {
             if (request.SummaryStage == SummaryStage.Section && ++seenSections == 2)
             {
                 secondSection.SetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                await releaseSection.Task.WaitAsync(ct);
             }
             return SectionAnswer(request);
         });
 
         chat.QuestionText = "Summarize the video";
         var asking = chat.AskCommand.ExecuteAsync(null);
-        await secondSection.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var previousEntry = Assert.Single(chat.Entries);
-        chat.SetRecording(Transcribed("/tmp/new-recording.wav"));
-        await asking;
+        ChatEntryViewModel previousEntry;
+        try
+        {
+            await secondSection.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            previousEntry = Assert.Single(chat.Entries);
+            chat.SetRecording(Transcribed("/tmp/new-recording.wav"));
+            await asking.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseSection.TrySetCanceled();
+        }
 
         Assert.Empty(chat.Entries);
         Assert.False(previousEntry.CanCopy);

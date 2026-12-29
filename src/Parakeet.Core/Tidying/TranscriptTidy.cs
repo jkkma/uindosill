@@ -27,7 +27,7 @@ public sealed record TidySummary
         var parts = new List<string>(2);
         if (Refused > 0)
         {
-            parts.Add($"{Refused} of {Segments} line{(Segments == 1 ? string.Empty : "s")} kept as spoken because the rewrite changed or added words");
+            parts.Add($"{Refused} of {Segments} line{(Segments == 1 ? string.Empty : "s")} kept as spoken because the rewrite was refused");
         }
 
         if (ReplacedWords > 0)
