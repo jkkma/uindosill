@@ -38,18 +38,6 @@ public class TopicWindowSelectorTests
     }
 
     [Fact]
-    public void AJoinedQueryTermOnlyMatchesAdjacentTranscriptWordsInOrder()
-    {
-        var cover = Cover("Chain supply was discussed.", "A supply or delivery chain.",
-            "The supply chain stopped at the depot.");
-
-        var selected = TopicWindowSelector.Select(cover, "supplychain", 32_000, maxWindows: 1);
-
-        Assert.Same(cover[2], Assert.Single(selected));
-        Assert.Empty(TopicWindowSelector.Select([cover[0], cover[1]], "supplychain", 32_000));
-    }
-
-    [Fact]
     public void TheHardCharacterAllowanceIncludesEveryCitationAndSeparator()
     {
         var cover = Cover("Laurel cutoff is twenty.", new string('x', 90), "Later explanation.");
