@@ -62,6 +62,26 @@ public class ResamplerTests
         resampler.Complete(chunked);
 
         Assert.Equal(whole, chunked);
+
+        // Nor is an irregular one. Outputs are summed four at a time where four are ready, so blocks
+        // that complete none, one, three and thousands are what move where those fours begin.
+        int[] sizes = [1, 2, 3, 5, 11, 0, 193, 4_001, 20_000];
+        foreach (var rate in new[] { 8_000, 44_100, 48_000 })
+        {
+            input = Tone(rate, 3.0);
+            var irregular = new List<float>();
+            resampler = new Resampler(rate);
+            for (int offset = 0, turn = 0; offset < input.Length; turn++)
+            {
+                var size = Math.Min(sizes[turn % sizes.Length], input.Length - offset);
+                resampler.Process(input.AsSpan(offset, size), irregular);
+                offset += size;
+            }
+
+            resampler.Complete(irregular);
+
+            Assert.Equal(Whole(new Resampler(rate), input), irregular);
+        }
     }
 
     [Fact]
@@ -91,8 +111,14 @@ public class ResamplerTests
     /// is to disagree if the real one changes. It is here rather than in the library so that
     /// nothing ships it.
     /// </remarks>
-    private static List<float> Untabulated(int sourceRate, float[] input, int targetRate = 16_000)
+    /// <param name="exactCentres">
+    /// Places each output by integer arithmetic on the reduced ratio, as the phase table does, so
+    /// that what is left to differ is only how the taps are summed.
+    /// </param>
+    private static List<float> Untabulated(
+        int sourceRate, float[] input, int targetRate = 16_000, bool exactCentres = false)
     {
+        var divisor = (int)System.Numerics.BigInteger.GreatestCommonDivisor(sourceRate, targetRate);
         var ratio = sourceRate / (double)targetRate;
         var cutoff = Math.Min(1.0, 1.0 / ratio);
         var taps = 32 / cutoff;
@@ -123,7 +149,10 @@ public class ResamplerTests
 
         for (long index = 0; ; index++)
         {
-            var centre = index * ratio;
+            var position = index * (sourceRate / divisor);
+            var whole = position / (targetRate / divisor);
+            var fraction = position % (targetRate / divisor) / (double)(targetRate / divisor);
+            var centre = exactCentres ? whole + fraction : index * ratio;
             if (centre >= lastAvailable + 1)
             {
                 break;
@@ -135,7 +164,7 @@ public class ResamplerTests
             var sum = 0.0;
             for (var i = Math.Max(first, 0); i <= Math.Min(last, lastAvailable); i++)
             {
-                sum += input[i] * Kernel(centre - i);
+                sum += input[i] * Kernel(exactCentres ? (whole - i) + fraction : centre - i);
             }
 
             output.Add((float)(sum * cutoff));
@@ -205,6 +234,12 @@ public class ResamplerTests
         // The samples are in [-1, 1]; a float carries about 1.2e-07 of resolution there. This bound
         // is a few of those, which is what re-associating the last bits of a 177-tap sum costs.
         Assert.True(worst < 1e-6, $"worst sample difference was {worst:e3}, which is more than rounding");
+
+        // With the centres placed the same way there is nothing left to round differently: outputs
+        // are summed side by side, but each from its first tap to its last, on its own. A partial
+        // sum split off to go faster would fail here in the last bit.
+        var serial = Untabulated(rate, input, exactCentres: true);
+        Assert.Equal(serial.Select(BitConverter.SingleToInt32Bits), tabulated.Select(BitConverter.SingleToInt32Bits));
     }
 
     [Fact]

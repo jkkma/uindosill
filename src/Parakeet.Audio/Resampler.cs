@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Parakeet.Audio;
 
 /// <summary>
@@ -22,6 +24,14 @@ namespace Parakeet.Audio;
 /// Measured on the desktop it ran at <b>25.7x realtime</b>; tabulated it runs at <b>722x</b>, and
 /// 44.1 kHz at 784x. The old remark called a tabulated kernel the answer "if a very high input rate
 /// ever matters"; 48 kHz is not a high rate, and it mattered.
+/// </para>
+/// <para>
+/// <b>Those two figures are from a Windows desktop, and Linux had a cost of its own.</b> Measured
+/// 2026-12-29 on a Ryzen AI 9 365 under Linux, the same code ran at about 150x at 48 kHz, with the
+/// JIT storing and reloading the running sum on every tap. Summing four outputs at a time, in a
+/// method of its own and over samples already widened to double, runs at about 1,100x there. The
+/// samples are the same bits: see <see cref="EmitInterleaved"/> for why they have to be. The
+/// Windows figure has not been taken again.
 /// </para>
 /// <para>
 /// <b>This was most of what a diarisation cost, which nobody had noticed because the two were
@@ -67,6 +77,12 @@ public sealed class Resampler
     /// </remarks>
     private const int MaximumPhases = 4096;
 
+    /// <summary>The most input taken into the history before the outputs it completes are emitted.</summary>
+    private const int SliceSamples = 16 * 1024;
+
+    /// <summary>How many consecutive outputs <see cref="EmitInterleaved"/> sums side by side.</summary>
+    private const int Lanes = 4;
+
     private readonly double _ratio;
     private readonly double _cutoff;
     private readonly double _taps;
@@ -75,15 +91,20 @@ public sealed class Resampler
     private readonly long _numerator;
     private readonly long _phases;
 
-    /// <summary>Whole and fractional parts of <c>p*A/B</c>, per phase. Null when tabulation is off.</summary>
-    private readonly long[]? _phaseWhole;
-    private readonly double[]? _phaseFraction;
+    /// <summary>The tabulated kernel, by phase. Null when tabulation is off.</summary>
+    private readonly Phase[]? _table;
 
-    /// <summary>The lowest tap offset each phase reaches, and that phase's tap values.</summary>
-    private readonly long[]? _phaseLowest;
-    private readonly double[][]? _phaseKernel;
-
-    private float[] _history = [];
+    /// <summary>
+    /// The input still in reach of an output, widened once as it arrives.
+    /// </summary>
+    /// <remarks>
+    /// Every sample is under about 64 taps, and widening it at each of them is not free: x64's scalar
+    /// conversion leaves the rest of its destination register as it was, so it waits for whatever
+    /// last wrote that register, and sums that share nothing else wait for each other when the JIT
+    /// gives them one scratch register. Float to double is exact, so doing it earlier changes no
+    /// sample.
+    /// </remarks>
+    private double[] _history = [];
     private int _historyCount;
     private long _historyBase;
     private long _outputIndex;
@@ -110,35 +131,36 @@ public sealed class Resampler
             return;
         }
 
-        _phaseWhole = new long[_phases];
-        _phaseFraction = new double[_phases];
-        _phaseLowest = new long[_phases];
-        _phaseKernel = new double[_phases][];
+        _table = new Phase[_phases];
 
-        for (var phase = 0; phase < _phases; phase++)
+        for (var phase = 0; phase < _table.Length; phase++)
         {
             // Integer arithmetic, so the fractional part is the exact rational one rather than
             // whatever a double multiply accumulated by output n.
             var position = phase * _numerator;
-            _phaseWhole[phase] = position / _phases;
             var fraction = (position % _phases) / (double)_phases;
-            _phaseFraction[phase] = fraction;
 
             // The same window Emit derives from the centre: i runs over [ceil(c - taps),
             // floor(c + taps)], so k = centreInt - i runs over [-floor(f + taps), floor(taps - f)].
             var lowest = -(long)Math.Floor(fraction + _taps);
             var highest = (long)Math.Floor(_taps - fraction);
-            _phaseLowest[phase] = lowest;
 
+            // Stored in the order the input is walked, which is k downwards.
             var taps = new double[highest - lowest + 1];
             for (var index = 0; index < taps.Length; index++)
             {
-                taps[index] = Kernel(lowest + index + fraction);
+                taps[index] = Kernel(highest - index + fraction);
             }
 
-            _phaseKernel[phase] = taps;
+            _table[phase] = new Phase(position / _phases, fraction, highest, taps);
         }
     }
+
+    /// <summary>
+    /// One phase of the kernel: the whole and fractional parts of <c>p*A/B</c>, how far before the
+    /// centre its first tap reaches, and the taps from the earliest input sample to the latest.
+    /// </summary>
+    private readonly record struct Phase(long Whole, double Fraction, long Reach, double[] Taps);
 
     private static int Gcd(int left, int right)
     {
@@ -157,7 +179,7 @@ public sealed class Resampler
     /// How many distinct phases the tabulated kernel holds, or 0 when it is evaluated per tap.
     /// </summary>
     /// <remarks>Exposed so a test can assert which of the two paths a given rate takes.</remarks>
-    public int TabulatedPhases => _phaseKernel?.Length ?? 0;
+    public int TabulatedPhases => _table?.Length ?? 0;
 
     /// <summary>Adds source samples and appends whatever output they complete to <paramref name="output"/>.</summary>
     public void Process(ReadOnlySpan<float> block, List<float> output)
@@ -174,8 +196,15 @@ public sealed class Resampler
             return;
         }
 
-        Append(block);
-        Emit(output, flush: false);
+        // In slices, so that a caller handing over a whole segment does not have all of it held a
+        // second time. How the input is divided is not allowed to change the output.
+        while (!block.IsEmpty)
+        {
+            var slice = block[..Math.Min(block.Length, SliceSamples)];
+            Append(slice);
+            Emit(output, flush: false);
+            block = block[slice.Length..];
+        }
     }
 
     /// <summary>Declares the input finished and emits the tail, which needs no future samples.</summary>
@@ -196,7 +225,12 @@ public sealed class Resampler
             Array.Resize(ref _history, Math.Max(_historyCount + block.Length, Math.Max(1024, _history.Length * 2)));
         }
 
-        block.CopyTo(_history.AsSpan(_historyCount));
+        var arrived = _history.AsSpan(_historyCount, block.Length);
+        for (var i = 0; i < block.Length; i++)
+        {
+            arrived[i] = block[i];
+        }
+
         _historyCount += block.Length;
     }
 
@@ -211,7 +245,7 @@ public sealed class Resampler
     /// </remarks>
     private void Centre(long index, out long whole, out double fraction, out int phase)
     {
-        if (_phaseWhole is null || _phaseFraction is null)
+        if (_table is null)
         {
             var centre = index * _ratio;
             whole = (long)Math.Floor(centre);
@@ -221,13 +255,19 @@ public sealed class Resampler
         }
 
         phase = (int)(index % _phases);
-        whole = ((index / _phases) * _numerator) + _phaseWhole[phase];
-        fraction = _phaseFraction[phase];
+        ref readonly var entry = ref _table[phase];
+        whole = ((index / _phases) * _numerator) + entry.Whole;
+        fraction = entry.Fraction;
     }
 
     private void Emit(List<float> output, bool flush)
     {
         var lastAvailable = _historyBase + _historyCount - 1;
+
+        if (_table is not null)
+        {
+            EmitInterleaved(_table, output, lastAvailable);
+        }
 
         while (true)
         {
@@ -261,22 +301,10 @@ public sealed class Resampler
 
             var sum = 0.0;
 
-            if (phase >= 0 && _phaseKernel is not null && _phaseLowest is not null)
+            if (_table is not null)
             {
-                // k = centreWhole - i, and the tap for it was computed once when this phase's table
-                // was built. Walking i upwards walks k downwards, which is why the index is
-                // subtracted rather than added.
-                var taps = _phaseKernel[phase];
-                var lowest = _phaseLowest[phase];
-
-                for (var i = from; i <= to; i++)
-                {
-                    var index = centreWhole - i - lowest;
-                    if ((ulong)index < (ulong)taps.Length)
-                    {
-                        sum += _history[i - _historyBase] * taps[index];
-                    }
-                }
+                Overlap(_table[phase], centreWhole, from, to, out var samples, out var taps);
+                sum = Accumulate(sum, samples, taps);
             }
             else
             {
@@ -291,6 +319,139 @@ public sealed class Resampler
         }
 
         Discard();
+    }
+
+    /// <summary>
+    /// Emits outputs four at a time for as long as all four have every input sample they reach,
+    /// leaving the remainder — and the whole of a flush's tail — to <see cref="Emit"/>'s own loop.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// One output is a chain of additions in which each waits for the one before it, so a processor
+    /// that can start several additions a cycle spends most of a serial sum waiting. Consecutive
+    /// outputs do not depend on each other at all, and walking four of them in step fills that wait.
+    /// </para>
+    /// <para>
+    /// <b>Every output is still added up in the order it always was</b>, from its earliest input
+    /// sample to its latest, so the samples are bit-identical to a serial pass. Splitting one
+    /// output's own sum into partial sums would be the more familiar way to vectorise this and
+    /// would not be: floating-point addition is not associative, and the last bits would move.
+    /// </para>
+    /// </remarks>
+    private void EmitInterleaved(Phase[] table, List<float> output, long lastAvailable)
+    {
+        while (true)
+        {
+            // The window only moves forwards, so if the last of the four has its samples, all do.
+            Centre(_outputIndex + Lanes - 1, out var whole3, out var fraction3, out var phase3);
+            if ((long)Math.Floor(whole3 + fraction3 + _taps) > lastAvailable)
+            {
+                return;
+            }
+
+            Centre(_outputIndex, out var whole0, out var fraction0, out var phase0);
+            Centre(_outputIndex + 1, out var whole1, out var fraction1, out var phase1);
+            Centre(_outputIndex + 2, out var whole2, out var fraction2, out var phase2);
+
+            Window(table[phase0], whole0, fraction0, out var samples0, out var taps0);
+            Window(table[phase1], whole1, fraction1, out var samples1, out var taps1);
+            Window(table[phase2], whole2, fraction2, out var samples2, out var taps2);
+            Window(table[phase3], whole3, fraction3, out var samples3, out var taps3);
+
+            // The windows can differ by a tap between phases, and at the very start of a recording
+            // by as many as the ratio. What they share is walked together, the rest one by one.
+            var shared = AccumulateLanes(
+                samples0, taps0, samples1, taps1, samples2, taps2, samples3, taps3,
+                out var sum0, out var sum1, out var sum2, out var sum3);
+
+            output.Add((float)(Accumulate(sum0, samples0[shared..], taps0[shared..]) * _cutoff));
+            output.Add((float)(Accumulate(sum1, samples1[shared..], taps1[shared..]) * _cutoff));
+            output.Add((float)(Accumulate(sum2, samples2[shared..], taps2[shared..]) * _cutoff));
+            output.Add((float)(Accumulate(sum3, samples3[shared..], taps3[shared..]) * _cutoff));
+            _outputIndex += Lanes;
+        }
+    }
+
+    /// <summary>The input samples and taps of an output none of whose input is still to come.</summary>
+    private void Window(
+        in Phase phase, long centreWhole, double centreFraction, out ReadOnlySpan<double> samples, out ReadOnlySpan<double> taps)
+    {
+        var centre = centreWhole + centreFraction;
+        var first = (long)Math.Ceiling(centre - _taps);
+        var last = (long)Math.Floor(centre + _taps);
+        Overlap(phase, centreWhole, Math.Max(first, _historyBase), last, out samples, out taps);
+    }
+
+    /// <summary>
+    /// The held samples from <paramref name="from"/> to <paramref name="to"/> that the phase has a
+    /// tap for, paired with those taps.
+    /// </summary>
+    private void Overlap(
+        in Phase phase, long centreWhole, long from, long to, out ReadOnlySpan<double> samples, out ReadOnlySpan<double> taps)
+    {
+        var start = centreWhole - phase.Reach;
+        from = Math.Max(from, start);
+        to = Math.Min(to, start + phase.Taps.Length - 1);
+
+        var count = (int)Math.Max(0L, to - from + 1);
+        if (count == 0)
+        {
+            samples = default;
+            taps = default;
+            return;
+        }
+
+        samples = _history.AsSpan((int)(from - _historyBase), count);
+        taps = phase.Taps.AsSpan((int)(from - start), count);
+    }
+
+    /// <summary>
+    /// Sums the part four windows have in common, each on its own and in its own order, and returns
+    /// how long that part is.
+    /// </summary>
+    /// <remarks>
+    /// <b>A method of its own that calls nothing and is not inlined, and that matters.</b> A running
+    /// sum that is still wanted after a call cannot stay in a vector register under the System V
+    /// convention, which preserves none of them, so with the loop written inside <see cref="Emit"/>
+    /// the JIT stored and reloaded the sum on every tap on Linux.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AccumulateLanes(
+        ReadOnlySpan<double> samples0, ReadOnlySpan<double> taps0,
+        ReadOnlySpan<double> samples1, ReadOnlySpan<double> taps1,
+        ReadOnlySpan<double> samples2, ReadOnlySpan<double> taps2,
+        ReadOnlySpan<double> samples3, ReadOnlySpan<double> taps3,
+        out double sum0, out double sum1, out double sum2, out double sum3)
+    {
+        var shared = Math.Min(Math.Min(samples0.Length, samples1.Length), Math.Min(samples2.Length, samples3.Length));
+
+        double a = 0.0, b = 0.0, c = 0.0, d = 0.0;
+        for (var i = 0; i < shared; i++)
+        {
+            a += samples0[i] * taps0[i];
+            b += samples1[i] * taps1[i];
+            c += samples2[i] * taps2[i];
+            d += samples3[i] * taps3[i];
+        }
+
+        sum0 = a;
+        sum1 = b;
+        sum2 = c;
+        sum3 = d;
+        return shared;
+    }
+
+    /// <summary>Carries one output's sum along its window, in order.</summary>
+    /// <remarks>Not inlined for the reason given on <see cref="AccumulateLanes"/>.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static double Accumulate(double sum, ReadOnlySpan<double> samples, ReadOnlySpan<double> taps)
+    {
+        for (var i = 0; i < samples.Length; i++)
+        {
+            sum += samples[i] * taps[i];
+        }
+
+        return sum;
     }
 
     /// <summary>A Blackman-windowed sinc, zero outside its support.</summary>
