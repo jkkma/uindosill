@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the Ask view model against pinned synthetic transcripts and report observed outputs."""
 import argparse
+import ctypes
 import hashlib
 import itertools
 import json
@@ -9,13 +10,29 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/ask-evaluation/cases.json"
 PROJECT = "tests/Parakeet.App.Tests"
+TEST_ASSEMBLY = "Parakeet.App.Tests"
+TEST_METHOD = "Parakeet.App.Tests.AskProductEvaluationTests.EvaluateAskProductPath"
 FILTER = "FullyQualifiedName~AskProductEvaluationTests.EvaluateAskProductPath"
+GIB = 1024**3
+CPU_RAM_WEIGHT_MULTIPLIER = 1.25
+CPU_RAM_OVERHEAD_BYTES = int(1.5 * GIB)
+CPU_RAM_COMFORT_MULTIPLIER = 2.0
+GPU_HOST_RAM_WARN_BYTES = 2 * GIB
+DRAFT_PREFIX = "mtp-"
+DRAFT_EXTENSION = ".gguf"
+# Measured on the whole process. Arms that share a process all report the same values.
+PROCESS_WIDE_FIELDS = (
+    "sampledProcessTreePeakRssBytes", "sampledProcessTreePeakSwapBytes",
+    "hostMemAvailableBytesBefore", "hostMemAvailableBytesAfter",
+    "hostSwapUsedBytesBefore", "hostSwapUsedBytesAfter", "hostSwapDeltaBytes",
+)
 
 
 def read_json(path):
@@ -48,16 +65,22 @@ def long_recording():
     return {"language": "en", "segments": segments}
 
 
+def select_conversations(requested):
+    source = read_json(FIXTURE)
+    all_conversations = source["conversations"]
+    requested_unique = list(dict.fromkeys(requested))
+    conversations = [case for case in all_conversations if not requested_unique or case["id"] in requested_unique]
+    missing = set(requested_unique) - {case["id"] for case in conversations}
+    if missing:
+        raise ValueError("Unknown --case id(s) " + ", ".join(sorted(missing)))
+    return source, conversations
+
+
 def write_fixtures(output, requested):
     fixtures = output / "fixtures"
     fixtures.mkdir(exist_ok=True)
-    source = read_json(FIXTURE)
+    source, conversations = select_conversations(requested)
     source["recordings"]["long"] = long_recording()
-    all_conversations = source["conversations"]
-    conversations = [case for case in all_conversations if not requested or case["id"] in requested]
-    missing = set(requested) - {case["id"] for case in conversations}
-    if missing:
-        raise ValueError("Unknown --case id(s) " + ", ".join(sorted(missing)))
 
     for recording in dict.fromkeys(case["recording"] for case in conversations):
         doc = source["recordings"][recording]
@@ -131,11 +154,265 @@ def _task_children(root):
     return children, saw_children_file or not saw_live_task_without_children
 
 
-def linux_rss_bytes(pid, proc=Path("/proc")):
-    """Snapshot of the dotnet/test/native subprocesses. Linux RSS includes shared pages."""
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as binary:
+        for block in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _is_draft_head(name):
+    lower = name.lower()
+    return lower.startswith(DRAFT_PREFIX) and lower.endswith(DRAFT_EXTENSION) and len(lower) > len(DRAFT_PREFIX) + len(DRAFT_EXTENSION)
+
+
+def find_draft_beside(model_path):
+    """Match DraftModelLocator.FindBeside: longest mtp-<stem>.gguf prefix beside the model."""
+    model = Path(model_path)
+    model_name = model.name
+    if _is_draft_head(model_name):
+        return None
+    directory = model.parent
+    if not directory.is_dir():
+        return None
+    model_lower = model_name.lower()
+    best = None
+    best_stem_len = 0
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return None
+    for candidate in entries:
+        if not candidate.is_file() or not _is_draft_head(candidate.name):
+            continue
+        stem = candidate.name[len(DRAFT_PREFIX):-len(DRAFT_EXTENSION)]
+        if len(stem) <= best_stem_len or not model_lower.startswith(stem.lower()):
+            continue
+        best = candidate.resolve()
+        best_stem_len = len(stem)
+    return best
+
+
+def host_memory_info(meminfo=Path("/proc/meminfo")):
+    """Read available host RAM and swap in bytes on Linux or Windows."""
+    if meminfo.is_file():
+        values = {}
+        try:
+            content = meminfo.read_bytes()
+        except OSError:
+            return None
+        for line in content.splitlines():
+            for key in (b"MemTotal:", b"MemAvailable:", b"SwapTotal:", b"SwapFree:"):
+                if line.startswith(key):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        values[key[:-1].decode("ascii")] = int(parts[1]) * 1024
+                    break
+        if "MemTotal" not in values or "MemAvailable" not in values:
+            return None
+        swap_total = values.get("SwapTotal", 0)
+        swap_free = values.get("SwapFree", swap_total)
+        return {
+            "memTotalBytes": values["MemTotal"],
+            "memAvailableBytes": values["MemAvailable"],
+            "swapTotalBytes": swap_total,
+            "swapUsedBytes": max(0, swap_total - swap_free),
+        }
+    if os.name == "nt":
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            swap_total = max(0, int(status.ullTotalPageFile) - int(status.ullTotalPhys))
+            swap_avail = max(0, int(status.ullAvailPageFile) - int(status.ullAvailPhys))
+            return {
+                "memTotalBytes": int(status.ullTotalPhys),
+                "memAvailableBytes": int(status.ullAvailPhys),
+                "swapTotalBytes": swap_total,
+                "swapUsedBytes": max(0, swap_total - swap_avail),
+            }
+    return None
+
+
+def arm_label(arm):
+    return f"arm-{arm['number']:02}"
+
+
+def plan_arms(models, modes, depths):
+    """Number the distinct arms, and list each requested arm that repeats one of them."""
+    depths = depths or [4, 6, 8]
+    planned = {}
+    requested = []
+    for model, mode, depth in itertools.product(models or [None], modes or ["Automatic"], depths):
+        # The app reads the evidence depth only when it retrieves, never for a whole transcript.
+        effective = max(depths) if mode == "WholeTranscript" else depth
+        key = (model, mode, effective)
+        requested.append((key, depth))
+        if key not in planned:
+            planned[key] = {"number": len(planned) + 1, "model": model, "mode": mode, "depth": effective}
+    omitted = []
+    ran = set()
+    for key, depth in requested:
+        arm = planned[key]
+        if depth == arm["depth"] and key not in ran:
+            ran.add(key)
+            continue
+        omitted.append({
+            "model": str(arm["model"]) if arm["model"] else None,
+            "mode": arm["mode"],
+            "depth": depth,
+            "coveredBy": arm_label(arm),
+            "reason": "repeated selector" if depth == arm["depth"] else "WholeTranscript ignores evidence depth",
+        })
+    return list(planned.values()), omitted
+
+
+def group_arm_batches(arms, *, batch_per_model=True):
+    """Group contiguous arms sharing the same model so they can run in one process."""
+    if not batch_per_model:
+        return [[arm] for arm in arms]
+    batches = []
+    for arm in arms:
+        if batches and batches[-1][0]["model"] == arm["model"]:
+            batches[-1].append(arm)
+        else:
+            batches.append([arm])
+    return batches
+
+
+def supports_batched_arms(repo):
+    test_file = Path(repo) / PROJECT / "AskProductEvaluationTests.cs"
+    try:
+        text = test_file.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "ArmConfig" in text and "config.Arms" in text
+
+
+def _restore_succeeded(project):
+    # A failed restore also writes project.assets.json. Only project.nuget.cache records the outcome.
+    try:
+        return ((project / "obj/project.assets.json").is_file()
+                and read_json(project / "obj/project.nuget.cache").get("success") is True)
+    except (OSError, ValueError):
+        return False
+
+
+def needs_restore(repo):
+    root = Path(repo)
+    project = root / PROJECT
+    if not _restore_succeeded(project):
+        return True
+    assets = project / "obj/project.assets.json"
+    try:
+        libraries = read_json(assets).get("libraries", {}).values()
+    except (OSError, ValueError):
+        return True
+    references = [project / library["path"] for library in libraries if library.get("type") == "project"]
+    if not all(_restore_succeeded(reference.parent) for reference in references):
+        return True
+    assets_mtime = assets.stat().st_mtime
+    inputs = [
+        root / "global.json",
+        root / "Directory.Build.props",
+        root / "Directory.Build.targets",
+        root / "Directory.Packages.props",
+        root / "tests" / "Directory.Build.props",
+        *project.glob("*.csproj"),
+        *root.glob("src/*/*.csproj"),
+    ]
+    return any(path.is_file() and path.stat().st_mtime > assets_mtime for path in inputs)
+
+
+def resolve_test_command(repo, dotnet_exe):
+    """Run the compiled xUnit v3 assembly directly to avoid dotnet test / VSTest wrapper overhead."""
+    # The apphost beside it starts no faster, and cannot find a runtime that is only on PATH.
+    dll = Path(repo) / PROJECT / "bin" / "Release" / "net10.0" / f"{TEST_ASSEMBLY}.dll"
+    if dll.is_file():
+        return [dotnet_exe, "exec", str(dll), "-method", TEST_METHOD], "dotnet-exec"
+    return [dotnet_exe, "test", PROJECT, "-c", "Release", "--no-build", "--no-restore", "--filter", FILTER], "dotnet-test"
+
+
+def evaluate_memory_preflight(models, *, backend, draft, min_available_ram_gib=None, host_memory=None):
+    """Assess whether requested live model runs fit host RAM before building or launching."""
+    info = host_memory if host_memory is not None else host_memory_info()
+    avail = info["memAvailableBytes"] if info else None
+    blockers = []
+    warnings = []
+    model_reports = []
+    unique_models = [model for model in dict.fromkeys(models or ()) if model is not None]
+    for model in unique_models:
+        model_path = Path(model).resolve()
+        model_bytes = model_path.stat().st_size
+        draft_path = find_draft_beside(model_path) if draft else None
+        draft_bytes = draft_path.stat().st_size if draft_path else 0
+        weights_bytes = model_bytes + draft_bytes
+        if min_available_ram_gib is not None:
+            min_required = int(min_available_ram_gib * GIB)
+        elif backend == "Cpu":
+            min_required = int(weights_bytes * CPU_RAM_WEIGHT_MULTIPLIER) + CPU_RAM_OVERHEAD_BYTES
+        else:
+            min_required = None
+        model_blockers = []
+        model_warnings = []
+        if avail is not None:
+            if min_required is not None and avail < min_required:
+                model_blockers.append(
+                    f"{model_path.name} ({weights_bytes / GIB:.2f} GiB weights"
+                    + (f" incl. {draft_path.name}" if draft_path else "")
+                    + f") requires at least {min_required / GIB:.2f} GiB available RAM for {backend} inference; "
+                    + f"host has {avail / GIB:.2f} GiB MemAvailable. Pass --allow-low-memory to override."
+                )
+            elif backend == "Cpu" and avail < int(weights_bytes * CPU_RAM_COMFORT_MULTIPLIER):
+                model_warnings.append(
+                    f"{model_path.name} ({weights_bytes / GIB:.2f} GiB weights) has tight CPU RAM headroom "
+                    f"({avail / GIB:.2f} GiB MemAvailable); inference with 16k context may spill into swap."
+                )
+            elif backend != "Cpu" and avail < GPU_HOST_RAM_WARN_BYTES:
+                model_warnings.append(
+                    f"Host MemAvailable is low ({avail / GIB:.2f} GiB) for {backend} staging and test host."
+                )
+        blockers.extend(model_blockers)
+        warnings.extend(model_warnings)
+        model_reports.append({
+            "model": str(model_path),
+            "modelBytes": model_bytes,
+            "draftModel": str(draft_path) if draft_path else None,
+            "draftModelBytes": draft_bytes if draft_path else None,
+            "weightsBytes": weights_bytes,
+            "minimumAvailableRamBytes": min_required,
+            "feasible": not model_blockers,
+            "blockers": model_blockers,
+            "warnings": model_warnings,
+        })
+    return {
+        "feasible": not blockers,
+        "backend": backend,
+        "hostMemory": info,
+        "models": model_reports,
+        "blockers": blockers,
+        "warnings": warnings,
+    }
+
+
+def linux_memory_bytes(pid, proc=Path("/proc")):
+    """Snapshot (rss_bytes, swap_bytes) across the dotnet/test/native subprocess tree."""
     if not proc.is_dir():
         return None
-    total = 0
+    total_rss = 0
+    total_swap = 0
     sampled = False
     pending = [pid]
     seen = set()
@@ -150,12 +427,21 @@ def linux_rss_bytes(pid, proc=Path("/proc")):
             status = (root / "status").read_bytes()
         except OSError:
             continue
+        found_rss = False
+        found_swap = False
         for line in status.splitlines():
-            if line.startswith(b"VmRSS:"):
+            if not found_rss and line.startswith(b"VmRSS:"):
                 parts = line.split()
                 if len(parts) >= 2:
-                    total += int(parts[1]) * 1024
+                    total_rss += int(parts[1]) * 1024
                     sampled = True
+                found_rss = True
+            elif not found_swap and line.startswith(b"VmSwap:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    total_swap += int(parts[1]) * 1024
+                found_swap = True
+            if found_rss and found_swap:
                 break
         # Linux lists children under their spawning thread. A testhost worker can
         # launch llama-server, and its child can move to another thread as it exits.
@@ -167,29 +453,55 @@ def linux_rss_bytes(pid, proc=Path("/proc")):
         for child in children:
             if child not in seen:
                 pending.append(child)
-    return total if sampled else None
+    return (total_rss, total_swap) if sampled else None
 
 
-def run_logged(args, cwd, env, log, sample=False):
+def linux_rss_bytes(pid, proc=Path("/proc")):
+    """Snapshot of the dotnet/test/native subprocesses. Linux RSS includes shared pages."""
+    sample = linux_memory_bytes(pid, proc)
+    return None if sample is None else sample[0]
+
+
+def run_logged(args, cwd, env, log, sample=False, check=True):
     clock = time.monotonic()
-    peak = None
+    peak_rss = None
+    peak_swap = None
+    host_before = host_memory_info() if sample else None
     with log.open("w", encoding="utf-8") as stream:
         with subprocess.Popen(args, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT) as child:
             if sample:
                 while True:
-                    rss = linux_rss_bytes(child.pid)
-                    if rss is not None:
-                        peak = max(peak or 0, rss)
+                    mem = linux_memory_bytes(child.pid)
+                    if mem is not None:
+                        rss, swap = mem
+                        peak_rss = max(peak_rss or 0, rss)
+                        peak_swap = max(peak_swap or 0, swap)
                     try:
                         child.wait(timeout=0.25)
                         break
                     except subprocess.TimeoutExpired:
                         continue
             code = child.wait()
-    if code:
+    if code and check:
         raise RuntimeError(f"Command exited {code}. See {log}")
-    return {"elapsedSeconds": time.monotonic() - clock, "sampledProcessTreePeakRssBytes": peak,
-            "sampleIntervalSeconds": 0.25 if peak is not None else None}
+    host_after = host_memory_info() if sample else None
+    meta = {
+        "exitCode": code,
+        "elapsedSeconds": time.monotonic() - clock,
+        "sampledProcessTreePeakRssBytes": peak_rss,
+        "sampledProcessTreePeakSwapBytes": peak_swap,
+        "sampleIntervalSeconds": 0.25 if peak_rss is not None else None,
+    }
+    if host_before is not None:
+        meta["hostMemTotalBytes"] = host_before["memTotalBytes"]
+        meta["hostMemAvailableBytesBefore"] = host_before["memAvailableBytes"]
+        meta["hostSwapUsedBytesBefore"] = host_before["swapUsedBytes"]
+    if host_after is not None:
+        meta["hostMemAvailableBytesAfter"] = host_after["memAvailableBytes"]
+        meta["hostSwapUsedBytesAfter"] = host_after["swapUsedBytes"]
+        if host_before is not None:
+            meta["hostSwapDeltaBytes"] = host_after["swapUsedBytes"] - host_before["swapUsedBytes"]
+    return meta
 
 
 def span_ids(spans):
@@ -242,6 +554,14 @@ def annotate(turn, segment_count):
     turn["repeatedSectionRequests"] = len(key) - len(set(key)) if key else None
     turn["expectedOutcome"] = "abstain" if turn["gold"].get("abstain") else "answerable" if facts else "diagnostic"
     return turn
+
+
+def read_arm_report(path):
+    """Read an arm's raw report, or None if its process stopped before writing all of it."""
+    try:
+        return read_json(path)
+    except (OSError, ValueError):
+        return None
 
 
 def process_report(path, metadata):
@@ -333,75 +653,241 @@ def main():
     parser.add_argument("--draft", action="store_true", help="use an installed compatible draft head if found")
     parser.add_argument("--expert-placement", choices=("Automatic", "SystemMemory", "Device"), default="Automatic")
     parser.add_argument("--no-build", action="store_true", help="use the existing Release build of App.Tests")
+    parser.add_argument("--force-restore", action="store_true", help="run dotnet restore even when project.assets.json is up to date")
+    sharing = parser.add_mutually_exclusive_group()
+    sharing.add_argument("--fresh-process-per-arm", action="store_true", help="run each scripted arm in its own process; --model arms already do unless --reuse-loaded-model is set")
+    sharing.add_argument("--reuse-loaded-model", action="store_true", help="keep each --model loaded across its modes and depths; later arms start with a warm engine and prompt cache, so do not compare their timings")
+    parser.add_argument("--preflight", action="store_true", help="validate inputs, check RAM feasibility, and print planned arms without building or running")
+    parser.add_argument("--hash-models", action="store_true", help="compute SHA-256 digests of requested model and draft GGUF files")
+    parser.add_argument("--min-available-ram-gib", type=float, help="override the minimum host MemAvailable (GiB) required before running live model arms")
+    parser.add_argument("--allow-low-memory", action="store_true", help="run live model arms even when host MemAvailable is below the preflight threshold")
     parser.add_argument("--fixtures-only", action="store_true", help="write pinned transcript and gold JSON for RecallOnly")
     parser.add_argument("--verify", action="store_true", help="assert selected candidate scripted regressions")
     args = parser.parse_args()
+    if args.min_available_ram_gib is not None and args.min_available_ram_gib <= 0:
+        parser.error("--min-available-ram-gib must be positive")
+    if args.reuse_loaded_model and not args.model:
+        parser.error("--reuse-loaded-model requires --model")
+    server = None
     if args.model:
         if not args.server_root or not all(p.is_file() and p.suffix.lower() == ".gguf" for p in args.model):
             parser.error("--model requires existing GGUF file(s) and --server-root")
         server = args.server_root / args.backend.lower() / ("llama-server.exe" if os.name == "nt" else "llama-server")
         if not server.is_file():
             parser.error(f"Installed llama-server executable was not found at {server}")
-    if args.verify and (args.model or args.mode and args.mode != ["Automatic"]):
+    unique_modes = list(dict.fromkeys(args.mode)) if args.mode else None
+    if args.verify and (args.model or unique_modes and unique_modes != ["Automatic"]):
         parser.error("--verify requires scripted responses and Automatic routing")
 
-    output = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="uindosill-ask-eval-"))
-    output.mkdir(parents=True, exist_ok=True)
     try:
-        conversations = write_fixtures(output, args.case)
+        _, selected_cases = select_conversations(args.case)
+        planned_arms, omitted = plan_arms(args.model, args.mode, args.depth)
+        repo = args.repo.resolve()
+        # llama-server keeps its prompt cache while it runs, and arms repeat most of each other's
+        # prompts. Live arms share a process only on request, so no arm is timed on a warm server.
+        want_batch = args.reuse_loaded_model if args.model else not args.fresh_process_per_arm
+        can_batch = want_batch and supports_batched_arms(repo)
+        if args.reuse_loaded_model and not can_batch:
+            raise ValueError(f"The lab test in {repo / PROJECT} cannot run several arms in one process. "
+                             "Copy the current AskProductEvaluationTests.cs there, or drop --reuse-loaded-model.")
+        batches = group_arm_batches(planned_arms, batch_per_model=can_batch)
+        preflight = evaluate_memory_preflight(
+            args.model, backend=args.backend, draft=args.draft, min_available_ram_gib=args.min_available_ram_gib,
+        )
+
+        if args.preflight:
+            if not (repo / PROJECT / "AskProductEvaluationTests.cs").is_file():
+                raise ValueError(f"Copy AskProductEvaluationTests.cs into {repo / PROJECT} before running")
+            if server is not None:
+                preflight["server"] = {
+                    "executable": str(server.resolve()),
+                    "bytes": server.stat().st_size,
+                    "sha256": sha256_file(server),
+                }
+            if args.hash_models:
+                for entry in preflight["models"]:
+                    entry["modelSha256"] = sha256_file(Path(entry["model"]))
+                    if entry["draftModel"]:
+                        entry["draftModelSha256"] = sha256_file(Path(entry["draftModel"]))
+            preflight["cases"] = [case["id"] for case in selected_cases]
+            preflight["arms"] = [
+                {"arm": arm_label(arm), "model": str(arm["model"].resolve()) if arm["model"] else None,
+                 "mode": arm["mode"], "depth": arm["depth"]}
+                for arm in planned_arms
+            ]
+            preflight["deduplicated"] = omitted
+            preflight["processBatches"] = len(batches)
+            preflight["batchedPerModel"] = can_batch
+            print(json.dumps(preflight, indent=2))
+            if not preflight["feasible"] and not args.allow_low_memory:
+                parser.exit(1, "Memory preflight failed:\n" + "\n".join(preflight["blockers"]) + "\n")
+            return
+
         if args.fixtures_only:
+            output = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="uindosill-ask-eval-"))
+            output.mkdir(parents=True, exist_ok=True)
+            write_fixtures(output, args.case)
             print(output / "fixtures")
             return
-        repo = args.repo.resolve()
+
         if not (repo / PROJECT / "AskProductEvaluationTests.cs").is_file():
             raise ValueError(f"Copy AskProductEvaluationTests.cs into {repo / PROJECT} before running")
+
+        if not preflight["feasible"] and not args.allow_low_memory:
+            raise RuntimeError("Memory preflight failed before build/launch:\n" + "\n".join(preflight["blockers"]))
+        for warning in preflight["warnings"]:
+            print(f"warning: {warning}", file=sys.stderr)
+        for skipped in omitted:
+            print(f"note: skipped {skipped['mode']} depth {skipped['depth']}, covered by {skipped['coveredBy']}: "
+                  f"{skipped['reason']}", file=sys.stderr)
+        if args.reuse_loaded_model and len(batches) < len(planned_arms):
+            print("warning: arms after the first for each model reuse its loaded engine and prompt cache. "
+                  "Do not compare their load, elapsed or first-content times.", file=sys.stderr)
+        if want_batch and not can_batch and len(planned_arms) > 1:
+            print(f"note: the lab test in {repo} runs one arm per process. For matching timings, "
+                  "pass --fresh-process-per-arm to the run you compare it with.", file=sys.stderr)
+
+        if args.output:
+            resolved_output = args.output.resolve()
+            for arm in planned_arms:
+                existing = resolved_output / arm_label(arm) / "results.json"
+                if existing.exists():
+                    raise ValueError(f"Result already exists at {existing}. Choose a new --output path.")
+            output = resolved_output
+        else:
+            output = Path(tempfile.mkdtemp(prefix="uindosill-ask-eval-"))
+        output.mkdir(parents=True, exist_ok=True)
+        conversations = write_fixtures(output, args.case)
+
         env = dict(os.environ)
         exe = shutil.which("dotnet")
         if not exe:
             raise ValueError("The .NET SDK is required")
         if not args.no_build:
-            cache = env.get("NUGET_PACKAGES", str(Path.home() / ".nuget/packages"))
-            run_logged([exe, "restore", PROJECT, "--source", cache, "-p:NuGetAudit=false"], repo, env, output / "restore.log")
+            if args.force_restore or needs_restore(repo):
+                cache = env.get("NUGET_PACKAGES", str(Path.home() / ".nuget/packages"))
+                run_logged([exe, "restore", PROJECT, "--source", cache, "-p:NuGetAudit=false"], repo, env, output / "restore.log")
             run_logged([exe, "build", PROJECT, "-c", "Release", "--no-restore"], repo, env, output / "build.log")
+
+        test_command, runner_name = resolve_test_command(repo, exe)
+        server_sha = sha256_file(server) if server is not None else None
+        model_info_by_path = {entry["model"]: entry for entry in preflight["models"]}
+        model_hashes = {}
+        draft_hashes = {}
+        if args.hash_models:
+            for entry in preflight["models"]:
+                model_hashes[entry["model"]] = sha256_file(Path(entry["model"]))
+                if entry["draftModel"]:
+                    draft_hashes[entry["draftModel"]] = sha256_file(Path(entry["draftModel"]))
+
         index = []
         failed = []
-        configs = itertools.product(args.model or [None], args.mode or ["Automatic"], args.depth or [4, 6, 8])
-        for number, (model, mode, depth) in enumerate(configs, 1):
-            arm = output / f"arm-{number:02}"
-            arm.mkdir(exist_ok=True)
-            config = arm / "manifest.json"
-            results = arm / "results.json"
-            if results.exists():
-                raise ValueError(f"Result already exists at {results}. Choose a new --output path.")
-            write_json(config, {"modelPath": str(model.resolve()) if model else None,
-                               "resultsPath": str(results), "backend": args.backend,
-                               "serverRoot": str(args.server_root.resolve()) if args.server_root else None,
-                               "think": args.think, "draft": args.draft, "expertPlacement": args.expert_placement,
-                               "depth": depth, "mode": mode, "conversations": conversations})
-            env["UINDOSILL_ASK_EVAL_MANIFEST"] = str(config)
-            process = run_logged([exe, "test", PROJECT, "-c", "Release", "--no-build", "--no-restore", "--filter", FILTER],
-                                 repo, env, arm / "test.log", sample=True)
-            if not results.exists():
-                raise RuntimeError(f"Lab produced no result. See {arm / 'test.log'}")
-            if model:
-                process["modelBytes"] = model.stat().st_size
-                process["serverExecutable"] = str(server.resolve())
-                with server.open("rb") as binary:
-                    digest = hashlib.sha256()
-                    for block in iter(lambda: binary.read(1024 * 1024), b""):
-                        digest.update(block)
-                    process["serverSha256"] = digest.hexdigest()
-                process["thinkingEnabled"] = args.think
-                process["draftRequested"] = args.draft
-                process["expertPlacement"] = args.expert_placement
-            report = process_report(results, process)
-            if model and report["engineLoads"] and all(load["error"] for load in report["engineLoads"]):
-                failed.append(f"{results} all model loads failed")
-            if args.verify:
-                failed.extend(f"{results} {key}" for key in verify_candidate(report))
-            index.append({"results": str(results), "model": report["model"], "mode": mode, "depth": depth,
-                          "metrics": report["metrics"]})
+        stopped = None
+        for batch_index, batch in enumerate(batches, 1):
+            model = batch[0]["model"]
+            model_resolved = str(model.resolve()) if model else None
+            arm_specs = []
+            for arm_item in batch:
+                arm_dir = output / arm_label(arm_item)
+                arm_dir.mkdir(exist_ok=True)
+                results = arm_dir / "results.json"
+                if results.exists():
+                    raise ValueError(f"Result already exists at {results}. Choose a new --output path.")
+                arm_specs.append((arm_item, arm_dir, results))
+
+            shared_process = len(arm_specs) > 1
+            manifest_payload = {
+                "modelPath": model_resolved,
+                "resultsPath": str(arm_specs[0][2]),
+                "backend": args.backend,
+                "serverRoot": str(args.server_root.resolve()) if args.server_root else None,
+                "think": args.think,
+                "draft": args.draft,
+                "expertPlacement": args.expert_placement,
+                "depth": arm_specs[0][0]["depth"],
+                "mode": arm_specs[0][0]["mode"],
+                "conversations": conversations,
+            }
+            if shared_process:
+                manifest_payload["arms"] = [
+                    {"resultsPath": str(results), "mode": item["mode"], "depth": item["depth"]}
+                    for item, _, results in arm_specs
+                ]
+                manifest_path = output / f"batch-{batch_index:02}-manifest.json"
+                log_path = output / f"batch-{batch_index:02}.log"
+            else:
+                manifest_path = arm_specs[0][1] / "manifest.json"
+                log_path = arm_specs[0][1] / "test.log"
+
+            write_json(manifest_path, manifest_payload)
+            env["UINDOSILL_ASK_EVAL_MANIFEST"] = str(manifest_path)
+            batch_process = run_logged(test_command, repo, env, log_path, sample=True, check=False)
+            if batch_process["exitCode"]:
+                stopped = f"Command exited {batch_process['exitCode']}. See {log_path}"
+            if shared_process:
+                batch_log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                for _, arm_dir, _ in arm_specs:
+                    (arm_dir / "test.log").write_text(batch_log_text, encoding="utf-8")
+
+            for position, (arm_item, arm_dir, results) in enumerate(arm_specs, 1):
+                raw_report = read_arm_report(results)
+                if raw_report is None:
+                    stopped = stopped or (
+                        f"Lab produced no result for {arm_label(arm_item)}. See {arm_dir / 'test.log'}"
+                        + (". If the Release build predates this lab test, run without --no-build" if args.no_build else ""))
+                    continue
+                arm_elapsed = raw_report.get("armElapsedSeconds")
+                process = dict(batch_process)
+                process["runner"] = runner_name
+                process["sharedProcess"] = shared_process
+                process["batchArmCount"] = len(arm_specs)
+                process["batchArmPosition"] = position
+                process["batchWideFields"] = [name for name in PROCESS_WIDE_FIELDS if shared_process and name in process]
+                if arm_elapsed is not None:
+                    process["armElapsedSeconds"] = arm_elapsed
+                    if shared_process:
+                        process["batchElapsedSeconds"] = batch_process["elapsedSeconds"]
+                        process["elapsedSeconds"] = arm_elapsed
+                if preflight["warnings"]:
+                    process["memoryPreflightWarnings"] = preflight["warnings"]
+                if model:
+                    info = model_info_by_path[model_resolved]
+                    process["modelBytes"] = info["modelBytes"]
+                    process["serverExecutable"] = str(server.resolve())
+                    process["serverSha256"] = server_sha
+                    process["thinkingEnabled"] = args.think
+                    process["draftRequested"] = args.draft
+                    process["draftModelPath"] = info["draftModel"]
+                    process["draftModelBytes"] = info["draftModelBytes"]
+                    process["expertPlacement"] = args.expert_placement
+                    if model_resolved in model_hashes:
+                        process["modelSha256"] = model_hashes[model_resolved]
+                    if info["draftModel"] in draft_hashes:
+                        process["draftModelSha256"] = draft_hashes[info["draftModel"]]
+                report = process_report(results, process)
+                if model and report["engineLoads"] and all(load["error"] for load in report["engineLoads"]):
+                    failed.append(f"{results} all model loads failed")
+                if args.verify:
+                    failed.extend(f"{results} {key}" for key in verify_candidate(report))
+                index.append({"results": str(results), "model": report["model"], "mode": arm_item["mode"],
+                              "depth": arm_item["depth"], "metrics": report["metrics"],
+                              "sharedProcess": shared_process, "batchArmPosition": position,
+                              "omittedDuplicates": [{"depth": skipped["depth"], "reason": skipped["reason"]}
+                                                    for skipped in omitted if skipped["coveredBy"] == arm_label(arm_item)]})
+            if stopped:
+                break
+        if stopped:
+            # index.json always means a complete run.
+            done = {row["results"] for row in index}
+            unfinished = [arm for arm in planned_arms if str(output / arm_label(arm) / "results.json") not in done]
+            partial = output / "index.partial.json"
+            write_json(partial, {"error": stopped, "completed": index, "unfinished": [
+                {"arm": arm_label(arm), "model": str(arm["model"].resolve()) if arm["model"] else None,
+                 "mode": arm["mode"], "depth": arm["depth"]} for arm in unfinished]})
+            raise RuntimeError("\n".join([
+                stopped, f"{len(index)} of {len(planned_arms)} arms finished. See {partial}", *failed]))
         write_json(output / "index.json", index)
+        (output / "index.partial.json").unlink(missing_ok=True)
         print(output / "index.json")
         if failed:
             parser.exit(1, "Product evaluation failures\n" + "\n".join(failed) + "\n")

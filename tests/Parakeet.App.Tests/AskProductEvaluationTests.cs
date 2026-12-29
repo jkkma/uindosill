@@ -28,8 +28,14 @@ public sealed class AskProductEvaluationTests
         }
 
         var config = JsonSerializer.Deserialize<RunConfig>(await File.ReadAllTextAsync(manifest), Json)!;
+        var arms = config.Arms is { Length: > 0 }
+            ? config.Arms
+            : [new ArmConfig(
+                config.ResultsPath ?? throw new InvalidOperationException("Manifest requires resultsPath or arms."),
+                config.Mode ?? "Automatic",
+                config.Depth)];
         var provider = new RecordingProvider(config);
-        var conversations = new List<object>();
+        var documents = new Dictionary<string, TranscriptDocument>(StringComparer.Ordinal);
         string? copied = null;
         var chat = new AskChatViewModel(provider, null, null, null)
         {
@@ -42,73 +48,87 @@ public sealed class AskProductEvaluationTests
 
         try
         {
-            foreach (var conversation in config.Conversations)
+            foreach (var arm in arms)
             {
-                var document = JsonTranscriptReader.Read(await File.ReadAllTextAsync(conversation.TranscriptPath));
-                Assert.Equal(conversation.Sha256, document.SegmentsSha256());
-                // SetRecording has a reference equality guard. Use a new job for each conversation
-                // so there is no history leakage, but the loaded model can be kept between cases.
-                var job = new JobViewModel(Path.ChangeExtension(conversation.TranscriptPath, ".wav"));
-                job.Complete(new JobResult
+                provider.ConfigureArm(arm.Mode, arm.Depth);
+                var loadStart = provider.Loads.Count;
+                var armClock = Stopwatch.StartNew();
+                var conversations = new List<object>();
+                foreach (var conversation in config.Conversations)
                 {
-                    Job = new TranscriptionJob { InputPath = job.Path },
-                    State = JobState.Completed,
-                    Document = document,
-                });
-                chat.SetRecording(job);
-                var turns = new List<object>();
-                foreach (var turn in conversation.Turns)
-                {
-                    provider.Begin(turn);
-                    // This opt-in is absent from the baseline and set per turn in the lab.
-                    chat.GetType().GetProperty("AllowIncompleteSummary")?.SetValue(chat, turn.AllowIncomplete);
-                    var clock = Stopwatch.StartNew();
-                    chat.QuestionText = turn.Question;
-                    await chat.AskCommand.ExecuteAsync(null);
-                    Assert.NotEmpty(chat.Entries);
-                    var entry = chat.Entries[^1];
-                    var original = await ObserveAsync(entry, provider, turn, document, clock.Elapsed);
-                    object? broader = null;
-                    object? continuation = null;
-                    if (turn.SearchMore && AvailableCommand(entry, "SearchMoreCommand") is { } command)
+                    if (!documents.TryGetValue(conversation.TranscriptPath, out var document))
                     {
-                        provider.Begin(turn, broader: true);
-                        clock.Restart();
-                        await command.ExecuteAsync(null);
-                        broader = await ObserveAsync(chat.Entries[^1], provider, turn, document, clock.Elapsed);
+                        document = JsonTranscriptReader.Read(await File.ReadAllTextAsync(conversation.TranscriptPath));
+                        Assert.Equal(conversation.Sha256, document.SegmentsSha256());
+                        documents[conversation.TranscriptPath] = document;
                     }
-                    if (turn.ContinueSummary && AvailableCommand(entry, "ContinueSummaryCommand") is { } resume)
+
+                    // SetRecording has a reference equality guard. Use a new job for each conversation
+                    // so there is no history leakage across conversations or arms, while keeping a
+                    // compatible loaded model resident.
+                    var job = new JobViewModel(Path.ChangeExtension(conversation.TranscriptPath, ".wav"));
+                    job.Complete(new JobResult
                     {
-                        var rowCount = chat.Entries.Count;
-                        var engineLoadCount = provider.Loads.Count;
-                        provider.Calls.Clear();
-                        clock.Restart();
-                        await resume.ExecuteAsync(null);
-                        continuation = new
+                        Job = new TranscriptionJob { InputPath = job.Path },
+                        State = JobState.Completed,
+                        Document = document,
+                    });
+                    chat.SetRecording(job);
+                    var turns = new List<object>();
+                    foreach (var turn in conversation.Turns)
+                    {
+                        provider.Begin(turn);
+                        // This opt-in is absent from the baseline and set per turn in the lab.
+                        chat.GetType().GetProperty("AllowIncompleteSummary")?.SetValue(chat, turn.AllowIncomplete);
+                        var clock = Stopwatch.StartNew();
+                        chat.QuestionText = turn.Question;
+                        await chat.AskCommand.ExecuteAsync(null);
+                        Assert.NotEmpty(chat.Entries);
+                        var entry = chat.Entries[^1];
+                        var original = await ObserveAsync(entry, provider, turn, document, clock.Elapsed);
+                        object? broader = null;
+                        object? continuation = null;
+                        if (turn.SearchMore && AvailableCommand(entry, "SearchMoreCommand") is { } command)
                         {
-                            sameEntry = ReferenceEquals(chat.Entries[^1], entry) && chat.Entries.Count == rowCount,
-                            additionalModelLoads = provider.Loads.Count - engineLoadCount,
-                            result = await ObserveAsync(entry, provider, turn, document, clock.Elapsed),
-                        };
+                            provider.Begin(turn, broader: true);
+                            clock.Restart();
+                            await command.ExecuteAsync(null);
+                            broader = await ObserveAsync(chat.Entries[^1], provider, turn, document, clock.Elapsed);
+                        }
+                        if (turn.ContinueSummary && AvailableCommand(entry, "ContinueSummaryCommand") is { } resume)
+                        {
+                            var rowCount = chat.Entries.Count;
+                            var engineLoadCount = provider.Loads.Count;
+                            provider.Calls.Clear();
+                            clock.Restart();
+                            await resume.ExecuteAsync(null);
+                            continuation = new
+                            {
+                                sameEntry = ReferenceEquals(chat.Entries[^1], entry) && chat.Entries.Count == rowCount,
+                                additionalModelLoads = provider.Loads.Count - engineLoadCount,
+                                result = await ObserveAsync(entry, provider, turn, document, clock.Elapsed),
+                            };
+                        }
+                        turns.Add(new { result = original, broader, continuation });
                     }
-                    turns.Add(new { result = original, broader, continuation });
+                    conversations.Add(new { conversation.Id, conversation.Recording, conversation.TranscriptPath, turns });
                 }
-                conversations.Add(new { conversation.Id, conversation.Recording, conversation.TranscriptPath, turns });
+
+                await File.WriteAllTextAsync(arm.ResultsPath, JsonSerializer.Serialize(new
+                {
+                    model = new { file = Path.GetFileName(config.ModelPath), backend = config.ModelPath is null ? "scripted" : config.Backend },
+                    depth = arm.Depth,
+                    mode = arm.Mode,
+                    armElapsedSeconds = armClock.Elapsed.TotalSeconds,
+                    conversations,
+                    engineLoads = provider.Loads.Skip(loadStart).ToArray(),
+                }, Json));
             }
         }
         finally
         {
             await chat.ReleaseEngineAsync();
         }
-
-        await File.WriteAllTextAsync(config.ResultsPath, JsonSerializer.Serialize(new
-        {
-            model = new { file = Path.GetFileName(config.ModelPath), backend = config.ModelPath is null ? "scripted" : config.Backend },
-            config.Depth,
-            config.Mode,
-            conversations,
-            engineLoads = provider.Loads,
-        }, Json));
         return;
 
         async Task<object> ObserveAsync(ChatEntryViewModel entry, RecordingProvider active, Turn item,
@@ -214,8 +234,10 @@ public sealed class AskProductEvaluationTests
         return command?.CanExecute(null) == true ? command : null;
     }
 
-    private sealed record RunConfig(string ResultsPath, string? ModelPath, string? ServerRoot, string Backend,
-        string Mode, int Depth, bool Think, bool Draft, string ExpertPlacement, Conversation[] Conversations);
+    private sealed record ArmConfig(string ResultsPath, string Mode, int Depth);
+    private sealed record RunConfig(string? ResultsPath, string? ModelPath, string? ServerRoot, string Backend,
+        string? Mode, int Depth, bool Think, bool Draft, string ExpertPlacement, Conversation[] Conversations,
+        ArmConfig[]? Arms = null);
     private sealed record Conversation(string Id, string Recording, string TranscriptPath, string Sha256, Turn[] Turns);
     private sealed record Turn(string Id, string Kind, string Question, string? Scripted, string? BroaderScripted,
         string? Mode, bool SearchMore, bool BadSection, bool AllowIncomplete, bool ContinueSummary, JsonElement Gold);
@@ -234,16 +256,24 @@ public sealed class AskProductEvaluationTests
 
     private sealed class RecordingProvider(RunConfig config) : IAnswerEngineProvider
     {
+        private string _mode = config.Mode ?? "Automatic";
+        private int _depth = config.Depth;
         private Turn? _turn;
         private bool _broader;
         private bool _badSectionServed;
         private string? _injectedSection;
         public List<Call> Calls { get; } = [];
         public List<EngineLoad> Loads { get; } = [];
-        public AskModePreference ModePreference => Enum.Parse<AskModePreference>(config.Mode == "Automatic"
-            ? _turn?.Mode ?? config.Mode : config.Mode);
-        public int EvidenceWindows => config.Depth;
+        public AskModePreference ModePreference => Enum.Parse<AskModePreference>(_mode == "Automatic"
+            ? _turn?.Mode ?? _mode : _mode);
+        public int EvidenceWindows => _depth;
         public AnswerEngineAvailability Check() => new() { ModelFileName = Path.GetFileName(config.ModelPath) ?? "scripted" };
+
+        public void ConfigureArm(string mode, int depth)
+        {
+            _mode = mode;
+            _depth = depth;
+        }
 
         public void Begin(Turn turn, bool broader = false)
         {
