@@ -75,7 +75,9 @@ public class QuestionRouterTests
     [InlineData("give me a recap of the whole thing")]
     public void AQuestionAboutTheWholeRecordingGoesWhole(string question)
     {
-        var decision = QuestionRouter.Route(question, Index(), wholeTranscriptIsAffordable: true);
+        var decision = QuestionRouter.Route(question,
+            _ => throw new InvalidOperationException("A summary cue does not need an index."),
+            () => true);
 
         Assert.Equal(AnswerMode.WholeTranscript, decision.Mode);
         Assert.Null(decision.Notice);
@@ -90,7 +92,8 @@ public class QuestionRouterTests
     [InlineData("how much did the budget go over")]
     public void APointedQuestionGoesToRetrieval(string question)
     {
-        var decision = QuestionRouter.Route(question, Index(), wholeTranscriptIsAffordable: true);
+        var decision = QuestionRouter.Route(question, Index().EveryTermIsUbiquitous,
+            () => throw new InvalidOperationException("Retrieval does not size the whole transcript."));
 
         Assert.Equal(AnswerMode.Retrieval, decision.Mode);
         Assert.Equal(RoutingBasis.Findable, decision.Basis);
@@ -144,6 +147,7 @@ public class QuestionRouterTests
 
         Assert.Equal(AnswerMode.WholeTranscript, decision.Mode);
         Assert.Equal(RoutingBasis.NothingToRankOn, decision.Basis);
+        CheckRoutingVocabularyMatchesBm25DocumentFrequency();
     }
 
     [Fact]
@@ -258,8 +262,7 @@ public class QuestionRouterTests
         Assert.Equal(AnswerMode.Retrieval, decision.Mode);
     }
 
-    [Fact]
-    public void TheRoutingVocabularyMatchesBm25DocumentFrequency()
+    private static void CheckRoutingVocabularyMatchesBm25DocumentFrequency()
     {
         string[] lines = ["common 東京 rare rare rare", "common 東京 海", "third 海", "fourth"];
         var document = new TranscriptDocument
@@ -280,22 +283,9 @@ public class QuestionRouterTests
             var vocabulary = new QuestionRoutingVocabulary(windows);
             foreach (var question in new[] { "common", "東京", "common 海", "rare", "common absent", "speaker", "" })
             {
-                Assert.Equal(bm25.EveryTermIsUbiquitous(question), vocabulary.EveryTermIsUbiquitous(question));
+                Assert.True(bm25.EveryTermIsUbiquitous(question) == vocabulary.EveryTermIsUbiquitous(question),
+                    $"Routing vocabulary differed from BM25 for \"{question}\" across {windows.Count} windows.");
             }
         }
-    }
-
-    [Fact]
-    public void RoutingSkipsChecksThatCannotChangeItsDecision()
-    {
-        var summary = QuestionRouter.Route("Summarize the recording.",
-            _ => throw new InvalidOperationException("A summary cue does not need an index."),
-            () => true);
-        var retrieval = QuestionRouter.Route("What did they say about the revenue?",
-            _ => false,
-            () => throw new InvalidOperationException("Retrieval does not size the whole transcript."));
-
-        Assert.Equal(AnswerMode.WholeTranscript, summary.Mode);
-        Assert.Equal(AnswerMode.Retrieval, retrieval.Mode);
     }
 }
