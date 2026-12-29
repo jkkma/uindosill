@@ -558,23 +558,22 @@ referenced — its own `Microsoft.ML.OnnxRuntime.Tensors.Tensor<T>` and the BCL'
 them is experimental, which makes a stray `using` enough to produce the error in code that never
 meant to touch a preview API.
 
-## 28. `check-test-counts.py` reads yesterday's results if they are still on disk
+## 28. `check-test-counts.py` checks the newest TRX per live test project
 
-It reads the TRX files `dotnet test --logger trx` leaves under `tests/*/TestResults/`, and **runs the
-suite itself only if it finds none** — which its docstring says, and which is easy to read as "it
-measures the suite" rather than "it measures whatever TRX are lying around".
+It reads the reports `dotnet test --logger trx` leaves under `tests/*/TestResults/` and rejects
+reports that predate their assembly. By default, missing or stale reports trigger a suite run.
+CI runs the full solution without a filter and passes `--no-run` to validate its reports. TRX
+records the selected tests. A successful filtered run can produce a consistent report for each
+project, so use the unfiltered command below when checking the whole suite.
 
 On 2026-08-20 it reported **549 tests and 94 CLI tests** against documents claiming 637 and 125, from
 TRX left by an earlier run, and the suite had in fact just passed 637. Two minutes went into looking
-for 88 tests that had never gone missing. The fix is one line before the check:
+for 88 tests that had never gone missing. To review a fresh local run, write the TRX files as part
+of the test command:
 
 ```bash
-rm -rf tests/*/TestResults && dotnet test Uindosill.slnx -c Release --logger trx && python3 scripts/check-test-counts.py --no-run
+dotnet test Uindosill.slnx -c Release --logger "trx;LogFileName=results.trx" && python3 scripts/check-test-counts.py --no-run
 ```
-
-CI does not have this problem, because its workspace is clean and it passes `--no-run` so a missing
-TRX is a failure rather than a silent re-run. A working copy is the opposite: the TRX are always
-there and always older than the change being checked.
 
 **And do not pipe `dotnet test` through `tail`.** The per-assembly `Passed!` lines are what say which
 projects ran, and `| tail -8` in the same session hid two of the six assemblies — which is how a run
@@ -597,7 +596,7 @@ That rule and the staleness rule are both exercised by `python3 scripts/check-te
 --self-check`, which builds a live project and a retired one's leftovers in a temporary directory
 and needs no toolchain. It exists because each failure needs the working copy in one particular
 shape and a checkout is only ever in one shape at a time, so the real tree can demonstrate neither.
-CI runs it beside the count check.
+CI runs it beside the TRX results check.
 
 ## 29. Scripted logits mean nothing in absolute terms, because the search takes a log-softmax first
 

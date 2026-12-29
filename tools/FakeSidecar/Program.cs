@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace Uindosill.FakeSidecar;
 
@@ -21,7 +23,7 @@ namespace Uindosill.FakeSidecar;
 /// host has to survive, and none of which a well-behaved emitter could produce.
 /// </para>
 /// </remarks>
-internal static class Program
+internal static partial class Program
 {
     private static int Main(string[] args)
     {
@@ -91,6 +93,12 @@ internal static class Program
             // stays open until this process exits, including after a result or error is emitted.
             writtenFiles.Write(rule.Files, request);
 
+            if (rule.AwaitNext)
+            {
+                // At most a buffer of it is taken, and what is taken is kept for the next read.
+                SpinWait.SpinUntil(() => Console.In.Peek() >= 0, TimeSpan.FromSeconds(30));
+            }
+
             // Announced before the delay, so a test can wait for proof that the child has the
             // request in hand. Without it "cancel something in flight" is unwriteable: SendAsync's
             // first await is the write gate, so a cancel raced against the call can land before the
@@ -99,6 +107,18 @@ internal static class Program
             foreach (var line in rule.Announce)
             {
                 writer.WriteLine(line.Replace("{id}", id ?? "null", StringComparison.Ordinal));
+            }
+
+            if (rule.CloseStdout)
+            {
+                writer.Dispose();
+                CloseStandardOutput();
+            }
+
+            if (rule.HoldUntil is { } signal)
+            {
+                // Limited so that a test process that dies cannot leave this one behind.
+                SpinWait.SpinUntil(() => File.Exists(Path.Combine(root, signal)), TimeSpan.FromSeconds(30));
             }
 
             if (rule.DelayMilliseconds > 0)
@@ -127,6 +147,30 @@ internal static class Program
 
         return 0;
     }
+
+    /// <summary>Ends stdout while this process lives on.</summary>
+    /// <remarks>
+    /// On Linux the runtime keeps duplicates of the standard descriptors, and the host sees the end
+    /// only when the last of them closes.
+    /// </remarks>
+    private static void CloseStandardOutput()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            new SafeFileHandle(GetStdHandle(-11), ownsHandle: true).Dispose();
+            return;
+        }
+
+        var descriptors = new DirectoryInfo("/proc/self/fd").GetFiles();
+        var stdout = descriptors.Single(d => d.Name == "1").LinkTarget;
+        foreach (var descriptor in descriptors.Where(d => d.LinkTarget == stdout).ToList())
+        {
+            new SafeFileHandle(int.Parse(descriptor.Name), ownsHandle: true).Dispose();
+        }
+    }
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint GetStdHandle(int which);
 
     /// <summary>
     /// The id and op of a request, by hand.
@@ -170,6 +214,12 @@ internal static class Program
     {
         public string? Op { get; set; }
 
+        /// <summary>
+        /// Wait for the start of the next request before announcing, and leave the rest of it unread.
+        /// For a test that needs to know that a long line is part-way across.
+        /// </summary>
+        public bool AwaitNext { get; set; }
+
         /// <summary>Lines written the moment the request arrives, before any delay.</summary>
         public List<string> Announce { get; set; } = [];
 
@@ -180,6 +230,18 @@ internal static class Program
 
         /// <summary>Files written beneath the request's <c>out</c>, before announce or delay.</summary>
         public List<FileWrite> Files { get; set; } = [];
+
+        /// <summary>
+        /// Close stdout before the delay, so that the host sees the channel end before it can have
+        /// read <see cref="Stderr"/>. Nothing can be emitted afterwards.
+        /// </summary>
+        public bool CloseStdout { get; set; }
+
+        /// <summary>
+        /// Wait, reading nothing, until the test creates a file of this name beside the script. For a
+        /// test that has to do something while the child is busy, however long that takes it.
+        /// </summary>
+        public string? HoldUntil { get; set; }
 
         /// <summary>Wait before emitting, so a test can cancel something that is in flight.</summary>
         public int DelayMilliseconds { get; set; }

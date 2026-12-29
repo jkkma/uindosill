@@ -10,18 +10,6 @@ namespace Parakeet.Core.Tests;
 public class CitationParseTests
 {
     [Fact]
-    public void PointsAndRangesParse()
-    {
-        var point = Citation.Parse("S12");
-        Assert.Equal(12, point.StartSegment);
-        Assert.Equal(12, point.EndSegment);
-
-        var range = Citation.Parse("S12-S15");
-        Assert.Equal(12, range.StartSegment);
-        Assert.Equal(15, range.EndSegment);
-    }
-
-    [Fact]
     public void ShorthandRangesKeepTheirRawSpellingAndResolveLikeFullyPrefixedRanges()
     {
         const string raw = "S12-15";

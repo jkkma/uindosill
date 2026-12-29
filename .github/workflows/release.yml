@@ -127,7 +127,8 @@ jobs:
       # and a tag ref matches no branch pattern — so pushing v1.0.0 starts this workflow and nothing
       # else. The suite has usually run on Linux for the commit being tagged, but nothing enforces
       # that, and a tag pushed on its own would otherwise reach a release with no test run at all.
-      # It is also the only place the suite runs on Windows.
+      # It is also the only place the suite runs on Windows. Keep it unfiltered so the TRX
+      # results check receives reports for the whole suite.
       - name: Build and test
         shell: bash
         run: |
@@ -135,7 +136,7 @@ jobs:
           dotnet build Uindosill.slnx --configuration Release
           dotnet test Uindosill.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx"
 
-      - name: Check the counts and Python launch rules
+      - name: Check test results and Python launch rules
         shell: bash
         run: |
           set -euo pipefail

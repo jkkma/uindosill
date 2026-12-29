@@ -43,10 +43,8 @@ jobs:
       - name: Test
         run: dotnet test Uindosill.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx"
 
-      # Check the counts in README.md and docs/PHASES.md against the run that just finished.
-      # --no-run because the step above already produced the TRX files: re-running them here would
-      # hide a reordering of this job rather than report it.
-      - name: The documented test counts must match the suite
+      # Keep the test step unfiltered. TRX only reports the tests the runner selected.
+      - name: Validate and summarize test results
         run: python3 scripts/check-test-counts.py --no-run
 
       # The states that script guards against each need a working copy in one specific shape — a
@@ -54,7 +52,7 @@ jobs:
       # workspace is clean, so the step above exercises neither. This builds both in a temporary
       # directory. It needs no toolchain and takes under a second; a guard nobody tests is the
       # thing this repository keeps rediscovering.
-      - name: The count script's own rules must hold
+      - name: Self-check TRX validation
         run: python3 scripts/check-test-counts.py --self-check
 
       # `auto` decides which arithmetic unit a user's diarisation runs on, and the sidecar has no

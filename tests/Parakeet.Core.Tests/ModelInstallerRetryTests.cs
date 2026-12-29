@@ -219,22 +219,30 @@ public class ModelInstallerRetryTests
             "each retry should have resumed further on than the last");
     }
 
-    [Fact]
-    public async Task AConnectionThatNeverDeliversFailsAsAModelInstallException()
+    /// <summary>
+    /// In a class of its own because classes run side by side and the tests within one do not:
+    /// using up every attempt takes the whole real backoff, 7.5 seconds, and it need not be added
+    /// to everybody else's.
+    /// </summary>
+    public class WhenNothingArrives
     {
-        // The other half of the fix. When retrying cannot help, the caller must get this class's
-        // own exception type — which is the one the Models tab catches and turns into a row that
-        // says "Failed" — rather than a raw HttpIOException that nothing above it handles.
-        var handler = new FlakyHandler(cutFirst: int.MaxValue, failAfterBytes: 0);
-        var store = new LocalModelStore(TestTemp.NewDirectory("uindosill-flaky"));
-        using var installer = new ModelInstaller(store, new HttpClient(handler));
+        [Fact]
+        public async Task AConnectionThatNeverDeliversFailsAsAModelInstallException()
+        {
+            // The other half of the fix. When retrying cannot help, the caller must get this class's
+            // own exception type — which is the one the Models tab catches and turns into a row that
+            // says "Failed" — rather than a raw HttpIOException that nothing above it handles.
+            var handler = new FlakyHandler(cutFirst: int.MaxValue, failAfterBytes: 0);
+            var store = new LocalModelStore(TestTemp.NewDirectory("uindosill-flaky"));
+            using var installer = new ModelInstaller(store, new HttpClient(handler));
 
-        var exception = await Assert.ThrowsAsync<ModelInstallException>(
-            () => installer.InstallAsync(Descriptor()));
+            var exception = await Assert.ThrowsAsync<ModelInstallException>(
+                () => installer.InstallAsync(Descriptor()));
 
-        // The message has to tell the user the download is resumable, because it is: the partial
-        // file is deliberately kept.
-        Assert.Contains("resume", exception.Message, StringComparison.OrdinalIgnoreCase);
+            // The message has to tell the user the download is resumable, because it is: the partial
+            // file is deliberately kept.
+            Assert.Contains("resume", exception.Message, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]

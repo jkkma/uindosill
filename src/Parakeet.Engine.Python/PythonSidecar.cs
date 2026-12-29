@@ -86,6 +86,9 @@ public sealed class PythonSidecar : IAsyncDisposable
     internal PythonSidecar(Func<CancellationToken, Task<PythonRuntime.Resolution>> resolveRuntime) =>
         _resolveRuntime = resolveRuntime;
 
+    /// <summary>How long a death may wait for the child's stderr to end before it is reported.</summary>
+    internal TimeSpan LastWordsLimit { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>What the sidecar said about itself at the handshake.</summary>
     public JsonElement? Hello { get; private set; }
 
@@ -245,8 +248,9 @@ public sealed class PythonSidecar : IAsyncDisposable
         // the child with it instead of leaving a gigabyte of weights resident behind a closed pipe.
         InKillOnCloseJob = Core.Hosting.KillOnCloseJob.TryAssign(_process);
 
-        _reader = Task.Run(ReadLoopAsync, CancellationToken.None);
+        // stderr first: the stdout reader waits on it when the child dies, which can be at once.
         _errorReader = Task.Run(ReadErrorLoopAsync, CancellationToken.None);
+        _reader = Task.Run(ReadLoopAsync, CancellationToken.None);
 
         try
         {
@@ -329,6 +333,15 @@ public sealed class PythonSidecar : IAsyncDisposable
         var line = Encoding.UTF8.GetString(buffer.ToArray()) + "\n";
 
         _pending[id] = pending;
+
+        // Again, now that the entry is visible. A fault recorded since the check above has already
+        // failed everything that was waiting, and nothing would come back for this one.
+        if (IsFaulted)
+        {
+            _pending.TryRemove(id, out _);
+            ThrowIfFaulted();
+        }
+
         using var registration = ct.Register(() => pending.Completion.TrySetCanceled(ct));
 
         try
@@ -362,6 +375,7 @@ public sealed class PythonSidecar : IAsyncDisposable
                 // batch sees when the child died between two files, with nothing pending to carry
                 // the other. Returned rather than thrown, because a caller that already stopped
                 // waiting would leave a thrown one unobserved.
+                await LastWordsAsync().ConfigureAwait(false);
                 return Faulted(new PythonSidecarException(
                     $"The Python engines stopped accepting input: {exc.Message}" + DescribeStandardError(), exc));
             }
@@ -421,6 +435,7 @@ public sealed class PythonSidecar : IAsyncDisposable
         {
             // The stream, not a message: Dispatch records what it cannot read rather than throwing,
             // so what arrives here is the pipe itself failing under the reader.
+            await LastWordsAsync().ConfigureAwait(false);
             FailAll(Faulted(new PythonSidecarException(
                 $"The Python engines' output ended: {exc.Message}" + DescribeStandardError(), exc)));
             return;
@@ -428,6 +443,7 @@ public sealed class PythonSidecar : IAsyncDisposable
 
         // stdout closed: the child is gone, so nothing still waiting will ever be answered — and
         // nothing sent later will be either, which is what recording the fault is for.
+        await LastWordsAsync().ConfigureAwait(false);
         FailAll(Faulted(new PythonSidecarException(
             "The Python engines exited unexpectedly." + DescribeStandardError())));
     }
@@ -546,6 +562,17 @@ public sealed class PythonSidecar : IAsyncDisposable
         }
     }
 
+    /// <summary>Waits for the child's stderr to end, so that the fault about to be recorded carries the reason.</summary>
+    /// <remarks>
+    /// stdout and stderr end together but are read by two tasks, and the fault keeps its first
+    /// message for good. Bounded, because a process the child started inherits its stderr and can
+    /// hold it open long after the child has gone.
+    /// </remarks>
+    private Task LastWordsAsync() =>
+        IsFaulted || _errorReader is not { } errorReader
+            ? Task.CompletedTask
+            : Task.WhenAny(errorReader, Task.Delay(LastWordsLimit));
+
     private void RecordStandardError(string line)
     {
         lock (_errorGate)
@@ -625,15 +652,9 @@ public sealed class PythonSidecar : IAsyncDisposable
 
         try
         {
-            if (_reader is not null)
-            {
-                await _reader.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-            }
-
-            if (_errorReader is not null)
-            {
-                await _errorReader.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-            }
+            // One limit for the two, because the first may itself be waiting for the second.
+            await Task.WhenAll(_reader ?? Task.CompletedTask, _errorReader ?? Task.CompletedTask)
+                .WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         }
         catch
         {
