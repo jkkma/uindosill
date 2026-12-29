@@ -257,4 +257,45 @@ public class QuestionRouterTests
         var decision = QuestionRouter.Route("anything at all", empty, wholeTranscriptIsAffordable: true);
         Assert.Equal(AnswerMode.Retrieval, decision.Mode);
     }
+
+    [Fact]
+    public void TheRoutingVocabularyMatchesBm25DocumentFrequency()
+    {
+        string[] lines = ["common 東京 rare rare rare", "common 東京 海", "third 海", "fourth"];
+        var document = new TranscriptDocument
+        {
+            Segments = lines.Select((text, i) => new TranscriptSegment
+            {
+                Start = TimeSpan.FromMinutes(i),
+                End = TimeSpan.FromMinutes(i + 1),
+                Speaker = "Speaker 1",
+                Text = text,
+            }).ToArray(),
+        };
+        var cover = TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
+
+        foreach (var windows in new[] { cover, cover.Take(3).ToArray(), [] })
+        {
+            var bm25 = new Bm25Retriever(windows);
+            var vocabulary = new QuestionRoutingVocabulary(windows);
+            foreach (var question in new[] { "common", "東京", "common 海", "rare", "common absent", "speaker", "" })
+            {
+                Assert.Equal(bm25.EveryTermIsUbiquitous(question), vocabulary.EveryTermIsUbiquitous(question));
+            }
+        }
+    }
+
+    [Fact]
+    public void RoutingSkipsChecksThatCannotChangeItsDecision()
+    {
+        var summary = QuestionRouter.Route("Summarize the recording.",
+            _ => throw new InvalidOperationException("A summary cue does not need an index."),
+            () => true);
+        var retrieval = QuestionRouter.Route("What did they say about the revenue?",
+            _ => false,
+            () => throw new InvalidOperationException("Retrieval does not size the whole transcript."));
+
+        Assert.Equal(AnswerMode.WholeTranscript, summary.Mode);
+        Assert.Equal(AnswerMode.Retrieval, retrieval.Mode);
+    }
 }

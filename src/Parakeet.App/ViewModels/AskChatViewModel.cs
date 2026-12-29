@@ -52,9 +52,8 @@ public sealed partial class AskChatViewModel : ObservableObject
     private int _engineContextTokens;
     private JobViewModel? _recording;
     private TranscriptDocument? _document;
-    private IReadOnlyList<TranscriptWindow>? _windows;
     private IReadOnlyList<TranscriptWindow>? _coverWindows;
-    private Bm25Retriever? _retriever;
+    private QuestionRoutingVocabulary? _routingVocabulary;
     private ConversationTurn? _previousTurn;
 
     private readonly record struct SourceRange(int First, int Last);
@@ -264,9 +263,8 @@ public sealed partial class AskChatViewModel : ObservableObject
                 : "Chat cleared because the evidence transcript changed.";
 
             _document = document;
-            _windows = null;
             _coverWindows = null;
-            _retriever = null;
+            _routingVocabulary = null;
             _windowNames = null;
             _previousTurn = null;
             Entries.Clear();
@@ -353,9 +351,8 @@ public sealed partial class AskChatViewModel : ObservableObject
             // id, no time and no transcript pin, so nothing a chip resolves moves.
             if (!NamesMatch(_windowNames, names))
             {
-                _windows = null;
-                _retriever = null;
                 _coverWindows = null;
+                _routingVocabulary = null;
                 RefreshConversationNames(names);
             }
 
@@ -398,27 +395,31 @@ public sealed partial class AskChatViewModel : ObservableObject
                 _previousTurn = null;
             }
 
-            _windows ??= TranscriptWindowBuilder.Build(document);
-            _retriever ??= new Bm25Retriever(_windows);
-            _coverWindows ??= TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
+            var coverWindows = _coverWindows ??= TranscriptWindowBuilder.Build(document, TranscriptWindowOptions.Cover);
+            bool WholeTranscriptIsAffordable() =>
+                AnswerContextBudget.ContextTokensFor(PromptChars(question, coverWindows)) <= AnswerContextBudget.Minimum;
 
             var modePreference = provider.ModePreference;
             var whole = modePreference == AskModePreference.WholeTranscript;
             var mapReduce = false;
             RoutingDecision? routed = null;
-            var affordable = (broaderSearch is not null || modePreference == AskModePreference.Automatic && previousTurn is null)
-                && AnswerContextBudget.ContextTokensFor(PromptChars(question, _coverWindows)) <= AnswerContextBudget.Minimum;
             if (broaderSearch is not null)
             {
-                whole = affordable;
-                mapReduce = !affordable;
+                whole = WholeTranscriptIsAffordable();
+                mapReduce = !whole;
                 entry.RoutingNotice = "Searching beyond the matching passages.";
             }
             else if (modePreference == AskModePreference.Automatic && previousTurn is null)
             {
                 // A recording that does not fit this context is read in sections. This bounds
                 // each request's memory; it does not promise the whole summary is quick.
-                routed = QuestionRouter.Route(question, _retriever, affordable);
+                routed = QuestionRouter.Route(question, query =>
+                {
+                    // Keep the overlapping windows' frequency rule without retaining their
+                    // text and BM25 postings beside the non-overlapping evidence cover.
+                    _routingVocabulary ??= new QuestionRoutingVocabulary(TranscriptWindowBuilder.Build(document));
+                    return _routingVocabulary.EveryTermIsUbiquitous(query);
+                }, WholeTranscriptIsAffordable);
                 whole = routed.Mode == AnswerMode.WholeTranscript;
 
                 mapReduce = routed.Mode == AnswerMode.MapReduce;
@@ -460,7 +461,7 @@ public sealed partial class AskChatViewModel : ObservableObject
                 ? previousTurn?.Speaker : null;
             var inferFromPrevious = !asksWho && keepPreviousTopic && speakerReference != FollowUpSpeakerReference.RelatedPerson
                 ? previousTurn : null;
-            IReadOnlyList<TranscriptWindow> candidateWindows = _coverWindows;
+            IReadOnlyList<TranscriptWindow> candidateWindows = coverWindows;
             IReadOnlyList<IReadOnlyList<TranscriptWindow>>? referenceGroups = null;
             IReadOnlyList<TranscriptWindow>? additionalSpeakerWindows = null;
             if (mode == AnswerMode.Retrieval && keepPreviousTopic && previousTurn is { } continuation)
@@ -470,14 +471,14 @@ public sealed partial class AskChatViewModel : ObservableObject
                 {
                     var sources = continuation.Claims.SelectMany(claim => claim.Sources).Distinct().ToArray();
                     var (references, additional) =
-                        SpeakerWindows(citationTranscript, document, _coverWindows, sources, continuation.Speaker?.Label);
+                        SpeakerWindows(citationTranscript, document, coverWindows, sources, continuation.Speaker?.Label);
                     referenceGroups = ReferenceGroups(continuation, references);
                     additionalSpeakerWindows = additional;
                     candidateWindows = [.. references, .. additionalSpeakerWindows];
                 }
                 else
                 {
-                    referenceGroups = ReferenceGroups(continuation, _coverWindows);
+                    referenceGroups = ReferenceGroups(continuation, coverWindows);
                 }
             }
 
@@ -485,11 +486,11 @@ public sealed partial class AskChatViewModel : ObservableObject
                 ? window => SpeakerRelevance(window, citationTranscript, subject.Label, subject.Name)
                 : null;
             var evidence = whole || mapReduce
-                ? _coverWindows
+                ? coverWindows
                 : AskEvidenceSelector.Select(candidateWindows, question, provider.EvidenceWindows,
                     referenceGroups, additionalSpeakerWindows, speakerRelevance);
 
-            if (mode == AnswerMode.Retrieval && evidence.Count < _coverWindows.Count)
+            if (mode == AnswerMode.Retrieval && evidence.Count < coverWindows.Count)
             {
                 var selectedReference = new BroaderSearch(previousTurn, names);
                 entry.OfferBroaderSearch(() => AskCore(question, selectedReference), () => CanUseEarlierEntry(entry));

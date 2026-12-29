@@ -406,9 +406,20 @@ public static class QuestionRouter
         ArgumentNullException.ThrowIfNull(question);
         ArgumentNullException.ThrowIfNull(retriever);
 
+        return Route(question, retriever.EveryTermIsUbiquitous, () => wholeTranscriptIsAffordable);
+    }
+
+    /// <summary>Reads the vocabulary and sizes the whole transcript only when the routing decision needs them.</summary>
+    public static RoutingDecision Route(
+        string question, Func<string, bool> everyTermIsUbiquitous, Func<bool> wholeTranscriptIsAffordable)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        ArgumentNullException.ThrowIfNull(everyTermIsUbiquitous);
+        ArgumentNullException.ThrowIfNull(wholeTranscriptIsAffordable);
+
         var basis =
             AsksForTheWholeRecording(question) ? RoutingBasis.GlobalCue
-            : retriever.EveryTermIsUbiquitous(question) ? RoutingBasis.NothingToRankOn
+            : everyTermIsUbiquitous(question) ? RoutingBasis.NothingToRankOn
             : RoutingBasis.Findable;
 
         if (basis == RoutingBasis.Findable)
@@ -416,7 +427,7 @@ public static class QuestionRouter
             return new RoutingDecision { Mode = AnswerMode.Retrieval, Basis = basis };
         }
 
-        if (!wholeTranscriptIsAffordable)
+        if (!wholeTranscriptIsAffordable())
         {
             return new RoutingDecision
             {
