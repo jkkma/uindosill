@@ -28,6 +28,11 @@ public sealed class MarkdownFormatter : ITranscriptFormatter
         var title = string.IsNullOrWhiteSpace(document.SourceName) ? "Transcript" : document.SourceName;
         builder.Append("# ").Append(title).Append(nl).Append(nl);
 
+        if (document.RecordingWarning is { } warning)
+        {
+            builder.Append("> **Warning** ").Append(Escape(warning)).Append(nl).Append(nl);
+        }
+
         if (options.IncludeMetadata)
         {
             var rows = new List<(string Key, string Value)>();
@@ -48,6 +53,7 @@ public sealed class MarkdownFormatter : ITranscriptFormatter
             AddRow("Real-time factor", document.RealTimeFactor?.ToString("0.###", CultureInfo.InvariantCulture));
             AddRow("Decode real-time factor", document.DecodeRealTimeFactor?.ToString("0.###", CultureInfo.InvariantCulture));
             AddRow("Speaker labels", document.SpeakerModelId);
+            AddRow("Speaker warning", document.SpeakerCapacityWarning);
             AddRow("Speaker backend", document.SpeakerBackend?.ToString().ToLowerInvariant());
             AddRow("Speaker count requested", document.RequestedSpeakerCount?.ToString(CultureInfo.InvariantCulture));
 

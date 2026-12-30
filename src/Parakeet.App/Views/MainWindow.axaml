@@ -309,12 +309,16 @@
                 <Button Grid.Column="2" Name="FetchLink" Content="Add link"
                         Margin="8,0,0,0"
                         Command="{Binding FetchUrlCommand}"
+                        IsVisible="{Binding !IsFetchingUrl}"
                         IsEnabled="{Binding CanFetchUrl}" />
+                <Button Grid.Column="2" Name="CancelFetchLink" Content="Cancel download"
+                        Margin="8,0,0,0" Command="{Binding FetchUrlCancelCommand}"
+                        IsVisible="{Binding IsFetchingUrl}" />
               </Grid>
 
-              <!-- What the fetch is doing, or why it failed. One line, and absent when there is
-                   nothing to say rather than a permanent empty row. -->
+              <!-- What the fetch is doing, or why it failed. -->
               <TextBlock Name="LinkStatus" Text="{Binding UrlStatus}" Classes="fine"
+                         TextWrapping="Wrap"
                          Foreground="{DynamicResource Matcha700Brush}"
                          IsVisible="{Binding UrlStatus, Converter={x:Static ObjectConverters.IsNotNull}}" />
 

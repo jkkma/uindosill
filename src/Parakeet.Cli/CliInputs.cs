@@ -5,11 +5,16 @@ namespace Parakeet.Cli;
 
 internal static class CliInputs
 {
-    public static TranscriptDocument ReadTranscript(string path)
+    public static TranscriptDocument ReadTranscript(CliContext context, string path)
     {
         try
         {
-            return JsonTranscriptReader.Read(File.ReadAllText(path));
+            var document = JsonTranscriptReader.Read(File.ReadAllText(path));
+            if (document.RecordingWarning is { } warning)
+            {
+                context.WriteError($"WARNING: {warning}");
+            }
+            return document;
         }
         catch (FormatException ex)
         {

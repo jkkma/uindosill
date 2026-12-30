@@ -13,6 +13,7 @@ public sealed partial class JobViewModel : ObservableObject
     private readonly FinishedTranscriptLines _lines = [];
     private readonly FinishedTranscriptLines _translatedLines = [];
     private readonly FinishedTranscriptLines _tidiedLines = [];
+    private TimeSpan? _duration;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsFinished))]
@@ -94,9 +95,9 @@ public sealed partial class JobViewModel : ObservableObject
         DisplayName = FileName;
     }
 
-    public string Path { get; }
+    public string Path { get; private set; }
 
-    public string FileName { get; }
+    public string FileName { get; private set; }
 
     /// <summary>
     /// The link this row was fetched from, or null for a file somebody dropped in.
@@ -128,7 +129,26 @@ public sealed partial class JobViewModel : ObservableObject
     /// long-recording warning is computed over, and it has to exist before anything is decoded —
     /// the point of that warning is that it is readable while there is still a decision to make.
     /// </remarks>
-    public TimeSpan? Duration { get; init; }
+    public TimeSpan? Duration
+    {
+        get => _duration;
+        init => _duration = value;
+    }
+
+    internal void RestoreLinkAudio(string path, TimeSpan? duration)
+    {
+        Path = path;
+        FileName = System.IO.Path.GetFileName(path);
+        _duration = duration;
+        if (State is JobState.Failed or JobState.Cancelled)
+        {
+            Reset(keepTranscript: true);
+        }
+
+        OnPropertyChanged(nameof(Path));
+        OnPropertyChanged(nameof(FileName));
+        OnPropertyChanged(nameof(Duration));
+    }
 
     public List<string> OutputFiles { get; } = [];
 

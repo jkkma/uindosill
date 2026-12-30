@@ -38,10 +38,8 @@ namespace Parakeet.App.Services.Mpv;
 /// The callback itself does nothing but set an event, as the header requires.
 /// </para>
 /// <para>
-/// <b>Nothing in the suite runs this class</b>, for the same reason nothing runs
-/// <see cref="SystemAudioPlayer"/>: it needs the vendored library and an audio endpoint, and CI
-/// has neither. The tests drive <see cref="FakeMediaPlayer"/>; this is driven against real files
-/// on a real machine, and <c>docs/UNPROVEN.md</c> records what that has and has not established.
+/// The window tests drive <see cref="FakeMediaPlayer"/>. Native playback tests use the vendored
+/// library and its silent audio driver. <c>docs/UNPROVEN.md</c> records the checks on real machines.
 /// </para>
 /// </remarks>
 public sealed class MpvMediaPlayer : IMediaPlayer
@@ -76,6 +74,7 @@ public sealed class MpvMediaPlayer : IMediaPlayer
 
     private TaskCompletionSource? _loading;
     private long _playlistEntry;
+    private bool? _rewindOnNextPlay;
     private volatile string? _path;
     private volatile bool _fileLoaded;
     private volatile bool _stopping;
@@ -401,6 +400,7 @@ public sealed class MpvMediaPlayer : IMediaPlayer
         _loading = null;
         _playlistEntry = 0;
         _path = null;
+        _rewindOnNextPlay = null;
         Command("stop");
         _fileLoaded = false;
 
@@ -421,14 +421,15 @@ public sealed class MpvMediaPlayer : IMediaPlayer
                 return;
             }
 
-            // The same wrap the audio player carries, answered by the core rather than arithmetic:
-            // with keep-open=yes mpv pauses at the end and raises eof-reached, and play from there
-            // means from the top.
-            if (mpv_get_property_flag(_handle, "eof-reached", FormatFlag, out var ended) >= 0 && ended != 0)
+            // With keep-open=yes, mpv pauses and reports EOF at the end. A seek can still be in
+            // flight when Play arrives, leaving eof-reached stale in either direction.
+            if (_rewindOnNextPlay
+                ?? (mpv_get_property_flag(_handle, "eof-reached", FormatFlag, out var ended) >= 0 && ended != 0))
             {
                 Command("seek", "0", "absolute");
             }
 
+            _rewindOnNextPlay = null;
             SetProperty("pause", "no");
         }
     }
@@ -457,12 +458,19 @@ public sealed class MpvMediaPlayer : IMediaPlayer
             var target = position < TimeSpan.Zero ? TimeSpan.Zero
                 : duration > TimeSpan.Zero && position > duration ? duration
                 : position;
+            var seeksToEnd = duration > TimeSpan.Zero && target == duration;
+            // A paused seek sets the next playback position. An interior seek during playback
+            // leaves EOF detection to mpv, since the recording may reach its end normally.
+            bool? rewindOnPlay = seeksToEnd || !IsPlaying ? seeksToEnd : null;
 
             // absolute+exact, not absolute: mpv's default seek lands on a keyframe, which on a
             // long-GOP file is whole seconds away from the cue that was clicked — and a citation that
             // plays the wrong sentence is this feature failing at the one thing it is for. Exact
             // seeking decodes forward from the keyframe instead, which costs milliseconds.
-            Command("seek", target.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact");
+            if (Command("seek", target.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture), "absolute+exact") >= 0)
+            {
+                _rewindOnNextPlay = rewindOnPlay;
+            }
         }
     }
 

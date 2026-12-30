@@ -55,10 +55,12 @@ public static class JsonTranscriptReader
             Backend = OptionalBackend(root, "backend"),
             Language = OptionalString(root, "language"),
             AudioDuration = OptionalSeconds(root, "audioDurationSec"),
+            RecordingWarning = ReadRecordingWarning(root),
             ProcessingTime = OptionalSeconds(root, "processingSec"),
             DecodeTime = OptionalSeconds(root, "decodeSec"),
             SpeechDetector = OptionalString(root, "speechDetector"),
             SpeakerModelId = OptionalString(root, "speakerModel"),
+            SpeakerCapacityWarning = OptionalString(root, "speakerCapacityWarning"),
             SpeakerBackend = OptionalBackend(root, "speakerBackend"),
             SpeakerEmbeddingBackend = OptionalString(root, "speakerEmbeddingBackend"),
             RequestedSpeakerCount = OptionalInt(root, "requestedSpeakerCount"),
@@ -251,6 +253,21 @@ public static class JsonTranscriptReader
     // its life, and an older file simply lacks the newer ones — but a field that is present with
     // the wrong type is a misread, not an absence, and nulling it silently is exactly the
     // never-a-silent-misread rule the segment readers already keep.
+    private static string? ReadRecordingWarning(JsonElement root)
+    {
+        if (OptionalString(root, "recordingWarning") is not { } warning)
+        {
+            return null;
+        }
+
+        // A transcript may come from someone else. Never echo arbitrary terminal controls,
+        // markup, paths or unbounded text into the CLI or a re-exported warning.
+        return warning.Length <= 512 && warning.StartsWith("Partial transcript. ", StringComparison.Ordinal)
+            && warning.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '.' or ',' or ':')
+            ? warning
+            : "Partial transcript. Some of the recording could not be read.";
+    }
+
     private static string? OptionalString(JsonElement element, string name)
     {
         if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)

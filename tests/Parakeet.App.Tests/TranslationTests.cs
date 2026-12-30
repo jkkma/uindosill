@@ -7,6 +7,7 @@ using Parakeet.App.Views;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Models;
 using Parakeet.Core.Transcription;
+using Parakeet.Core.Translation;
 using static Parakeet.App.Tests.AppAudioFixtures;
 
 namespace Parakeet.App.Tests;
@@ -217,8 +218,10 @@ public class TranslationTests
         Assert.DoesNotContain("[en]", await File.ReadAllTextAsync(plain), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task TheWordTimedFormatIsWrittenForTheSpokenTranscriptOnlyNeverAgainstTheWrongWords()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ModelTranslationSkipsWordTimedEnglishButWritesOtherSelectedFormats(bool includeText)
     {
         // Translation carries no word timings: the English words are not the words that were
         // spoken and nothing aligns them. An English file written anyway would highlight the
@@ -229,9 +232,10 @@ public class TranslationTests
 
         foreach (var format in viewModel.Formats)
         {
-            format.IsSelected = format.Id == "vtt-words";
+            format.IsSelected = format.Id == "vtt-words" || (includeText && format.Id == "txt");
         }
 
+        viewModel.SpokenLanguage = new("es");
         viewModel.TranslateToEnglish = true;
         await viewModel.StartCommand.ExecuteAsync(null);
         Assert.Equal(JobState.Completed, viewModel.Jobs[0].State);
@@ -241,7 +245,49 @@ public class TranslationTests
 
         Assert.True(File.Exists(Path.Combine(directory, "a.words.vtt")));
         Assert.False(File.Exists(Path.Combine(directory, "a.en.words.vtt")));
+        Assert.Equal(includeText, File.Exists(Path.Combine(directory, "a.en.txt")));
         Assert.Contains("word timings", viewModel.ExportNotice, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WordTimedEnglishPassThroughRequiresAlignedSourceTimes(bool timed)
+    {
+        var (_, viewModel, directory) = TranscribeTestFixture.Create("uindosill-tr",
+            () => new FakeEngineProvider(new FakeEngineOptions { EmitWordTimestamps = timed }));
+        viewModel.AddFiles([WriteSpeechWav(directory, "a.wav")]);
+        foreach (var format in viewModel.Formats)
+        {
+            format.IsSelected = format.Id == "vtt-words";
+        }
+
+        viewModel.SpokenLanguage = new("en");
+        viewModel.TranslateToEnglish = true;
+        await viewModel.StartCommand.ExecuteAsync(null);
+        var job = Assert.Single(viewModel.Jobs);
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.True(job.HasTranslation);
+
+        viewModel.SelectedJob = job;
+        await viewModel.ExportFilesCommand.ExecuteAsync(null);
+
+        var spokenPath = Path.Combine(directory, "a.words.vtt");
+        var englishPath = Path.Combine(directory, "a.en.words.vtt");
+        Assert.True(File.Exists(spokenPath));
+        Assert.Equal(timed, File.Exists(englishPath));
+        if (timed)
+        {
+            var spoken = await File.ReadAllLinesAsync(spokenPath);
+            var english = await File.ReadAllLinesAsync(englishPath);
+            Assert.Contains(english, line => line.Contains("<00:", StringComparison.Ordinal));
+            Assert.Equal(spoken.Where(line => line.Length != 0),
+                english.Where(line => line.Length != 0 && !line.StartsWith("NOTE ", StringComparison.Ordinal)));
+        }
+        else
+        {
+            Assert.Contains("no aligned word timings", viewModel.ExportNotice, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -301,6 +347,33 @@ public class TranslationTests
         Assert.True(viewModel.CanShowTranslation);
         Assert.Contains(nameof(TranscribeViewModel.CanShowTranslation), notified);
         Assert.Contains(nameof(TranscribeViewModel.VisibleLines), notified);
+    }
+
+    [Fact]
+    public async Task KnownEnglishIsAvailableWithoutPythonAndKeepsBothPanesIdentical()
+    {
+        var provider = new EngineProvider(new LocalModelStore(TestTemp.NewDirectory("uindosill-tr")), () => false);
+        var viewModel = new TranscribeViewModel(provider, () => new EngineSelection());
+        viewModel.SpokenLanguage = new("en");
+        Assert.True(viewModel.CanTranslate);
+        Assert.Null(viewModel.TranslationHint);
+
+        var model = ModelCatalog.Default.Recommended! with { Languages = ["en"] };
+        await using var translator = Assert.IsType<EnglishPassThroughTranslator>(provider.CreateTranslator(model));
+
+        var (testViewModel, directory) = Create();
+        testViewModel.SpokenLanguage = new("en");
+        testViewModel.TranslateToEnglish = true;
+        testViewModel.AddFiles([WriteSpeechWav(directory, "speech.wav")]);
+        SelectPlainTextOnly(testViewModel);
+
+        await testViewModel.StartCommand.ExecuteAsync(null);
+
+        var job = Assert.Single(testViewModel.Jobs);
+        Assert.Equal(JobState.Completed, job.State);
+        Assert.True(job.HasTranslation);
+        Assert.Equal(job.Lines.Select(line => line.Text), job.TranslatedLines.Select(line => line.Text));
+        Assert.Null(job.TranslationProvenance);
     }
 
     [Fact]

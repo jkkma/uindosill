@@ -612,7 +612,8 @@ public sealed partial class AskChatViewModel : ObservableObject
         }
 
         var validation = CitationValidator.Validate(answer, original, shownEvidence: request.Evidence,
-            summaryNotesOnly: request.SummaryStage == SummaryStage.Synthesis, speakerNames: names);
+            summaryNotesOnly: request.SummaryStage == SummaryStage.Synthesis, speakerNames: names,
+            reportedMetricQuestion: request.SummaryStage == SummaryStage.None ? request.Question : null);
         entry.Complete(answer, validation, request.Mode == AnswerMode.Retrieval ? request.Evidence : [],
             request.Transcript, _seekAndPlay, request.OmittedSummaryRanges);
         return validation;
@@ -2056,6 +2057,7 @@ public sealed partial class CitationChipViewModel
             : !citation.Check.MatchesEvidenceLabel ? "The citation used an unsupported part of a source label."
             : citation.Check.QuoteUsesTidyReplacement ? "Transcript cleanup changed the wording of this quote."
             : citation.Check.QuoteMatches == false ? "The quoted words are not at this place."
+            : citation.ModelCitation is not null ? "Located the supporting range in the supplied passage. Click to listen from here."
             : "Click to listen from here.";
     }
 

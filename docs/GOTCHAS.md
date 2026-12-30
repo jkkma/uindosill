@@ -74,8 +74,18 @@ guarded at runtime by `OperatingSystem.IsWindows()` for mp3/m4a/aac/mp4. Content
 **magic bytes as well
 as extension**, because people rename files, and a mismatch is reported rather than guessed at.
 A truncated data chunk recovers what is actually in the file instead of trusting the header or
-refusing to open it. Non-finite float samples are zeroed: one NaN turns a whole mel frame into NaN
+refusing to open it, and `IAudioSource.Damage` says what is missing. Non-finite float samples are zeroed: one NaN turns a whole mel frame into NaN
 and the decode returns nothing with no error anywhere.
+
+**Media Foundation ends a damaged file the way it ends a sound one.** A download that stopped halfway
+decodes to a clean end of stream while its header still states the full length, and a hole in the
+middle is dropped without a word, which moves every later timestamp. So the reader does not take the
+decoder's word for it. `Parakeet.Audio/Integrity` reads the container beside it: the index when the
+file is opened, and the structure of every audio unit once it has been decoded. What it finds is
+reported as `Damage`, the recovered transcript is kept, and the file does not count as a clean
+success. It checks structure, not sound. Altered bytes inside a unit that still parses are not
+detected in AAC, MP3 or WMA, which carry no checksum that is reliably there; FLAC has one per frame,
+and it is checked.
 
 ## 7. Cap decode threads at about eight
 

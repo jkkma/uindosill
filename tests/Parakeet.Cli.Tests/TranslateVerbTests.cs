@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using Parakeet.Core.Transcription;
 using Parakeet.Core.Translation;
 
@@ -24,6 +25,106 @@ public sealed class TranslateVerbTests
             File.WriteAllLines(path, lines);
             return path;
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlphabetExcerptsAreCopiedVerbatimWithoutWeights(bool sourceHint)
+    {
+        using var harness = new Harness();
+        var q2 = harness.Write("q2-en.txt",
+            "Consolidated revenues were 119.8 billion dollars, up 24%, or 23% in constant currency.",
+            "",
+            "We had negative free cash flow of 5.9 billion dollars in the second quarter, driven by our investments in CapEx.",
+            "",
+            "Cloud revenues were up 82% to $24.8 billion, driven primarily by GCP, which grew faster than cloud overall.");
+        var q3 = harness.Write("q3-en.txt",
+            "We had a strong third quarter, delivering our thirteenth consecutive quarter of double-digit revenue growth. Consolidated revenues were 127.6 billion dollars, up 25% in both reported and constant currency.",
+            "",
+            "We had negative free cash flow of 9.1 billion dollars in the third quarter, driven by our investments in CapEx.",
+            "",
+            "The Google Cloud segment delivered record growth in the third quarter. Cloud revenues were up 103% to 30.7 billion dollars, driven by strong growth in GCP with strength in AI, including both AI infrastructure and AI solutions, and core GCP");
+
+        string[] args = sourceHint ? ["--language", "en"] : [];
+        var exit = await harness.RunAsync(["translate", "--backend", "cpu", "--threads", "1",
+            "--model", "opus-mt-tc-bible-big-mul-en-fp32", .. args, q2, q3]);
+
+        if (!sourceHint && !OperatingSystem.IsWindows())
+        {
+            Assert.Equal(ExitCodes.UsageError, exit);
+            Assert.Contains("is not installed", harness.Error.ToString(), StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Empty(harness.Error.ToString());
+        Assert.Equal(File.ReadAllBytes(q2), File.ReadAllBytes(harness.Path_("q2-en.en.txt")));
+        Assert.Equal(File.ReadAllBytes(q3), File.ReadAllBytes(harness.Path_("q3-en.en.txt")));
+    }
+
+    [Fact]
+    public async Task ExplicitEnglishPreservesEncodingLineEndingsAndWhitespace()
+    {
+        using var harness = new Harness();
+        var input = harness.Path_("encoded.txt");
+        File.WriteAllText(input, "\t“English”    £12.10\r\n \rFirst\n\nlast  ", Encoding.BigEndianUnicode);
+
+        var exit = await harness.RunAsync("translate", "--language", "en", "--model-path", harness.Path_("absent"), input);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        Assert.Equal(File.ReadAllBytes(input), File.ReadAllBytes(harness.Path_("encoded.en.txt")));
+    }
+
+    [Theory]
+    [InlineData("The quick brown fox jumps over the lazy dog. El presidente anunció que todos volveríamos mañana.", null)]
+    [InlineData("The quick brown fox jumps over the lazy dog.", "Oui.")]
+    [InlineData("Welcome", null)]
+    [InlineData("El presidente anunció que todos volveríamos mañana.", null)]
+    [InlineData("私たちは来月、新しい研究について話し合います。", null)]
+    [InlineData("We are going to talk about our new research next month 私たちは来月、新しい研究について話し合います。", null)]
+    [InlineData("This quarter we reported strong revenue growth across all our businesses, pero todavia quedan dudas sobre los resultados futuros.", null)]
+    [InlineData("In the attached document we include the consolidated results from the previous quarter for public review: El trimestre anterior fue un desastre.", null)]
+    public async Task AutoLeavesMixedForeignAndShortTextOnTheModelPath(string first, string? second)
+    {
+        using var harness = new Harness();
+        var input = harness.Write("text.txt", second is null ? [first] : [first, second]);
+
+        var exit = await harness.RunAsync("translate", "--model", "opus-mt-tc-bible-big-mul-en-fp32", input);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("is not installed", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("text.en.txt")));
+    }
+
+    [Fact]
+    public async Task AnExplicitForeignSourceOverridesEnglishDetection()
+    {
+        using var harness = new Harness();
+        var input = harness.Write("text.txt", "The quick brown fox jumps over the lazy dog.");
+
+        var exit = await harness.RunAsync("translate", "--language", "es", input);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("is not installed", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("text.en.txt")));
+    }
+
+    [Theory]
+    [InlineData("--backend", "invalid", "Unknown translator backend")]
+    [InlineData("--threads", "-1", "--threads")]
+    [InlineData("--model", "invalid", "Unknown model")]
+    [InlineData("--id", "../outside", "--id must be a file name")]
+    public async Task EnglishPassThroughStillRejectsInvalidArguments(string option, string value, string error)
+    {
+        using var harness = new Harness();
+        var input = harness.Write("text.txt", "Welcome.");
+
+        var exit = await harness.RunAsync("translate", "--language", "en", option, value, input);
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains(error, harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("text.en.txt")));
     }
 
     [Fact]
@@ -96,8 +197,10 @@ public sealed class TranslateVerbTests
         Assert.True(File.Exists(harness.Path_("de.en.txt")));
     }
 
-    [Fact]
-    public async Task ADestinationThatIsAlsoAnInputIsRefusedBeforeItIsOverwritten()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADestinationThatIsAlsoAnInputIsRefusedBeforeItIsOverwritten(bool englishSource)
     {
         // `translate a.txt a.en.txt`: the second input is the first one's output name, so it was
         // overwritten with the first file's English before it was read — silently, until
@@ -106,7 +209,8 @@ public sealed class TranslateVerbTests
         var first = harness.Write("a.txt", "Hola.");
         var second = harness.Write("a.en.txt", "Adiós.");
 
-        var exit = await harness.RunAsync("translate", "--fake", first, second);
+        string[] args = englishSource ? ["--language", "en"] : ["--fake"];
+        var exit = await harness.RunAsync(["translate", .. args, first, second]);
 
         Assert.Equal(ExitCodes.UsageError, exit);
         var error = harness.Error.ToString();

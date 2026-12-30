@@ -149,9 +149,10 @@ internal static class TranscribeCommand
         using var speechDetector = SpeechDetectorFactory.Create(context, parsed);
         options = options with { SpeechDetector = speechDetector };
 
-        if (translationOptions is not null)
+        var translationRequest = translationOptions is null ? null : TranslationRequestFrom(context, parsed);
+        if (translationRequest is not null)
         {
-            TranslatorFactory.Resolve(context, TranslationRequestFrom(context, parsed), formats);
+            TranslatorFactory.Resolve(context, translationRequest, formats);
         }
 
         if (tidyOptions is not null)
@@ -215,11 +216,15 @@ internal static class TranscribeCommand
             : await LabellerFactory.CreateAsync(context, labellerRequest, speakerOptions!, ct).ConfigureAwait(false);
 
         // Build translation after the labeller, in pass order.
-        await using var translator = translationOptions is null
+        await using var translator = translationRequest is null
             ? null
-            : await TranslatorFactory.CreateAsync(context, TranslationRequestFrom(context, parsed), ct).ConfigureAwait(false);
+            : await TranslatorFactory.CreateAsync(context, translationRequest, ct).ConfigureAwait(false);
 
-        if (translator is not null)
+        if (translator is EnglishPassThroughTranslator)
+        {
+            context.WriteError("English pass-through: keeping the recognized text unchanged.");
+        }
+        else if (translator is not null)
         {
             TranslatorFactory.CheckSourceLanguage(translator);
             TranslatorFactory.ReportIgnoredContext(context, translator, translationOptions!);
@@ -326,17 +331,19 @@ internal static class TranscribeCommand
 
     private static TranscriptionOptions BuildOptions(ParsedCommandLine parsed)
     {
-        var maxSegment = TimeSpan.FromSeconds(30);
-        if (parsed.Value("max-segment") is { Length: > 0 } raw)
+        var voiceActivity = parsed.HasFlag("no-vad") ? VoiceActivityOptions.Disabled : VoiceActivityOptions.Default;
+        // Both CLI engines support the default 30-second decode window. Check the requested
+        // range before the segmenting engine can clamp it.
+        var maxSegment = TranscriptionOptions.Default.MaxSegmentLength;
+        if (parsed.Value("max-segment") is { } raw)
         {
-            if (!CommandLineParser.TryParseDouble(raw, out var seconds) || !double.IsFinite(seconds) || seconds <= 0)
+            var minimum = (voiceActivity.FrameLength * 4).TotalSeconds;
+            var maximum = maxSegment.TotalSeconds;
+            if (!CommandLineParser.TryParseDouble(raw, out var seconds) || !double.IsFinite(seconds)
+                || seconds < minimum || seconds > maximum)
             {
-                throw new CliUsageException($"--max-segment needs a finite positive number of seconds, got '{raw}'.");
-            }
-
-            if (seconds > TimeSpan.FromMinutes(5).TotalSeconds)
-            {
-                throw new CliUsageException($"--max-segment supports at most 300 seconds, got '{raw}'.");
+                throw new CliUsageException(FormattableString.Invariant(
+                    $"--max-segment must be between {minimum} and {maximum} seconds, got '{raw}'."));
             }
 
             maxSegment = TimeSpan.FromSeconds(seconds);
@@ -358,9 +365,7 @@ internal static class TranscribeCommand
             Language = EngineFactory.ParseLanguage(parsed.Value("language")),
             ThreadCount = threads,
             MaxSegmentLength = maxSegment,
-            VoiceActivity = parsed.HasFlag("no-vad")
-                ? VoiceActivityOptions.Disabled with { MaxSegmentLength = maxSegment }
-                : VoiceActivityOptions.Default with { MaxSegmentLength = maxSegment },
+            VoiceActivity = voiceActivity with { MaxSegmentLength = maxSegment },
         };
 
         options.Validate();
@@ -387,10 +392,7 @@ internal static class TranscribeCommand
 
     /// <summary>Which translation model the flags ask for, resolved the same way twice.</summary>
     /// <remarks>
-    /// Built in one place because <c>--translate</c> resolves its model twice: once up front so a
-    /// missing translator is reported before the ASR weights load, and once for real after.
-    /// Two copies of this would be two chances for the pre-flight check to resolve a different
-    /// model from the one that runs.
+    /// Builds the request for both model preflight and translator creation.
     /// </remarks>
     private static TranslatorRequest TranslationRequestFrom(CliContext context, ParsedCommandLine parsed)
     {
@@ -718,6 +720,14 @@ internal static class TranscribeCommand
         // Report reads the same list for the exit code and does not print it twice.
         var failures = new List<PassFailure>();
 
+        // First, because every pass below works from what could be read.
+        if (audio.Damage is { } damage)
+        {
+            var unread = new PassFailure(OptInPass.Recording, damage);
+            failures.Add(unread);
+            context.WriteError($"{job.InputPath}: {unread.Describe()}");
+        }
+
         string? speakerWarning = null;
         if (labeller is not null && speakerOptions is not null)
         {
@@ -736,7 +746,8 @@ internal static class TranscribeCommand
                 }
 
                 return await SpeakerLabelling.LabelAsync(
-                    document, labeller, second, speakerOptions, progress, ct).ConfigureAwait(false);
+                    document, labeller, second, speakerOptions with { ReopenAudio = () => AudioSources.Open(job.InputPath) },
+                    progress, ct).ConfigureAwait(false);
             }
 
             var (labelled, failure) = await OptInPass.Speakers.RunAsync(document, LabelAsync).ConfigureAwait(false);
@@ -786,7 +797,10 @@ internal static class TranscribeCommand
                 document = english;
 
                 // Pair translated segments with the source sentences the translator received.
-                numeralWarning = TranslationNumerals.Describe(TranscriptTranslation.Units(transcribed), document.Segments);
+                if (!ReferenceEquals(transcribed.Segments, document.Segments))
+                {
+                    numeralWarning = TranslationNumerals.Describe(TranscriptTranslation.Units(transcribed), document.Segments);
+                }
             }
             else
             {
@@ -840,9 +854,20 @@ internal static class TranscribeCommand
         // under the plain name rather than the .en one that promises English, and one the speaker
         // pass failed on has no turns for an .rttm to carry.
         var files = new List<string>();
+        var export = job.WithoutFailedPasses(failures);
+        var wordTimed = TranscriptFormats.WordTimedVtt.Id;
+        if (translator is EnglishPassThroughTranslator && export.Formats.Contains(wordTimed, StringComparer.Ordinal)
+            && !WordTimedVttFormatter.HasUsableWordTimings(document))
+        {
+            export = export with { Formats = export.Formats.Where(id => id != wordTimed).ToArray() };
+            var failure = new PassFailure(TranscriptExport, "The English transcript has no aligned word timings for vtt-words.");
+            failures.Add(failure);
+            context.WriteError($"{job.InputPath}: {failure.Describe()}");
+        }
+
         try
         {
-            await TranscriptWriter.WriteAsync(document, job.WithoutFailedPasses(failures), ct: ct, onWritten: files.Add)
+            await TranscriptWriter.WriteAsync(document, export, ct: ct, onWritten: files.Add)
                 .ConfigureAwait(false);
 
             if (tidied is not null)

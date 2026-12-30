@@ -169,6 +169,9 @@ internal static partial class ClaimSupport
             .Select(match => VerbatimText.Normalize(match.Value));
     }
 
+    internal static string NormalizeMetricQuantities(string text) => CommonQuantity().Replace(
+        VerbatimText.FoldWidth(text), match => " " + FormatQuantity(match) + " ");
+
     private static string FormatQuantity(Match match)
     {
         var unit = match.Groups["unit"].Value.ToLowerInvariant();

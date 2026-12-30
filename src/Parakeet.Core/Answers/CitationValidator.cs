@@ -28,7 +28,7 @@ public sealed record CitationCheck
     /// </summary>
     public bool? ShownToModel { get; init; }
 
-    /// <summary>The citation uses supplied labels or a narrower raw range located by its verified quote.</summary>
+    /// <summary>The citation uses supplied labels or a narrower raw range independently located in the supplied speech.</summary>
     public bool MatchesEvidenceLabel { get; init; } = true;
 
     /// <summary>The citation can supply a playback position.</summary>
@@ -61,6 +61,8 @@ public sealed record ResolvedCitation
     public required Citation Citation { get; init; }
 
     public required CitationCheck Check { get; init; }
+    /// <summary>The model's original label when the app located a different supporting range.</summary>
+    public Citation? ModelCitation { get; init; }
 
     /// <summary>The first cited segment's start, when the citation resolves.</summary>
     public TimeSpan? Start { get; init; }
@@ -437,7 +439,7 @@ public static class CitationValidator
     public static AnswerValidation Validate(
         AnswerDocument answer, TranscriptDocument transcript, bool expectChronological = false,
         IReadOnlyList<TranscriptWindow>? shownEvidence = null, bool summaryNotesOnly = false,
-        IReadOnlyDictionary<string, string>? speakerNames = null)
+        IReadOnlyDictionary<string, string>? speakerNames = null, string? reportedMetricQuestion = null)
     {
         ArgumentNullException.ThrowIfNull(answer);
         ArgumentNullException.ThrowIfNull(transcript);
@@ -488,15 +490,34 @@ public static class CitationValidator
                         QuoteUsesTidyReplacement = wasShown && citation.Check.QuoteUsesTidyReplacement,
                     },
                 };
-                return !summaryNotesOnly && wasShown && !exact && bullet.Quote is null
-                    && citation.Check.NonEmpty && citation.Check.OrderedTime && citation.Check.WithinDuration
-                    ? checkedCitation with { FullPassage = FindFullPassage(first, last) }
-                    : checkedCitation;
+                if (summaryNotesOnly || !wasShown || exact || bullet.Quote is not null
+                    || !citation.Check.CanAnchor || FindFullPassage(first, last) is not { } passage)
+                {
+                    return checkedCitation;
+                }
+
+                if (reportedMetricQuestion is not null && bullet.Citations.Count == 1
+                    && TranscriptWindowBuilder.FromRun(transcript, passage.Window.FirstSegment, passage.Window.LastSegment).Text
+                        == passage.Window.Text
+                    && ReportedMetricCitation.Locate(bullet, reportedMetricQuestion, transcript, passage.Window) is { } supported)
+                {
+                    var located = ResolveCitation(supported, transcript, quotes);
+                    if (located.Check.CanAnchor)
+                    {
+                        return located with
+                        {
+                            Check = located.Check with { ShownToModel = true },
+                            ModelCitation = supported.StartSegment != first || supported.EndSegment != last ? citation.Citation : null,
+                        };
+                    }
+                }
+
+                return checkedCitation with { FullPassage = (passage.Source.Start!.Value, passage.Source.End!.Value) };
             }).ToArray();
             return CompleteBullet(bullet, citations, transcript, speakerNames);
         }
 
-        (TimeSpan Start, TimeSpan End)? FindFullPassage(int first, int last)
+        (TranscriptWindow Window, ResolvedCitation Source)? FindFullPassage(int first, int last)
         {
             var containing = shown!.Where(window => window.FirstSegment <= first && window.LastSegment >= last)
                 .DistinctBy(window => (window.FirstSegment, window.LastSegment)).Take(2).ToArray();
@@ -511,7 +532,7 @@ public static class CitationValidator
                 StartSegment = window.FirstSegment,
                 EndSegment = window.LastSegment,
             }, transcript);
-            return passage.Check.CanAnchor ? (passage.Start!.Value, passage.End!.Value) : null;
+            return passage.Check.CanAnchor ? (window, passage) : null;
         }
     }
 

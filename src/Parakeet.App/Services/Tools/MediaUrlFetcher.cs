@@ -91,6 +91,18 @@ public interface IMediaUrlFetcher
 /// </remarks>
 public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
 {
+    internal readonly record struct DownloadExit(int Code, IReadOnlyList<string> Errors);
+
+    private readonly Func<ProcessStartInfo, IProgress<UrlFetchProgress>?, CancellationToken, Task<DownloadExit>> _runDownloader;
+
+    public YtDlpMediaUrlFetcher() : this(RunDownloaderAsync)
+    {
+    }
+
+    internal YtDlpMediaUrlFetcher(
+        Func<ProcessStartInfo, IProgress<UrlFetchProgress>?, CancellationToken, Task<DownloadExit>> runDownloader) =>
+        _runDownloader = runDownloader;
+
     /// <summary>`[download]  12.3% of ...`, which is what `--newline` emits.</summary>
     [GeneratedRegex(@"^\[download\]\s+(?<percent>\d{1,3}(?:\.\d+)?)%", RegexOptions.CultureInvariant)]
     private static partial Regex DownloadProgress { get; }
@@ -111,8 +123,7 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
         // http and https only. Not defensive tidiness: yt-dlp accepts local paths and other
         // schemes, and this is the one place a string that arrived from the clipboard turns into
         // an argument to a process.
-        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        if (!MediaLinkIdentity.TryGetHttpUri(url, out var uri))
         {
             throw new MediaFetchException("That is not a http or https link.");
         }
@@ -122,22 +133,60 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
             throw new MediaFetchException(DescribeUnavailable() ?? "Uindosill cannot open links.");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // A directory of its own per fetch, which is what makes finding the result a directory
-        // listing rather than a parse of yt-dlp's output interleaved with its own progress.
-        var into = Path.Combine(root, "url-" + Guid.NewGuid().ToString("N")[..12]);
-        try
-        {
-            Directory.CreateDirectory(into);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new MediaFetchException($"Could not create a download directory: {ex.Message}", ex);
-        }
-
         progress?.Report(new UrlFetchProgress(null, "Reading the link"));
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
 
+            // Each attempt gets fresh staging so a failed request cannot resume or pass off its
+            // partial output as a new download.
+            var into = Path.Combine(root, "url-" + Guid.NewGuid().ToString("N")[..12]);
+            try
+            {
+                Directory.CreateDirectory(into);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new MediaFetchException($"Could not create a download directory: {ex.Message}", ex);
+            }
+
+            var keepDownload = false;
+            try
+            {
+                var start = CreateDownloaderStart(ytDlp, deno, into, url.Trim());
+                var exit = await _runDownloader(start, progress, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (exit.Code == 0)
+                {
+                    var media = ReadFetchedMedia(into, uri);
+                    progress?.Report(new UrlFetchProgress(1, "Downloaded"));
+                    keepDownload = true;
+                    return media;
+                }
+
+                var retryableRefusal = IsMediaHttpForbidden(exit.Errors) && !HasAccessRestriction(exit.Errors);
+                if (!retryableRefusal || attempt > 0)
+                {
+                    throw new MediaFetchException(DescribeFailure(exit, retryableRefusal));
+                }
+            }
+            finally
+            {
+                if (!keepDownload)
+                {
+                    TryDelete(into);
+                }
+            }
+
+            // A public media download can be refused transiently. Retry the same request once
+            // with the same arguments. A sign-in, geographic or other access refusal needs user action.
+            progress?.Report(new UrlFetchProgress(null, "The site refused the download. Retrying once…"));
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static ProcessStartInfo CreateDownloaderStart(string ytDlp, string deno, string into, string url)
+    {
         var start = new ProcessStartInfo
         {
             FileName = ytDlp,
@@ -184,11 +233,17 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
 
             // 80 bytes of title keeps a long one inside MAX_PATH once the directory above is added.
             "-o", "%(title).80B.%(ext)s",
-        }.Concat(muxer).Append(url.Trim()))
+        }.Concat(muxer).Append(url))
         {
             start.ArgumentList.Add(argument);
         }
 
+        return start;
+    }
+
+    private static async Task<DownloadExit> RunDownloaderAsync(
+        ProcessStartInfo start, IProgress<UrlFetchProgress>? progress, CancellationToken cancellationToken)
+    {
         using var process = new Process { StartInfo = start };
 
         var errors = new List<string>();
@@ -230,7 +285,6 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            TryDelete(into);
             throw new MediaFetchException($"Could not start yt-dlp: {ex.Message}", ex);
         }
 
@@ -247,45 +301,61 @@ public sealed partial class YtDlpMediaUrlFetcher : IMediaUrlFetcher
             // cancel that left either running would keep writing into a directory we are about to
             // delete.
             await BundledTools.KillAndWaitAsync(process).ConfigureAwait(false);
-            TryDelete(into);
             throw;
         }
 
-        if (process.ExitCode != 0)
+        return new DownloadExit(process.ExitCode, errors);
+    }
+
+    private static bool IsMediaHttpForbidden(IReadOnlyList<string> errors) =>
+        errors.Any(line => line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("unable to download video data", StringComparison.OrdinalIgnoreCase)
+            && line.Contains("HTTP Error 403:", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasAccessRestriction(IReadOnlyList<string> errors) =>
+        errors.Any(line => line.Contains("sign in", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("private video", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("members-only", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("not available in your country", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("age-restricted", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("authentication required", StringComparison.OrdinalIgnoreCase));
+
+    private static string DescribeFailure(DownloadExit exit, bool refusedMedia)
+    {
+        if (refusedMedia)
         {
-            TryDelete(into);
-
-            var detail = errors.Count > 0
-                ? string.Join(" ", errors.TakeLast(3))
-                : $"yt-dlp exited {process.ExitCode}.";
-
-            throw new MediaFetchException($"Could not fetch that link. {detail}");
+            return "The site refused the audio download (HTTP 403 Forbidden). Check that the recording opens in your browser. "
+                + "If it plays, use Update yt-dlp and Deno in Settings and try again.";
         }
 
+        var detail = exit.Errors.Count > 0
+            ? string.Join(" ", exit.Errors.TakeLast(3))
+            : $"yt-dlp exited {exit.Code}.";
+        return $"Could not fetch that link. {detail}";
+    }
+
+    private static FetchedMedia ReadFetchedMedia(string directory, Uri uri)
+    {
         // Whatever landed, minus yt-dlp's own partial files. There is exactly one on a successful
         // single-video run; the ordering is a backstop rather than an expectation.
         FileInfo? produced;
         try
         {
-            produced = new DirectoryInfo(into).GetFiles()
-                .Where(f => !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+            produced = new DirectoryInfo(directory).GetFiles()
+                .Where(f => f.Length > 0 && !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
                          && !f.Name.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(f => f.Length)
                 .FirstOrDefault();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            TryDelete(into);
             throw new MediaFetchException($"Could not read the downloaded audio: {ex.Message}", ex);
         }
 
         if (produced is null)
         {
-            TryDelete(into);
             throw new MediaFetchException("yt-dlp reported success but left no audio file.");
         }
-
-        progress?.Report(new UrlFetchProgress(1, "Downloaded"));
 
         return new FetchedMedia(
             produced.FullName,

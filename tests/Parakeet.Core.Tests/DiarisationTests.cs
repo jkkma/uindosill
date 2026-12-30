@@ -961,6 +961,38 @@ public class SpeakerLabellingPipelineTests
     };
 
     [Fact]
+    public async Task SpeakerCapacityWarningSurvivesFoldingAndMetadataRoundTrip()
+    {
+        await using var labeller = new FakeSpeakerLabeller(new FakeSpeakerLabellerOptions
+        {
+            SpeakerCount = 4, MaxSpeakers = 4, SupportsFixedSpeakerCount = false, TurnLength = TimeSpan.FromSeconds(1),
+        });
+        var document = await SpeakerLabelling.LabelAsync(new TranscriptDocument { Segments = [] }, labeller,
+            new ArrayAudioSource(TestAudio.Build((10, true))), new SpeakerLabellingOptions { SpeakerCount = 2 });
+        Assert.Equal(2, SpeakerTurns.Speakers(document.SpeakerTurns).Count);
+        Assert.NotNull(document.SpeakerCapacityWarning);
+        Assert.Contains("4 speakers were labelled", document.SpeakerCapacityWarning, StringComparison.Ordinal);
+        var json = new JsonTranscriptFormatter().Format(document);
+        Assert.Equal(document.SpeakerCapacityWarning, JsonTranscriptReader.Read(json).SpeakerCapacityWarning);
+        Assert.Contains(document.SpeakerCapacityWarning, new MarkdownFormatter().Format(document), StringComparison.Ordinal);
+        Assert.Null(JsonTranscriptReader.Read("""{"segments":[]}""").SpeakerCapacityWarning);
+    }
+
+    [Fact]
+    public void CapacityWarningDistinguishesNativeSaturationAndRecheckedLabels()
+    {
+        var caps = Capped(8) with { SupportsCapacityRecheck = true };
+        var turns = Enumerable.Range(1, 12).Select(i => new SpeakerTurn
+        {
+            Speaker = $"speaker-{i}", Start = TimeSpan.FromSeconds(i), End = TimeSpan.FromSeconds(i + 1),
+        }).ToArray();
+        Assert.Null(SpeakerLabelling.DescribeCapacity(caps, turns[..7]));
+        Assert.Contains("may share", SpeakerLabelling.DescribeCapacity(caps, turns[..8]), StringComparison.Ordinal);
+        Assert.Contains("12 estimated labels", SpeakerLabelling.DescribeCapacity(caps, turns), StringComparison.Ordinal);
+        Assert.Contains("not guaranteed", SpeakerLabelling.DescribeUnreachableCount(caps, 12), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ACountAboveTheCapIsWarnedAboutBeforeTheRun()
     {
         // The whole point of this message is that it names the user's own number and says it was

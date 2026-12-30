@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Parakeet.Core.Formatting;
 
-/// <summary>How every text file this product writes is encoded: UTF-8, no byte order mark.</summary>
+/// <summary>Atomic file output, using UTF-8 without a byte order mark for generated text.</summary>
 /// <remarks>
 /// File.WriteAllText defaults to UTF-8 without a byte order mark. Passing Encoding.UTF8 explicitly
 /// writes a mark, so writers that supply an encoding share this no-BOM instance.
@@ -22,7 +22,20 @@ public static class TextOutput
     /// Writes beside the final name and moves into place, so a write that stops — cancelled, or
     /// the disk filling — leaves nothing under the final name.
     /// </summary>
-    public static async Task WriteAtomicallyAsync(string path, string content, bool overwrite, CancellationToken ct)
+    public static Task WriteAtomicallyAsync(string path, string content, bool overwrite, CancellationToken ct) =>
+        WriteAtomicallyAsync(path, overwrite, async (stream, token) =>
+        {
+            await using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
+            await writer.WriteAsync(content.AsMemory(), token).ConfigureAwait(false);
+            await writer.FlushAsync(token).ConfigureAwait(false);
+        }, ct);
+
+    /// <summary>Copies bytes to a staged file before replacing the destination.</summary>
+    public static Task CopyAtomicallyAsync(string path, Stream source, bool overwrite, CancellationToken ct) =>
+        WriteAtomicallyAsync(path, overwrite, source.CopyToAsync, ct);
+
+    private static async Task WriteAtomicallyAsync(
+        string path, bool overwrite, Func<Stream, CancellationToken, Task> write, CancellationToken ct)
     {
         // The directory keeps the final move on one volume. A unique, exclusively created file
         // also keeps an unrelated output.txt.tmp (or another writer's staging file) intact.
@@ -55,9 +68,7 @@ public static class TextOutput
                     File.SetUnixFileMode(stream.SafeFileHandle, existingMode);
                 }
 
-                await using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
-                await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
-                await writer.FlushAsync(ct).ConfigureAwait(false);
+                await write(stream, ct).ConfigureAwait(false);
             }
 
             ct.ThrowIfCancellationRequested();

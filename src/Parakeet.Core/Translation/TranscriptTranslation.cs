@@ -50,6 +50,18 @@ public static class TranscriptTranslation
         options ??= TranslationOptions.Default;
         options.Validate();
 
+        if (translator is EnglishPassThroughTranslator || TranslationTarget.IsEnglish(document.Language))
+        {
+            ct.ThrowIfCancellationRequested();
+            return document with
+            {
+                TranslatedTo = TranslationTarget.LanguageTag,
+                TranslationModelId = null,
+                TranslationBackend = null,
+                TranslationDecode = null,
+            };
+        }
+
         var capabilities = translator.Capabilities;
 
         if (capabilities.RequiresSourceLanguage)

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Parakeet.Audio;
 using Parakeet.Core.Licensing;
 using Parakeet.Core.Models;
@@ -353,6 +354,13 @@ public class EndToEndTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("five")]
+    [InlineData("0")]
+    [InlineData("0.119")]
+    [InlineData("30.001")]
+    [InlineData("45")]
+    [InlineData("300")]
     [InlineData("3600")]
     [InlineData("1e300")]
     [InlineData("Infinity")]
@@ -362,10 +370,40 @@ public class EndToEndTests
         using var harness = new Harness();
         var input = harness.WriteWav("clip.wav", (0.4, false), (1, true));
 
-        var exit = await harness.RunAsync("transcribe", "--fake", "--max-segment", cap, input);
+        var exit = await harness.RunAsync("transcribe", "--fake", "--no-vad", "--max-segment", cap, input);
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("--max-segment", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Using the canned engine", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.ChangeExtension(input, ".txt")));
+    }
+
+    [Theory]
+    [InlineData(null, 30, 31)]
+    [InlineData("30", 30, 31)]
+    [InlineData("3", 3, 8)]
+    [InlineData("0.12", 0.12, 1)]
+    public async Task ValidSegmentCapIsHonoured(string? cap, double maximum, int audioSeconds)
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("clip.wav", (audioSeconds, true));
+        var args = new List<string> { "transcribe", "--fake", "--no-vad", "-f", "json", input };
+        if (cap is not null)
+        {
+            args.AddRange(["--max-segment", cap]);
+        }
+
+        var exit = await harness.RunAsync([.. args]);
+
+        Assert.Equal(ExitCodes.Success, exit);
+        using var transcript = JsonDocument.Parse(await File.ReadAllTextAsync(Path.ChangeExtension(input, ".json")));
+        var segments = transcript.RootElement.GetProperty("segments");
+        Assert.True(segments.GetArrayLength() > 1);
+        Assert.All(segments.EnumerateArray(), segment =>
+        {
+            var duration = segment.GetProperty("end").GetDouble() - segment.GetProperty("start").GetDouble();
+            Assert.InRange(duration, 0, maximum + 0.001);
+        });
     }
 
     [Fact]

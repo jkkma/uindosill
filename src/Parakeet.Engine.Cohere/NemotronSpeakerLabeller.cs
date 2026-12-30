@@ -34,6 +34,7 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
     {
         Name = CatalogueModelId,
         MaxSpeakers = 8,
+        SupportsCapacityRecheck = true,
     };
 
     private readonly NemotronDiarisationOptions _options;
@@ -129,6 +130,7 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
             ModelId = _options.ModelId ?? Path.GetFileNameWithoutExtension(_options.ModelPath),
             Backend = backend.Value,
             MaxSpeakers = info.MaxSpeakers,
+            SupportsCapacityRecheck = true,
         };
     }
 
@@ -147,7 +149,26 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return await Task.Run(() => RunAsync(_model!, audio, progress, ct), ct).ConfigureAwait(false);
+            return await Task.Run(async () =>
+            {
+                long samples = 0;
+                var turns = await RunAsync(_model!, async feed =>
+                {
+                    samples = await ReadPcmAsync(audio, feed, progress, ct).ConfigureAwait(false);
+                    return samples;
+                }, ct).ConfigureAwait(false);
+                return await NemotronCapacityRecheck.RefineAsync(turns, samples, options,
+                    blocks => RunAsync(_model!, feed =>
+                    {
+                        long length = 0;
+                        foreach (var block in blocks)
+                        {
+                            feed(block.Span);
+                            length += block.Length;
+                        }
+                        return Task.FromResult(length);
+                    }, ct), progress, ct).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -155,8 +176,44 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
         }
     }
 
+    internal static async Task<long> ReadPcmAsync(IAudioSource audio, Action<ReadOnlySpan<float>> feed,
+        IProgress<TranscriptionProgress>? progress, CancellationToken ct)
+    {
+        var resampler = new Resampler(audio.SampleRate, InputRate);
+        var converted = new List<float>();
+        long sampleCount = 0;
+        await foreach (var block in audio.ReadAsync(ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (resampler.IsIdentity)
+            {
+                feed(block.Span);
+                sampleCount += block.Length;
+            }
+            else
+            {
+                converted.Clear();
+                resampler.Process(block.Span, converted);
+                feed(CollectionsMarshal.AsSpan(converted));
+                sampleCount += converted.Count;
+            }
+
+            progress?.Report(new TranscriptionProgress
+            {
+                Stage = TranscriptionStage.LabellingSpeakers,
+                Processed = AudioMath.SamplesToTime(sampleCount, InputRate),
+                Total = audio.Duration,
+            });
+        }
+
+        converted.Clear();
+        resampler.Complete(converted);
+        feed(CollectionsMarshal.AsSpan(converted));
+        return sampleCount + converted.Count;
+    }
+
     private async Task<IReadOnlyList<SpeakerTurn>> RunAsync(
-        ModelHandle model, IAudioSource audio, IProgress<TranscriptionProgress>? progress, CancellationToken ct)
+        ModelHandle model, Func<Action<ReadOnlySpan<float>>, Task<long>> read, CancellationToken ct)
     {
         transcribe_diarize_session_params_init(out var parameters);
         parameters.Threads = _options.Threads;
@@ -168,36 +225,7 @@ public sealed class NemotronSpeakerLabeller : ISpeakerLabeller
             // The default preset uses the same context as the one-shot API. One stream keeps
             // speaker labels stable across the whole file while the host reads bounded blocks.
             CheckDiarize(transcribe_diarize_stream_begin(session, 0), "start diarization");
-            var resampler = new Resampler(audio.SampleRate, InputRate);
-            var converted = new List<float>();
-            long sampleCount = 0;
-            await foreach (var block in audio.ReadAsync(ct).ConfigureAwait(false))
-            {
-                if (resampler.IsIdentity)
-                {
-                    Feed(session, block.Span, ct);
-                    sampleCount += block.Length;
-                }
-                else
-                {
-                    converted.Clear();
-                    resampler.Process(block.Span, converted);
-                    Feed(session, CollectionsMarshal.AsSpan(converted), ct);
-                    sampleCount += converted.Count;
-                }
-
-                progress?.Report(new TranscriptionProgress
-                {
-                    Stage = TranscriptionStage.LabellingSpeakers,
-                    Processed = AudioMath.SamplesToTime(sampleCount, InputRate),
-                    Total = audio.Duration,
-                });
-            }
-
-            converted.Clear();
-            resampler.Complete(converted);
-            Feed(session, CollectionsMarshal.AsSpan(converted), ct);
-            sampleCount += converted.Count;
+            var sampleCount = await read(block => Feed(session, block, ct)).ConfigureAwait(false);
 
             var status = transcribe_diarize_stream_flush(session);
             ct.ThrowIfCancellationRequested();

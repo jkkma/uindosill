@@ -26,8 +26,16 @@ internal static class DiariseCommand
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(parsed);
 
-        if (!CliInputs.TryResolveFileInputs(context, parsed, "diarise needs at least one audio file.", out var id))
+        if (parsed.Positionals.Count == 0)
         {
+            context.WriteError("diarise needs at least one audio file.");
+            return ExitCodes.UsageError;
+        }
+
+        var id = parsed.Value("id");
+        if (id is { Length: > 0 } && parsed.Positionals.Count > 1)
+        {
+            context.WriteError("--id names one output, so it takes one input file.");
             return ExitCodes.UsageError;
         }
 
@@ -61,7 +69,7 @@ internal static class DiariseCommand
         // The standing note about the cap, for a run that did not ask for a count. When one was
         // asked for and it is above the cap, LabellerFactory has already said so in the terms that
         // name the user's own number, and saying the same thing twice in weaker words dilutes it.
-        if (labeller.Capabilities.MaxSpeakers is { } cap
+        if (!labeller.Capabilities.SupportsCapacityRecheck && labeller.Capabilities.MaxSpeakers is { } cap
             && SpeakerLabelling.DescribeUnreachableCount(labeller.Capabilities, options.SpeakerCount) is null)
         {
             context.WriteError(
@@ -77,6 +85,7 @@ internal static class DiariseCommand
 
         var totalAudio = TimeSpan.Zero;
         var totalElapsed = TimeSpan.Zero;
+        var anyDamaged = false;
 
         // Two inputs can name one output — `a/meeting.wav` and `b/meeting.wav` with -o, which is
         // exactly the shape a corpus takes. Overwriting an output from an EARLIER run is ordinary
@@ -98,6 +107,38 @@ internal static class DiariseCommand
                 outputDirectory is { Length: > 0 } ? outputDirectory : Path.GetDirectoryName(path) ?? ".",
                 stem + ".rttm");
 
+            var started = Stopwatch.GetTimestamp();
+            IReadOnlyList<SpeakerTurn> raw;
+            TimeSpan? duration;
+            string? damage;
+            try
+            {
+                await using var audio = AudioSources.Open(path);
+
+                // Opening reads the container header. This recommendation lands before decoding.
+                if (SpeakerLabelling.DescribeDurationRisk(labeller.Capabilities, audio.Duration) is { } longRun)
+                {
+                    context.WriteError($"WARNING: {stem}: {longRun}");
+                }
+
+                raw = await labeller.LabelAsync(audio, options with { ReopenAudio = () => AudioSources.Open(path) },
+                    progress: null, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+
+                // After the read, Duration measures the audio that was actually labelled.
+                duration = audio.Duration;
+                damage = audio.Damage;
+                if (duration == TimeSpan.Zero)
+                {
+                    throw new AudioDecodeException(damage ?? "No audio samples could be read.");
+                }
+            }
+            catch (Exception error) when (error is AudioDecodeException or IOException or UnauthorizedAccessException)
+            {
+                context.WriteError($"{path}: {error.Message}");
+                continue;
+            }
+
             if (written.TryGetValue(destination, out var earlier))
             {
                 context.WriteError(
@@ -106,21 +147,18 @@ internal static class DiariseCommand
                 return ExitCodes.UsageError;
             }
 
-            written.Add(destination, path);
-
-            var started = Stopwatch.GetTimestamp();
-            await using var audio = AudioSources.Open(path);
-            var duration = audio.Duration;
-
-            // Per file, because it is a fact about the file. Opening a container reads its header,
-            // not its audio, so this still lands before the labeller has decoded a sample.
-            if (SpeakerLabelling.DescribeDurationRisk(labeller.Capabilities, duration) is { } longRun)
+            if (labeller.Capabilities.SupportsCapacityRecheck
+                && SpeakerLabelling.DescribeCapacity(labeller.Capabilities, raw) is { } warning)
             {
-                context.WriteError($"WARNING: {stem}: {longRun}");
+                context.WriteError($"WARNING: {stem}: {warning}");
             }
-
-            var raw = await labeller.LabelAsync(audio, options, progress: null, ct).ConfigureAwait(false);
             var elapsed = Stopwatch.GetElapsedTime(started);
+
+            if (damage is not null)
+            {
+                anyDamaged = true;
+                context.WriteError($"WARNING: {stem}: {damage} The speaker turns cover only what could be read.");
+            }
 
             // Same repair as `transcribe --speakers`, which gets it inside SpeakerLabelling.LabelAsync.
             // This command drives the labeller directly, so it applies it here rather than inheriting
@@ -143,6 +181,7 @@ internal static class DiariseCommand
             }
 
             File.WriteAllText(destination, RttmFile.Write(turns, stem), TextOutput.Utf8NoBom);
+            written.Add(destination, path);
 
             var speakers = SpeakerTurns.Speakers(turns).Count;
             var speech = turns.Aggregate(TimeSpan.Zero, (sum, t) => sum + t.Duration);
@@ -168,13 +207,21 @@ internal static class DiariseCommand
 
         if (parsed.Positionals.Count > 1 && totalAudio > TimeSpan.Zero && totalElapsed > TimeSpan.Zero)
         {
+            var fileCount = written.Count == parsed.Positionals.Count
+                ? written.Count.ToString(CultureInfo.InvariantCulture)
+                : string.Create(CultureInfo.InvariantCulture, $"{written.Count} of {parsed.Positionals.Count}");
             context.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"{parsed.Positionals.Count} files: {totalAudio.TotalHours:F2} h of audio in " +
+                $"{fileCount} files: {totalAudio.TotalHours:F2} h of audio in " +
                 $"{totalElapsed.TotalMinutes:F1} min = {totalAudio.TotalSeconds / totalElapsed.TotalSeconds:F0}x realtime"));
         }
 
-        return ExitCodes.Success;
+        if (written.Count == 0)
+        {
+            return ExitCodes.RuntimeError;
+        }
+
+        return anyDamaged || written.Count < parsed.Positionals.Count ? ExitCodes.PartialFailure : ExitCodes.Success;
     }
 
     internal static int? ParseSpeakerCount(ParsedCommandLine parsed)

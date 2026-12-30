@@ -42,7 +42,7 @@ internal static class FindCommand
             return ExitCodes.UsageError;
         }
 
-        var document = CliInputs.ReadTranscript(transcriptPath);
+        var document = CliInputs.ReadTranscript(context, transcriptPath);
 
         // Source order is the order the segments were written, and the index is the position in
         // the transcript's own 'segments' array: that is what a reader uses to find the line again.

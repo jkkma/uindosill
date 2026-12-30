@@ -22,6 +22,25 @@ public class TranslateCommandTests
     }
 
     [Fact]
+    public async Task TranscribingKnownEnglishWritesAnUnchangedEnglishVersionWithoutWeights()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 3);
+
+        var original = await harness.RunAsync("transcribe", "--fake", "--language", "en", "-f", "txt", input);
+        var english = await harness.RunAsync("transcribe", "--fake", "--language", "en", "--translate",
+            "--translate-model", "opus-mt-tc-bible-big-mul-en-fp32", "-f", "txt,json", input);
+
+        Assert.Equal(ExitCodes.Success, original);
+        Assert.Equal(ExitCodes.Success, english);
+        Assert.Equal(File.ReadAllBytes(harness.Path_("call.txt")), File.ReadAllBytes(harness.Path_("call.en.txt")));
+        Assert.DoesNotContain("canned translator", harness.Error.ToString(), StringComparison.Ordinal);
+        using var json = JsonDocument.Parse(await File.ReadAllTextAsync(harness.Path_("call.en.json")));
+        Assert.Equal("en", json.RootElement.GetProperty("translatedTo").GetString());
+        Assert.False(json.RootElement.TryGetProperty("translationModel", out _));
+    }
+
+    [Fact]
     public async Task TranslateWritesTheEnglishTranscriptUnderItsOwnName()
     {
         using var harness = new Harness();
@@ -79,7 +98,27 @@ public class TranslateCommandTests
     }
 
     [Fact]
-    public async Task AskingForWordTimedVttWithTranslateIsRefusedRatherThanDegraded()
+    public async Task EnglishPassThroughPreservesWordTimedVttWhenThatIsTheOnlyFormat()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 5);
+
+        var original = await harness.RunAsync("transcribe", "--fake", "--language", "en", "-f", "vtt-words", input);
+        var english = await harness.RunAsync("transcribe", "--fake", "--language", "en", "--translate", "-f", "vtt-words", input);
+
+        Assert.Equal(ExitCodes.Success, original);
+        Assert.Equal(ExitCodes.Success, english);
+        var spoken = await File.ReadAllLinesAsync(harness.Path_("call.words.vtt"));
+        var translated = await File.ReadAllLinesAsync(harness.Path_("call.en.words.vtt"));
+        Assert.Contains(translated, line => line.Contains("<00:", StringComparison.Ordinal));
+        Assert.Equal(spoken.Where(line => line.Length != 0),
+            translated.Where(line => line.Length != 0 && !line.StartsWith("NOTE ", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("vtt-words")]
+    [InlineData("txt,vtt-words")]
+    public async Task AskingForWordTimedVttWithModelTranslationIsRefused(string formats)
     {
         // Every other subtitle format falls back to spacing a cue across its segment, which it
         // already does for any segment the engine returned no word timings for. This one cannot:
@@ -88,7 +127,7 @@ public class TranslateCommandTests
         using var harness = new Harness();
         var input = harness.WriteWav("call.wav", 5);
 
-        var exit = await harness.RunAsync("transcribe", "--fake", "--translate", "-f", "txt,vtt-words", input);
+        var exit = await harness.RunAsync("transcribe", "--fake", "--language", "es", "--translate", "-f", formats, input);
 
         Assert.Equal(ExitCodes.UsageError, exit);
         Assert.Contains("does not carry word timings", harness.Error.ToString(), StringComparison.Ordinal);
@@ -98,6 +137,28 @@ public class TranslateCommandTests
         // And without --translate the same format is written as it always was.
         Assert.Equal(ExitCodes.Success, await harness.RunAsync("transcribe", "--fake", "-f", "vtt-words", input));
         Assert.True(File.Exists(harness.Path_("call.words.vtt")));
+    }
+
+    [Fact]
+    public async Task UntimedEnglishDoesNotProduceAWordTimedEnglishFile()
+    {
+        using var harness = new Harness();
+        var input = harness.WriteWav("call.wav", 5);
+        var job = new TranscriptionJob { InputPath = input, Formats = ["vtt-words"], StemSuffix = ".en" };
+        await using var engine = new FakeTranscriptionEngine(new FakeEngineOptions { EmitWordTimestamps = false });
+        await using var translator = new EnglishPassThroughTranslator();
+
+        var result = await TranscribeCommand.RunOneAsync(
+            harness.Context, engine, engine.LoadAsync, labeller: null, translator, job, TranscriptionOptions.Default,
+            speakerOptions: null, TranslationOptions.Default, tidier: null, tidyOptions: null,
+            quiet: true, CancellationToken.None);
+
+        Assert.False(result.Document!.IsEmpty);
+        Assert.Equal(JobState.Completed, result.State);
+        Assert.Empty(result.OutputFiles);
+        Assert.Equal(ExitCodes.PartialFailure, TranscribeCommand.Report(harness.Context, [result], quiet: true));
+        Assert.Contains("no aligned word timings", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(harness.Path_("call.en.words.vtt")));
     }
 
     [Fact]

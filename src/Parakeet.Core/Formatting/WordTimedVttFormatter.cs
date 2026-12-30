@@ -44,6 +44,15 @@ public sealed class WordTimedVttFormatter : ITranscriptFormatter
     public string Format(TranscriptDocument document, TranscriptFormatOptions? options = null) =>
         VttFormatter.Format(document, options, wordTimed: true);
 
+    /// <summary>Checks for usable source times aligned with the text of at least one cue.</summary>
+    public static bool HasUsableWordTimings(TranscriptDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return document.Segments.Any(segment => !segment.IsEmpty
+            && SubtitleCueBuilder.WordsCanTimeCues(segment)
+            && segment.Words.Any(word => word.End > word.Start));
+    }
+
     /// <summary>
     /// Writes the cue payload as <c>&lt;c&gt;word&lt;/c&gt;</c> spans separated by a timestamp
     /// apiece, the first word of the cue taking no timestamp.

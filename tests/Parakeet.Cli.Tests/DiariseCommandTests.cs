@@ -44,6 +44,108 @@ public class DiariseCommandTests
         Assert.Equal("meeting", Assert.Single(document.FileIds));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AFailedInputDoesNotStopTheBatch(bool missing, bool failedFirst)
+    {
+        using var harness = new Harness();
+        var failed = missing ? harness.Path_("broken.wav") : harness.WriteText("broken.wav", "RIFF\0\0\0\0WAVE");
+        var whole = harness.WriteWav("whole.wav", 4);
+        string[] inputs = failedFirst ? [failed, whole] : [whole, failed];
+
+        var exit = await harness.RunAsync(["diarise", "--fake", .. inputs]);
+
+        Assert.Equal(ExitCodes.PartialFailure, exit);
+        Assert.Contains(failed, harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.ChangeExtension(failed, ".rttm")));
+        var rttm = await File.ReadAllTextAsync(Path.ChangeExtension(whole, ".rttm"));
+        Assert.NotEmpty(RttmFile.Parse(rttm).Turns);
+        Assert.Contains("1 of 2 files", harness.Out.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARecoveredRecordingCountsAsOutputWhenAnotherInputIsUnreadable()
+    {
+        using var harness = new Harness();
+        var broken = harness.WriteText("broken.wav", "RIFF\0\0\0\0WAVE");
+        var cut = harness.WriteWav("cut.wav", 4);
+        using (var file = new FileStream(cut, FileMode.Open))
+        {
+            file.SetLength(file.Length - (2 * 16_000 * 2));
+        }
+
+        var exit = await harness.RunAsync("diarise", "--fake", broken, cut);
+
+        Assert.Equal(ExitCodes.PartialFailure, exit);
+        Assert.Contains("WARNING: cut: The file is incomplete", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.ChangeExtension(broken, ".rttm")));
+        var rttm = await File.ReadAllTextAsync(Path.ChangeExtension(cut, ".rttm"));
+        Assert.Equal(TimeSpan.FromSeconds(2), RttmFile.Parse(rttm).Turns.Max(turn => turn.End));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableInputDoesNotReserveTheHealthyInputsDestination(bool failedFirst)
+    {
+        using var harness = new Harness();
+        var broken = harness.WriteText("bad/call.wav", "RIFF\0\0\0\0WAVE");
+        var whole = harness.WriteWav("good/call.wav", 4);
+        var output = harness.Path_("output");
+        string[] inputs = failedFirst ? [broken, whole] : [whole, broken];
+
+        var exit = await harness.RunAsync(["diarise", "--fake", "-o", output, .. inputs]);
+
+        Assert.Equal(ExitCodes.PartialFailure, exit);
+        var rttm = Assert.Single(Directory.GetFiles(output, "*.rttm"));
+        Assert.NotEmpty(RttmFile.Parse(await File.ReadAllTextAsync(rttm)).Turns);
+        Assert.Contains(broken, harness.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WhenEveryInputFailsTheCommandProducesNoOutput()
+    {
+        using var harness = new Harness();
+        var broken = harness.WriteText("broken.wav", "RIFF\0\0\0\0WAVE");
+        var missing = harness.Path_("missing.wav");
+
+        var exit = await harness.RunAsync("diarise", "--fake", broken, missing);
+
+        Assert.Equal(ExitCodes.RuntimeError, exit);
+        Assert.Contains(broken, harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(missing, harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(harness.Directory, "*.rttm"));
+    }
+
+    [Fact]
+    public async Task InvalidGlobalOptionsDoNotStartTheBatch()
+    {
+        using var harness = new Harness();
+        var whole = harness.WriteWav("whole.wav", 4);
+
+        var exit = await harness.RunAsync("diarise", "--fake", "--speaker-count", "0", whole, harness.Path_("missing.wav"));
+
+        Assert.Equal(ExitCodes.UsageError, exit);
+        Assert.Contains("--speaker-count", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(harness.Directory, "*.rttm"));
+    }
+
+    [Fact]
+    public async Task CancellationDoesNotStartTheBatch()
+    {
+        using var harness = new Harness();
+        var whole = harness.WriteWav("whole.wav", 4);
+
+        var exit = await CliEntryPoint.RunAsync(["diarise", "--fake", whole], harness.Context, new CancellationToken(true));
+
+        Assert.Equal(ExitCodes.RuntimeError, exit);
+        Assert.Contains("Cancelled", harness.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(harness.Directory, "*.rttm"));
+    }
+
     [Fact]
     public async Task TheSummaryLineIsInvariantOnACommaDecimalMachine()
     {

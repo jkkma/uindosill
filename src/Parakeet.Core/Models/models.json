@@ -109,7 +109,7 @@
       "attributionId": "nemotron-3-diarization",
       "recommended": false,
       "languages": [],
-      "notes": "Labels up to eight speakers in a separate local audio pass. Runs through transcribe.cpp on CPU or Vulkan. The download is about 104 MiB and does not require a Hugging Face account."
+      "notes": "Labels up to eight speakers per pass. On long recordings with a few dominant voices, extra local passes may distinguish additional speakers. Runs through transcribe.cpp on CPU or Vulkan. The download is about 104 MiB and does not require a Hugging Face account."
     },
     {
       "id": "opus-mt-tc-bible-big-mul-en-fp32",

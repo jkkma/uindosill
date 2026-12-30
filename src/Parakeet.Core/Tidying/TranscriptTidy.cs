@@ -86,6 +86,7 @@ public static class TranscriptTidy
             SpeakerModelId = labelled.SpeakerModelId,
             SpeakerBackend = labelled.SpeakerBackend,
             SpeakerEmbeddingBackend = labelled.SpeakerEmbeddingBackend,
+            SpeakerCapacityWarning = labelled.SpeakerCapacityWarning,
             RequestedSpeakerCount = labelled.RequestedSpeakerCount,
             SpeakerFolds = labelled.SpeakerFolds,
         };

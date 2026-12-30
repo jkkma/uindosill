@@ -245,7 +245,8 @@ which is how a reworded message silently changes behaviour. It arrives as `Pytho
 and it is **one file** — and it costs that file its pass, not its transcript. Both surfaces run
 each opt-in pass through `OptInPass`, which hands the transcript back as it was together with the
 reason, so the file is written without speakers or without English and says so: on stderr and in
-exit code 3 on the command line, in the row's status and warning in the window. Until 2026-08-22 a
+exit code 3 on the command line, in the row's status and warning in the window. A recording that
+could only be read in part is reported the same way, as `OptInPass.Recording`. Until 2026-08-22 a
 pass that failed after the ASR pass failed the file, and a finished decode went unwritten. A
 failure *of* the sidecar — it would not start, it died, it broke the protocol — arrives as
 `PythonSidecarException` and it is **every remaining file**; everything still pending when the

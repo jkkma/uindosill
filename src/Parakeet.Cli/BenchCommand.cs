@@ -63,6 +63,7 @@ internal static class BenchCommand
         context.WriteLine("batch  pass  audio      decode     RTF");
 
         var anyFailure = false;
+        var anyMeasurement = false;
 
         foreach (var batchSize in batchSizes)
         {
@@ -106,20 +107,31 @@ internal static class BenchCommand
                     var document = await TranscriptionRunner.RunAsync(
                         engine, audio, options, Path.GetFileName(path), null, ct).ConfigureAwait(false);
                     stopwatch.Stop();
+                    ct.ThrowIfCancellationRequested();
 
                     var duration = document.AudioDuration ?? TimeSpan.Zero;
-                    var rtf = duration > TimeSpan.Zero
-                        ? stopwatch.Elapsed.TotalSeconds / duration.TotalSeconds
-                        : double.NaN;
+                    var damage = audio.Damage;
+                    if (duration <= TimeSpan.Zero)
+                    {
+                        throw new AudioDecodeException(damage ?? "No audio samples could be read.");
+                    }
+
+                    if (damage is not null)
+                    {
+                        anyFailure = true;
+                        context.WriteError($"WARNING: batch {batchSize} pass {pass}: {damage} The benchmark covers only decoded audio.");
+                    }
+
+                    var rtf = stopwatch.Elapsed.TotalSeconds / duration.TotalSeconds;
+                    var status = damage is null ? string.Empty : "  PARTIAL";
 
                     context.WriteLine(string.Create(
                         CultureInfo.InvariantCulture,
                         $"{batchSize,5}  {pass,4}  {duration.TotalSeconds,8:0.00}s  " +
-                        $"{stopwatch.Elapsed.TotalSeconds,8:0.000}s  {rtf,6:0.000}"));
+                        $"{stopwatch.Elapsed.TotalSeconds,8:0.000}s  {rtf,6:0.000}{status}"));
+                    anyMeasurement = true;
                 }
-#pragma warning disable CA1031 // A failed pass is a data point, not a reason to abandon the sweep.
-                catch (Exception ex) when (ex is not OperationCanceledException)
-#pragma warning restore CA1031
+                catch (Exception ex) when (ex is AudioDecodeException or CohereException or IOException or UnauthorizedAccessException)
                 {
                     anyFailure = true;
                     context.WriteError($"batch {batchSize} pass {pass} failed: {ex.Message}");
@@ -131,6 +143,11 @@ internal static class BenchCommand
         context.WriteLine($"Process peak RSS for the whole benchmark: {ByteSize.Describe(PeakWorkingSet())}");
         context.WriteLine(
             "Compare results only for the same recording, model, backend and machine.");
+
+        if (!anyMeasurement)
+        {
+            return ExitCodes.RuntimeError;
+        }
 
         return anyFailure ? ExitCodes.PartialFailure : ExitCodes.Success;
     }

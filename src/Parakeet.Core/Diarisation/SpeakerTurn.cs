@@ -2,6 +2,13 @@ using System.Globalization;
 
 namespace Parakeet.Core.Diarisation;
 
+/// <summary>Valid first-pass turns when an optional follow-up failed. The diagnostic belongs to this file.</summary>
+public sealed class SpeakerRecheckFallback(IReadOnlyList<SpeakerTurn> turns, string reason)
+    : System.Collections.ObjectModel.ReadOnlyCollection<SpeakerTurn>(turns.ToArray())
+{
+    public string Reason { get; } = reason;
+}
+
 /// <summary>
 /// One stretch of speech attributed to one speaker, timed relative to the start of the file. The
 /// unit both sides of the measurement share: a hand label exported from Audacity becomes a turn,

@@ -53,6 +53,7 @@ public static class TranscriptionRunner
             Segments = segments,
             SourceName = sourceName,
             AudioDuration = audio.Duration,
+            RecordingWarning = audio.RecordingWarning,
             ModelId = capabilities.ModelId,
             Quantisation = capabilities.Quantisation,
             Backend = capabilities.Backend,

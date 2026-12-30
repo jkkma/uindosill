@@ -42,44 +42,80 @@ internal static class TranslateCommand
         var outputDirectory = parsed.Value("out");
         var files = PlanFiles(parsed.Positionals, outputDirectory, id, ct);
 
-        await using var translator = await TranslatorFactory.CreateAsync(
-            context,
-            new TranslatorRequest
+        var language = ParseSourceLanguage(context, parsed.Value("language"));
+        var request = new TranslatorRequest
+        {
+            Fake = parsed.HasFlag("fake"),
+            ModelId = parsed.Value("model"),
+            ModelPath = parsed.Value("model-path"),
+            Threads = TranscribeCommand.ParseThreads(parsed.Value("threads"), "--threads"),
+            Backend = parsed.Value("backend"),
+            AllowUnverifiedBackend = parsed.HasFlag("backend-unverified"),
+            BackendOption = "--backend",
+            RecogniserLanguages = language is null ? null : [language],
+        };
+        if (!request.Fake || request.HasEnglishSource)
+        {
+            TranslatorFactory.ValidateOptions(context, request);
+        }
+
+        var translator = new Lazy<Task<ITranscriptTranslator>>(() => CreateReportedTranslatorAsync(context, request, ct));
+        try
+        {
+            return await TranslateFilesAsync(
+                context, () => translator.Value, files, outputDirectory,
+                request.HasEnglishSource, language is null && !request.Fake, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (translator.IsValueCreated && translator.Value.IsCompletedSuccessfully)
             {
-                Fake = parsed.HasFlag("fake"),
-                ModelId = parsed.Value("model"),
-                ModelPath = parsed.Value("model-path"),
-                Threads = TranscribeCommand.ParseThreads(parsed.Value("threads"), "--threads"),
-                Backend = parsed.Value("backend"),
-                AllowUnverifiedBackend = parsed.HasFlag("backend-unverified"),
-                BackendOption = "--backend",
-            },
-            ct).ConfigureAwait(false);
+                var loaded = await translator.Value.ConfigureAwait(false);
+                await loaded.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
 
-        // The factory has already loaded it, so these capabilities are the sidecar's own answers
-        // rather than this side's expectation of them.
-        TranslatorFactory.CheckSourceLanguage(translator);
-
-        var capabilities = translator.Capabilities;
-        context.WriteError(
-            $"{capabilities.ModelId ?? capabilities.EngineName}: into {TranslationTarget.LanguageTag} only, " +
-            $"{capabilities.Backend.ToString().ToLowerInvariant()}, no word timings" +
-            $"{(capabilities.MaxSourceTokens is { } cap ? $", sources over {cap} tokens refused" : string.Empty)}.");
-
-        // The search, beside the graph. The graphs are pinned and the search over them is not, so a
-        // scoring run that records only which checkpoint ran has recorded half of what produced its
-        // English — beam width alone moved this project's own measured output.
-        if (translator.Capabilities.DecodeDescription is { } decode)
+    private static string? ParseSourceLanguage(CliContext context, string? value)
+    {
+        var language = value?.Trim().ToLowerInvariant();
+        if (language is null or "auto")
         {
-            context.WriteError($"Decode: {decode}.");
+            return null;
         }
 
-        if (outputDirectory is { Length: > 0 })
-        {
-            Directory.CreateDirectory(outputDirectory);
-        }
+        var supported = context.Catalog.TranslationModels.SelectMany(model => model.Languages)
+            .Append(TranslationTarget.LanguageTag).Distinct(StringComparer.Ordinal).Order().ToArray();
+        return supported.Contains(language, StringComparer.Ordinal)
+            ? language
+            : throw new CliUsageException($"Unsupported --language '{value}'. Choose auto or {string.Join(", ", supported)}.");
+    }
 
-        return await TranslateFilesAsync(context, translator, files, ct).ConfigureAwait(false);
+    private static async Task<ITranscriptTranslator> CreateReportedTranslatorAsync(
+        CliContext context, TranslatorRequest request, CancellationToken ct)
+    {
+        var translator = await TranslatorFactory.CreateAsync(context, request, ct).ConfigureAwait(false);
+        try
+        {
+            TranslatorFactory.CheckSourceLanguage(translator);
+
+            var capabilities = translator.Capabilities;
+            context.WriteError(
+                $"{capabilities.ModelId ?? capabilities.EngineName}: into {TranslationTarget.LanguageTag} only, " +
+                $"{capabilities.Backend.ToString().ToLowerInvariant()}, no word timings" +
+                $"{(capabilities.MaxSourceTokens is { } cap ? $", sources over {cap} tokens refused" : string.Empty)}.");
+            if (capabilities.DecodeDescription is { } decode)
+            {
+                context.WriteError($"Decode: {decode}.");
+            }
+
+            return translator;
+        }
+        catch
+        {
+            await translator.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     internal readonly record struct TranslationFile(string Input, string Destination, string Stem);
@@ -87,6 +123,12 @@ internal static class TranslateCommand
     internal static IReadOnlyList<TranslationFile> PlanFiles(
         IReadOnlyList<string> inputs, string? outputDirectory, string? id, CancellationToken ct)
     {
+        if (id is not null && (string.IsNullOrWhiteSpace(id) || id is "." or ".." ||
+            id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+        {
+            throw new CliUsageException("--id must be a file name without a directory.");
+        }
+
         // Reserve both an input's directory entry and its resolved target. Replacing an output
         // directory entry atomically leaves an existing file link's target and hard links intact.
         var inputPaths = inputs.SelectMany(input => TranscriptOutputPath.ForRead(input)
@@ -133,16 +175,30 @@ internal static class TranslateCommand
     /// limit, which the <c>--fake</c> one has no flag for — and a flag whose only purpose is to make
     /// a fake refuse would be a flag in the product for the tests' sake.
     /// </remarks>
-    internal static async Task<int> TranslateFilesAsync(
+    internal static Task<int> TranslateFilesAsync(
         CliContext context,
         ITranscriptTranslator translator,
         IReadOnlyList<TranslationFile> files,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(translator);
+        return TranslateFilesAsync(context, () => Task.FromResult(translator), files, null,
+            englishSource: false, detectEnglish: false, ct);
+    }
+
+    private static async Task<int> TranslateFilesAsync(
+        CliContext context,
+        Func<Task<ITranscriptTranslator>> getTranslator,
+        IReadOnlyList<TranslationFile> files,
+        string? outputDirectory,
+        bool englishSource,
+        bool detectEnglish,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(files);
 
+        var copiedFiles = 0;
         var totalLines = 0;
         var totalElapsed = TimeSpan.Zero;
 
@@ -150,7 +206,21 @@ internal static class TranslateCommand
         {
             ct.ThrowIfCancellationRequested();
 
-            var lines = File.ReadAllLines(path);
+            await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                bufferSize: 4096, FileOptions.Asynchronous);
+            var lines = englishSource ? [] : await ReadLinesAsync(input, ct).ConfigureAwait(false);
+            if (englishSource || (detectEnglish && WindowsEnglishDetection.IsEnglish(lines, ct)))
+            {
+                EnsureOutputDirectory(outputDirectory);
+                input.Position = 0;
+                await TextOutput.CopyAtomicallyAsync(destination, input, overwrite: true, ct).ConfigureAwait(false);
+                copiedFiles++;
+                context.WriteLine($"{stem}: copied English unchanged -> {destination}");
+                continue;
+            }
+
+            var translator = await getTranslator().ConfigureAwait(false);
+            EnsureOutputDirectory(outputDirectory);
             var segments = ToSegments(lines);
 
             var started = Stopwatch.GetTimestamp();
@@ -246,15 +316,36 @@ internal static class TranslateCommand
                 $"({elapsed.TotalSeconds / Math.Max(1, lines.Length):F3} s/line) -> {destination}"));
         }
 
-        if (files.Count > 1)
+        var translatedFiles = files.Count - copiedFiles;
+        if (translatedFiles > 1)
         {
             context.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"{files.Count} files: {totalLines} lines in {totalElapsed.TotalMinutes:F1} min = " +
+                $"{translatedFiles} files: {totalLines} lines in {totalElapsed.TotalMinutes:F1} min = " +
                 $"{totalElapsed.TotalSeconds / Math.Max(1, totalLines):F3} s/line"));
         }
 
         return ExitCodes.Success;
+    }
+
+    private static void EnsureOutputDirectory(string? outputDirectory)
+    {
+        if (outputDirectory is { Length: > 0 })
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+    }
+
+    private static async Task<string[]> ReadLinesAsync(Stream input, CancellationToken ct)
+    {
+        using var reader = new StreamReader(input, leaveOpen: true);
+        var lines = new List<string>();
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            lines.Add(line);
+        }
+
+        return lines.ToArray();
     }
 
     /// <summary>One segment per input line, ordered by index with synthetic times.</summary>

@@ -758,9 +758,17 @@ public sealed partial class AskViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Moves from the spoken pane when English or a tidied transcript first arrives.</summary>
+    /// <summary>Responds to restored audio and newly available transcript panes.</summary>
     private void OnRecordingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(JobViewModel.Path) && sender is JobViewModel job
+            && ReferenceEquals(job, SelectedRecording) && _player.Path is null && _openCancellation is null)
+        {
+            PlaybackNotice = null;
+            _ = OpenRecordingAsync(job);
+            return;
+        }
+
         if (e.PropertyName is not (nameof(JobViewModel.HasTranslation) or nameof(JobViewModel.HasTidy)))
         {
             return;

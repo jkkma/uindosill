@@ -57,6 +57,99 @@ public class AskGroundingTests
     }
 
     [Fact]
+    public void ExistingQ2RevenueCitationKeepsItsOriginalSourceAndOffsets()
+    {
+        var document = TranscriptFixtures.Transcript(
+            "We had an outstanding second quarter.",
+            "Consolidated revenues were 119.8 billion dollars, up 24%, or 23% in constant currency.",
+            "Other cost of revenues was 29.8 billion dollars, up 22%.");
+        document = document with
+        {
+            AudioDuration = TimeSpan.FromSeconds(3718.49),
+            Segments =
+            [
+                document.Segments[0] with { Start = TimeSpan.FromSeconds(1271.19), End = TimeSpan.FromSeconds(1277.7) },
+                document.Segments[1] with { Start = TimeSpan.FromSeconds(1277.85), End = TimeSpan.FromSeconds(1286.76) },
+                document.Segments[2] with { Start = TimeSpan.FromSeconds(1297.5), End = TimeSpan.FromSeconds(1313.37) },
+            ],
+        };
+        var answer = AnswerParser.Parse("Alphabet's consolidated revenues were $119.8 billion, representing a 24% increase or 23% in constant currency growth [S1-S3].");
+
+        var validation = CitationValidator.Validate(answer, document,
+            shownEvidence: [TranscriptWindowBuilder.FromRun(document, 1, 3)], reportedMetricQuestion: "What were consolidated revenues in Q2?");
+
+        var citation = Assert.Single(Assert.Single(validation.Bullets).Citations);
+        Assert.True(validation.AllCitationsPass);
+        Assert.Equal("S1-S3", citation.Citation.Raw);
+        Assert.Null(citation.ModelCitation);
+        Assert.Equal(TimeSpan.FromSeconds(1271.19), citation.Start);
+        Assert.Equal(TimeSpan.FromSeconds(1313.37), citation.End);
+    }
+
+    [Fact]
+    public void OneReportedStatementCanSpanTwoSourceSegments()
+    {
+        var document = TranscriptFixtures.Transcript("The audit starts next week.",
+            "Operating income was $400 million,", "up 8% in constant currency.", "The margin was up 4%.");
+        var answer = AnswerParser.Parse("- Operating income was 400 million dollars, representing an 8% increase in constant currency. [S4]");
+
+        var validation = CitationValidator.Validate(answer, document,
+            shownEvidence: [TranscriptWindowBuilder.FromRun(document, 1, 4)], reportedMetricQuestion: "What was operating income?");
+
+        var citation = Assert.Single(Assert.Single(validation.Bullets).Citations);
+        Assert.True(validation.AllCitationsPass);
+        Assert.Equal("S2-S3", citation.Citation.Raw);
+        Assert.Equal("S4", citation.ModelCitation?.Raw);
+        Assert.Equal(TimeSpan.FromSeconds(10), citation.Start);
+        Assert.Equal(TimeSpan.FromSeconds(30), citation.End);
+    }
+
+    [Theory]
+    [InlineData("Operating income was another 400 million dollars.", "Sales were $400 million, up 8% in constant currency.")]
+    [InlineData("Operating income was $400 million, up 9% in constant currency.", "Sales were $300 million, up 8% in constant currency.")]
+    [InlineData("Operating income was $400 million, up 8% in reported currency.", "Sales were $300 million, up 8% in constant currency.")]
+    [InlineData("Operating income was $400 million, down 8% in constant currency.", "Sales were $300 million, up 8% in constant currency.")]
+    [InlineData("Operating income was €400 million, up 8% in constant currency.", "Sales were $300 million, up 8% in constant currency.")]
+    [InlineData("Rival's operating income was $400 million, up 8% in constant currency.", "Sales were $300 million, up 8% in constant currency.")]
+    [InlineData("If operating income was $400 million, up 8% in constant currency, we met the target.", "The figures remain unknown.")]
+    [InlineData("Operating income was $400 million, up 8% in constant currency.", "Operating income was $400 million, up 8% in constant currency.")]
+    public void MissingMismatchedOrRepeatedMetricEvidenceCannotRepairANarrowCitation(string first, string second)
+    {
+        var document = TranscriptFixtures.Transcript(first, second, "The audit starts next week.");
+        var answer = AnswerParser.Parse("- Operating income was $400 million, representing an 8% increase in constant currency. [S3]");
+
+        var validation = CitationValidator.Validate(answer, document,
+            shownEvidence: [TranscriptWindowBuilder.FromRun(document, 1, 3)], reportedMetricQuestion: "What was operating income?");
+
+        var citation = Assert.Single(Assert.Single(validation.Bullets).Citations);
+        Assert.False(validation.AllCitationsPass);
+        Assert.False(citation.Check.CanAnchor);
+        Assert.Equal("S3", citation.Citation.Raw);
+        Assert.Null(citation.ModelCitation);
+        Assert.NotNull(citation.FullPassage);
+    }
+
+    [Fact]
+    public void RepairCannotUseAnUnshownOrAlteredPassageOrSummaryNotes()
+    {
+        var document = TranscriptFixtures.Transcript("The audit started.",
+            "Operating income was $400 million, up 8% in constant currency.", "The margin was up 4%.");
+        var answer = AnswerParser.Parse("- Operating income was $400 million, representing an 8% increase in constant currency. [S3]");
+        var full = TranscriptWindowBuilder.FromRun(document, 1, 3);
+        var partial = TranscriptWindowBuilder.FromRun(document, 1, 2);
+
+        const string question = "What was operating income?";
+        Assert.False(CitationValidator.Validate(answer, document,
+            shownEvidence: [partial], reportedMetricQuestion: question).AllCitationsPass);
+        Assert.False(CitationValidator.Validate(answer, document,
+            shownEvidence: [full with { Text = "The figures were inconclusive." }], reportedMetricQuestion: question).AllCitationsPass);
+        Assert.False(CitationValidator.Validate(answer, document,
+            shownEvidence: [full], summaryNotesOnly: true, reportedMetricQuestion: question).AllCitationsPass);
+        Assert.False(CitationValidator.Validate(answer, document,
+            shownEvidence: [full], reportedMetricQuestion: "What date was the bank acquisition announced?").AllCitationsPass);
+    }
+
+    [Fact]
     public void ASectionNormalizesAnUnquotedPartialLabelToItsUniqueRawPassage()
     {
         var document = TranscriptFixtures.Transcript("Jo opened the meeting.", "Maria approved the budget.", "Jo ended the meeting.");

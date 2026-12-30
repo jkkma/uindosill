@@ -454,6 +454,53 @@ public partial class AskChatTests
     }
 
     [Fact]
+    public async Task ReportedRevenueUsesTheSupportingSpeechInsteadOfTheModelCostCitation()
+    {
+        var lines = new (double Start, double End, string Speaker, string Text)[]
+        {
+            (1430.46, 1432.44, "Speaker 5", "Over to you, Anat."),
+            (1433.76, 1451.1, "Speaker 6", "I will start with the results at the alphabet level and will then cover our segment results."),
+            (1451.49, 1467.39, "Speaker 6", "We had a strong third quarter, delivering our thirteenth consecutive quarter of double-digit revenue growth. Consolidated revenues were 127.6 billion dollars, up 25% in both reported and constant currency."),
+            (1467.39, 1471.2, "Speaker 6", "Total cost of revenue was 51.4 billion dollars."),
+            (1471.2, 1473.03, "Speaker 6", "Up 24%."),
+            (1473.09, 1477.5, "Speaker 6", "Tech was 16.4 billion dollars, up 10%."),
+        };
+        var transcript = new TranscriptDocument
+        {
+            Segments = lines.Select(line => new TranscriptSegment
+            {
+                Start = TimeSpan.FromSeconds(line.Start), End = TimeSpan.FromSeconds(line.End),
+                Speaker = line.Speaker, Text = line.Text,
+            }).ToArray(),
+        };
+        var provider = new SectionAnswerProvider((_, _, _) => Task.FromResult(
+            "Alphabet's consolidated revenues were 127.6 billion dollars, representing a 25% increase in both reported and constant currency [S6].\n"
+            + "- The growth in consolidated revenues was 25% in both reported and constant currency [S6]."));
+        var chat = OpenFixture(transcript, provider);
+        string? copy = null;
+        chat.CopyToClipboard = text => { copy = text; return Task.CompletedTask; };
+
+        await AskAsync(chat, "What were Alphabet's consolidated revenues and growth in Q3?");
+        var entry = Assert.Single(chat.Entries);
+        Assert.Contains(Assert.Single(provider.Requests).Evidence, window => window.CitationId == "S2-S6");
+        var lead = Assert.IsType<AnswerBulletViewModel>(entry.Lead);
+        var detail = Assert.Single(entry.Bullets);
+        Assert.False(lead.IsUncited);
+        Assert.False(detail.IsUncited);
+        Assert.Null(lead.QuoteCaveat);
+        Assert.Null(detail.QuoteCaveat);
+        var leadChip = Assert.Single(lead.Citations);
+        var detailChip = Assert.Single(detail.Citations);
+        Assert.Equal("23:53–24:27", leadChip.Display);
+        Assert.Equal("24:11–24:27", detailChip.Display);
+        Assert.Contains("Located the supporting range", leadChip.Detail, StringComparison.Ordinal);
+        Assert.True(detailChip.SeekCommand.CanExecute(null));
+        await entry.CopyCommand.ExecuteAsync(null);
+        Assert.Contains("24:11–24:27", copy, StringComparison.Ordinal);
+        Assert.DoesNotContain("24:33", copy, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task FailedAndMissingClipboardCanBeRetriedOnTheSameAnswer()
     {
         var chat = OpenFixture(GroundingTranscript("The budget was approved."),

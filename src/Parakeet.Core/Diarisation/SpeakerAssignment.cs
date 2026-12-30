@@ -239,6 +239,7 @@ public static class SpeakerLabelling
             Segments = SpeakerAssignment.Apply(document.Segments, turns, options),
             SpeakerTurns = turns,
             SpeakerModelId = labeller.Capabilities.ModelId,
+            SpeakerCapacityWarning = DescribeCapacity(labeller.Capabilities, raw),
 
             // Read provenance after the labeller has loaded.
             SpeakerBackend = labeller.Capabilities.Backend,
@@ -266,12 +267,28 @@ public static class SpeakerLabelling
         ArgumentNullException.ThrowIfNull(labeller);
         ArgumentNullException.ThrowIfNull(document);
 
-        if (labeller.Capabilities.MaxSpeakers is not { } max)
+        return document.SpeakerCapacityWarning ?? DescribeCapacity(labeller.Capabilities, document.SpeakerTurns);
+    }
+
+    public static string? DescribeCapacity(SpeakerLabellerCapabilities capabilities, IReadOnlyList<SpeakerTurn> turns)
+    {
+        if (capabilities.MaxSpeakers is not { } max)
         {
             return null;
         }
 
-        var found = SpeakerTurns.Speakers(document.SpeakerTurns).Count;
+        var found = SpeakerTurns.Speakers(turns).Count;
+        if (turns is SpeakerRecheckFallback fallback)
+        {
+            return $"Could not recheck the audio for additional speakers. Kept all {found} first-pass labels. Additional voices may share a label. {fallback.Reason}";
+        }
+        if (capabilities.SupportsCapacityRecheck && found >= max)
+        {
+            return found > max
+                ? $"The model reached its {max}-speaker limit per pass. Rechecking the audio produced {found} estimated labels before any requested merges. Review them for split or merged voices."
+                : $"The model reached its {max}-speaker limit per pass. Additional voices may share a label. For larger groups, consider pyannote Community-1.";
+        }
+
         return found >= max
             ? $"{found} speakers were labelled, which is the most this labeller can tell apart; a further voice, if there is one, has been merged into one of them."
             : null;
@@ -330,6 +347,10 @@ public static class SpeakerLabelling
         }
 
         var who = limits.Name;
+        if (limits.SupportsCapacityRecheck)
+        {
+            return $"{who} can separate {max} voices per pass. Rechecking selected speech in long recordings may find more, but {count} distinct labels are not guaranteed.";
+        }
         return $"{count} speakers were asked for and {who} can tell apart at most {max}, so {count} was never "
             + $"reachable. Voices past the {max} it finds are merged into those {max} rather than reported, and the "
             + "speaker labels will look complete when they are not. Continuing rather than refusing: everything "

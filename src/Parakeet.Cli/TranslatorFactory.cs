@@ -54,6 +54,8 @@ internal sealed record TranslatorRequest
     /// one command's flag tells half its readers to fix a flag their command does not have.
     /// </remarks>
     public string BackendOption { get; init; } = "--translate-backend";
+
+    public bool HasEnglishSource => TranslationTarget.IsEnglishOnly(RecogniserLanguages);
 }
 
 /// <summary>
@@ -80,6 +82,12 @@ internal static class TranslatorFactory
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
+
+        if (request.HasEnglishSource)
+        {
+            ValidateOptions(context, request);
+            return new EnglishPassThroughTranslator();
+        }
 
         if (request.Fake)
         {
@@ -189,7 +197,13 @@ internal static class TranslatorFactory
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        // Reject word-timed output before loading the translator, including under --fake.
+        if (request.HasEnglishSource)
+        {
+            ValidateOptions(context, request);
+            return;
+        }
+
+        // A model rewrite loses word timings. Refuse it before loading, including under --fake.
         RefuseWordTimings(formats);
 
         if (request.Fake)
@@ -201,6 +215,27 @@ internal static class TranslatorFactory
         // usage error discovered after a three-hour decode is a usage error reported too late.
         ResolveBackend(request);
         ResolveModel(context, request);
+    }
+
+    /// <summary>Validates explicitly requested options without requiring installed weights or a runtime.</summary>
+    internal static void ValidateOptions(CliContext context, TranslatorRequest request)
+    {
+        ResolveBackend(request);
+        if (request.ModelPath is { } path)
+        {
+            try
+            {
+                _ = Path.GetFullPath(path);
+            }
+            catch (ArgumentException error)
+            {
+                throw new CliUsageException($"Invalid translation model directory '{path}': {error.Message}");
+            }
+        }
+        else if (request.ModelId is { } id)
+        {
+            ResolveNamedModel(context, id);
+        }
     }
 
     public static (string Directory, ModelDescriptor? Descriptor) ResolveModel(CliContext context, TranslatorRequest request)
@@ -221,28 +256,9 @@ internal static class TranslatorFactory
             return (explicitPath, null);
         }
 
-        ModelDescriptor descriptor;
-        if (request.ModelId is { Length: > 0 } id)
-        {
-            if (!context.Catalog.TryGet(id, out var found))
-            {
-                throw new CliUsageException(
-                    $"Unknown model '{id}'. Run 'uindosill models list' to see the catalogue.");
-            }
-
-            if (found.Task != ModelTask.Translation)
-            {
-                throw new CliUsageException(
-                    $"'{found.Id}' is a {found.Task.ToString().ToLowerInvariant()} model, not a translation model; " +
-                    "it cannot write English. Run 'uindosill models list' to see which entries do.");
-            }
-
-            descriptor = found;
-        }
-        else
-        {
-            descriptor = Choose(context, request);
-        }
+        var descriptor = request.ModelId is { Length: > 0 } id
+            ? ResolveNamedModel(context, id)
+            : Choose(context, request);
 
         var path = context.Store.PathFor(descriptor);
         if (!context.Store.IsInstalled(descriptor))
@@ -254,6 +270,24 @@ internal static class TranslatorFactory
 
         RequireFiles(path, descriptor.Id);
         return (path, descriptor);
+    }
+
+    private static ModelDescriptor ResolveNamedModel(CliContext context, string id)
+    {
+        if (!context.Catalog.TryGet(id, out var found))
+        {
+            throw new CliUsageException(
+                $"Unknown model '{id}'. Run 'uindosill models list' to see the catalogue.");
+        }
+
+        if (found.Task != ModelTask.Translation)
+        {
+            throw new CliUsageException(
+                $"'{found.Id}' is a {found.Task.ToString().ToLowerInvariant()} model, not a translation model; " +
+                "it cannot write English. Run 'uindosill models list' to see which entries do.");
+        }
+
+        return found;
     }
 
     /// <summary>

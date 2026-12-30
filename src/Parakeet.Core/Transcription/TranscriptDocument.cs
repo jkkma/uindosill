@@ -15,6 +15,9 @@ public sealed record TranscriptDocument
 
     public TimeSpan? AudioDuration { get; init; }
 
+    /// <summary>Why the recording could only be transcribed in part. Absent on older or undamaged transcripts.</summary>
+    public string? RecordingWarning { get; init; }
+
     public string? ModelId { get; init; }
 
     public string? Quantisation { get; init; }
@@ -78,6 +81,9 @@ public sealed record TranscriptDocument
     /// <c>onnxruntime:webgpu</c>. Null when the labeller does not report it.
     /// </summary>
     public string? SpeakerEmbeddingBackend { get; init; }
+
+    /// <summary>What happened at the model's speaker limit, before any requested merges or renaming.</summary>
+    public string? SpeakerCapacityWarning { get; init; }
 
     /// <summary>
     /// The speaker count the caller asked for, when one was asked for at all. Null means the

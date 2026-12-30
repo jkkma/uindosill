@@ -5,6 +5,7 @@ using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Parakeet.App.Services;
+using Parakeet.App.Services.Tools;
 using Parakeet.Audio;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Formatting;
@@ -217,7 +218,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             OnPropertyChanged(nameof(TranscriptNotice));
         }
 
-        if (e.PropertyName == nameof(JobViewModel.CanExport))
+        if (e.PropertyName is nameof(JobViewModel.CanExport) or nameof(JobViewModel.Path))
         {
             // Resetting this same row starts a different run without changing SelectedJob.
             _addToRecordingResult = null;
@@ -592,6 +593,10 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
             if (SpeakerCount is not { } count)
             {
+                if (limits.SupportsCapacityRecheck)
+                {
+                    return $"Leave blank to check for additional voices on long recordings. Set a count of {limits.MaxSpeakers} or fewer to use one speaker pass.";
+                }
                 return "Leave this blank to estimate the speaker count. A number only merges extra labels; "
                     + "too low combines different people.";
             }
@@ -984,9 +989,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// Transcribing writes nothing since later on 2026-08-23; this button is the one place files
     /// come from. The refusals Start used to make are skips with reasons here, because the
     /// finished document answers what Start could only predict: a turns-only format over a
-    /// transcript with no turns writes nothing and says why, and the English gets no word-timed
-    /// file because translation carries no word timings — the English words are not the words
-    /// that were spoken and nothing aligns them.
+    /// transcript with no turns writes nothing and says why, and the English version gets
+    /// a word-timed file only if it has timings aligned with its text.
     /// </remarks>
     [RelayCommand(CanExecute = nameof(CanExportFiles))]
     private async Task ExportFilesAsync(CancellationToken cancellationToken)
@@ -1057,13 +1061,14 @@ public sealed partial class TranscribeViewModel : ObservableObject
             {
                 // No second RTTM either: the turns are the spoken document's fact and that file
                 // is already written above.
-                var englishFormats = ticked
-                    .Where(id => id != TranscriptFormats.WordTimedVtt.Id && id != TranscriptFormats.Rttm.Id)
-                    .ToList();
+                var wordTimed = TranscriptFormats.WordTimedVtt.Id;
+                var englishFormats = ticked.Where(id => id != TranscriptFormats.Rttm.Id).ToList();
 
-                if (ticked.Contains(TranscriptFormats.WordTimedVtt.Id, StringComparer.Ordinal))
+                if (englishFormats.Contains(wordTimed, StringComparer.Ordinal)
+                    && !WordTimedVttFormatter.HasUsableWordTimings(english))
                 {
-                    skipped.Add("no word-timed English, because translation does not carry word timings, that file describes the spoken transcript only");
+                    englishFormats.Remove(wordTimed);
+                    skipped.Add("no word-timed English, because the English version has no aligned word timings");
                 }
 
                 await WriteAsync(english, new TranscriptionJob
@@ -1339,7 +1344,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// that reads the queue — the duration probe, the Ask tab's player, Start — would have to learn
     /// about a state that exists for no other row.
     /// </remarks>
-    [RelayCommand(CanExecute = nameof(CanFetchUrl))]
+    [RelayCommand(CanExecute = nameof(CanFetchUrl), IncludeCancelCommand = true)]
     private async Task FetchUrlAsync(CancellationToken cancellationToken)
     {
         var submittedText = Url;
@@ -1347,6 +1352,13 @@ public sealed partial class TranscribeViewModel : ObservableObject
 
         if (!CanFetchUrl || string.IsNullOrEmpty(url))
         {
+            return;
+        }
+
+        const string alreadyQueued = "That link is already in the queue.";
+        if (Jobs.Any(job => IsQueuedLink(job, url) && HasDownloadedAudio(job.Path)))
+        {
+            UrlStatus = alreadyQueued;
             return;
         }
 
@@ -1399,21 +1411,47 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 .FetchAudioAsync(url, _downloadRoot, progress, cancellationToken)
                 .ConfigureAwait(true);
 
-            if (cancellationToken.IsCancellationRequested
-                || Jobs.Any(j => j.SourceUrl is { } source && SameMediaLink(source, fetched.SourceUrl)))
+            if (cancellationToken.IsCancellationRequested)
             {
                 RemoveUnusedDownload(fetched.Path);
                 cancellationToken.ThrowIfCancellationRequested();
-                Settle("That link is already in the queue.");
+            }
+
+            // The queue may have changed during the await. Use the returned source here so a
+            // restored file can only replace the audio of the row it actually belongs to.
+            var matchingJobs = Jobs.Where(job => IsQueuedLink(job, fetched.SourceUrl));
+            if (matchingJobs.Any(job => HasDownloadedAudio(job.Path)))
+            {
+                RemoveUnusedDownload(fetched.Path);
+                Settle(alreadyQueued);
                 return;
             }
 
-            Jobs.Add(new JobViewModel(fetched.Path)
+            if (!HasDownloadedAudio(fetched.Path))
             {
-                Duration = ProbeDuration(fetched.Path),
-                SourceUrl = fetched.SourceUrl,
-                DisplayName = fetched.Title,
-            });
+                RemoveUnusedDownload(fetched.Path);
+                Settle("The downloaded audio file is missing or empty. Try the link again.");
+                return;
+            }
+
+            var duration = ProbeDuration(fetched.Path);
+            if (matchingJobs.FirstOrDefault() is { } staleJob)
+            {
+                var stalePath = staleJob.Path;
+                staleJob.RestoreLinkAudio(fetched.Path, duration);
+                RemoveUnusedDownload(stalePath, recursive: false);
+                StatusMessage = $"Restored the downloaded audio for “{staleJob.DisplayName}”.";
+            }
+            else
+            {
+                Jobs.Add(new JobViewModel(fetched.Path)
+                {
+                    Duration = duration,
+                    SourceUrl = fetched.SourceUrl,
+                    DisplayName = fetched.Title,
+                });
+                StatusMessage = $"Added “{fetched.Title}” from the link.";
+            }
 
             // Fetching can take minutes. Do not erase the next link if it was pasted while this
             // one was in flight; clear only the exact field value that started this request.
@@ -1422,7 +1460,6 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 Url = string.Empty;
             }
             Settle(null);
-            StatusMessage = $"Added “{fetched.Title}” from the link.";
             RefreshQueueState();
         }
         catch (OperationCanceledException)
@@ -1440,12 +1477,22 @@ public sealed partial class TranscribeViewModel : ObservableObject
         }
     }
 
-    private static bool SameMediaLink(string left, string right) =>
-        Uri.TryCreate(left, UriKind.Absolute, out var first) && Uri.TryCreate(right, UriKind.Absolute, out var second)
-            ? string.Equals(first.AbsoluteUri, second.AbsoluteUri, StringComparison.Ordinal)
-            : string.Equals(left, right, StringComparison.Ordinal);
+    private static bool IsQueuedLink(JobViewModel job, string url) =>
+        job.SourceUrl is { } source && MediaLinkIdentity.Matches(source, url);
 
-    private void RemoveUnusedDownload(string path)
+    private static bool HasDownloadedAudio(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private void RemoveUnusedDownload(string path, bool recursive = true)
     {
         try
         {
@@ -1457,7 +1504,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 return;
             }
 
-            Directory.Delete(directory.FullName, recursive: true);
+            Directory.Delete(directory.FullName, recursive);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -2090,6 +2137,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
             Segments = segments,
             SourceName = vm.FileName,
             AudioDuration = audio.Duration,
+            RecordingWarning = audio.RecordingWarning,
             ModelId = engine.Capabilities.ModelId,
             Quantisation = engine.Capabilities.Quantisation,
             Language = options.Language,
@@ -2109,6 +2157,12 @@ public sealed partial class TranscribeViewModel : ObservableObject
         // row marked Failed over a finished decode is that decode thrown away.
         var failures = new List<PassFailure>();
 
+        // First, because every pass below works from what could be read.
+        if (audio.Damage is { } damage)
+        {
+            failures.Add(new PassFailure(OptInPass.Recording, damage));
+        }
+
         string? speakerWarning = null;
         if (labeller is not null)
         {
@@ -2124,7 +2178,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
             {
                 await using var second = AudioSources.Open(job.InputPath);
                 return await SpeakerLabelling
-                    .LabelAsync(document, labeller, second, speakerOptions, progress, ct)
+                    .LabelAsync(document, labeller, second,
+                        speakerOptions with { ReopenAudio = () => AudioSources.Open(job.InputPath) }, progress, ct)
                     .ConfigureAwait(true);
             }
 
@@ -2196,7 +2251,10 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 // second reading of the English.
                 // Against the sentences the translator was given, not the segments: the English
                 // pairs with those by index since it is translated a sentence at a time.
-                numeralWarning = TranslationNumerals.Describe(TranscriptTranslation.Units(transcribed), document.Segments);
+                if (!ReferenceEquals(transcribed.Segments, document.Segments))
+                {
+                    numeralWarning = TranslationNumerals.Describe(TranscriptTranslation.Units(transcribed), document.Segments);
+                }
 
                 // What ran, on the same terms as the labeller's. The translator checks itself against a
                 // committed reference at load and this window was running that check and discarding the

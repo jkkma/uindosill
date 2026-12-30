@@ -183,7 +183,7 @@ internal static class Commands
                 Name = "max-segment",
                 TakesValue = true,
                 ValueName = "seconds",
-                Help = "Segment length cap in seconds. Default and maximum 30.",
+                Help = "Segment length cap in seconds, from 0.12 to 30 inclusive. Default 30.",
             },
             new OptionSpec
             {
@@ -227,7 +227,7 @@ internal static class Commands
                        "The diariser estimates the count and cannot be told it, so this is applied afterwards: " +
                        "its labels are folded down to this many by merging the pair that talk over each other " +
                        "least. Nothing merges if it already found this many or fewer, and a count above what it " +
-                       "can tell apart is warned about before the audio is read.",
+                       "can tell apart is warned about before the audio is read. With Nemotron, a count of eight or fewer disables extra speaker passes.",
             },
             DiariserModel with { Name = "speaker-model", Short = null },
             DiariserModelPath with { Name = "speaker-model-path" },
@@ -238,7 +238,8 @@ internal static class Commands
                 Name = "translate",
                 Help = "Write the transcript in English instead of the language it was spoken in: a pass over the " +
                        "finished text, off by default. Output files take an .en infix (call.en.srt), so a translated " +
-                       "run never overwrites a plain one. Select the source with --language or specify --translate-model.",
+                       "run never overwrites a plain one. Select the source with --language or specify --translate-model. " +
+                       "--language en keeps the spoken text verbatim without a translation model.",
             },
             new OptionSpec
             {
@@ -349,7 +350,8 @@ internal static class Commands
         ],
         Details =
             "Files are processed one after another and a failure on one does not stop the rest; the exit code is 3\n" +
-            "when some files succeeded and others did not.\n\n" +
+            "when some files succeeded and others did not, or when part of a recording was missing or damaged and\n" +
+            "only the rest could be transcribed.\n\n" +
             "Recordings are segmented before decoding. The default cap is 30 seconds.\n\n" +
             "--speakers is an opt-in and stays off by default: it reads the file a second time and runs a second model,\n" +
             "and it names voices 'Speaker 1', 'Speaker 2' in order of first appearance, a label, not an identity.\n" +
@@ -360,10 +362,9 @@ internal static class Commands
             "'uindosill diarise'.\n\n" +
             "--translate is the other opt-in, and it runs last: decode, then label speakers, then translate. That\n" +
             "order belongs to the code: speakers are attributed word by word and a translated segment has no words,\n" +
-            "so translating first would coarsen every label instead of failing where anyone could see it. Word\n" +
-            "timings do not survive translation and nothing pretends they do: -f vtt-words is refused under\n" +
-            "--translate, and SRT and VTT space each cue across its segment as they already do for any segment the\n" +
-            "engine returned no word timings for. Specify --language for automatic translator selection.",
+            "so translating first would coarsen every label. -f vtt-words needs the original word timings. It works\n" +
+            "with --translate --language en when the recognizer supplied aligned word times. For model translation,\n" +
+            "use SRT or VTT with cue times. Specify --language for automatic translator selection.",
     };
 
     public static readonly CommandSpec Diarise = new()
@@ -403,10 +404,14 @@ internal static class Commands
             "without the ASR pass, which costs orders of magnitude more and contributes nothing to a speaker turn.\n" +
             "This is what the diarisation measurements are run through, and what 'uindosill der' scores.\n\n" +
             "RTTM uses the speaker labels assigned by the model.\n\n" +
+            "Incomplete or damaged recordings are labelled as far as they can be read, with a warning.\n" +
+            "Unreadable inputs are reported and the remaining files are processed. Exit code 3 means the batch\n" +
+            "produced RTTM with a failed or damaged input. Exit code 1 means no RTTM was produced.\n\n" +
             "'der' pairs hypotheses to references by file stem, which is what --id is for: AMI's audio is\n" +
             "ES2004a.Mix-Headset.wav and its reference is ES2004a.rttm.\n\n" +
             "The pyannote pipeline has no ceiling and estimates the count by clustering.\n" +
-            "Nemotron 3 Diarization can label up to eight speakers.",
+            "Nemotron 3 Diarization can label up to eight speakers per pass and can recheck long recordings for additional voices. " +
+            "Set --speaker-count to eight or fewer for a single pass.",
     };
 
     public static readonly CommandSpec Translate = new()
@@ -417,6 +422,14 @@ internal static class Commands
         Options =
         [
             OutputDirectory,
+            new OptionSpec
+            {
+                Name = "language",
+                Short = 'l',
+                TakesValue = true,
+                ValueName = "code",
+                Help = "Language of the input text. Use en to copy English byte for byte without a model. Default: auto.",
+            },
             new OptionSpec
             {
                 Name = "id",
@@ -431,8 +444,7 @@ internal static class Commands
                 TakesValue = true,
                 ValueName = "id",
                 Help = "Catalogue id of the translation model. Default: the only translation entry installed. " +
-                       "With more than one installed this is required, because a text file does not say " +
-                       "which language it is in; 'transcribe --translate' chooses by --language instead.",
+                       "If more than one is installed, specify the text's language or choose a model.",
             },
             new OptionSpec
             {
@@ -464,7 +476,11 @@ internal static class Commands
             "being dropped, because a file whose line numbers no longer line up is a file nothing can be scored\n" +
             "against. A line past the tokenizer's 512-token limit is refused rather than truncated, and names\n" +
             "itself.\n\n" +
-            "Every line is translated on its own at beam 6, which is what every published figure for this model was\n" +
+            "With --language en, output preserves the original encoding, line endings and text. On Windows, auto\n" +
+            "checks sentences and longer clauses for English before choosing to copy. If detection is inconclusive,\n" +
+            "auto uses the translator. Use --language en for known English or specify another source language\n" +
+            "to skip detection. On other platforms use --language en to copy English.\n\n" +
+            "The translation model runs on each line at beam 6, which is what every published figure for this model was\n" +
             "produced with. There is no beam or context option here on purpose: they are the degrees of freedom that\n" +
             "would quietly make the output something nobody scored.",
     };
@@ -541,7 +557,9 @@ internal static class Commands
             "The first decode pays arena allocation and graph construction, so a warm-up pass runs before anything\n" +
             "is timed and cold load is reported as its own number rather than folded in. Peak working set is\n" +
             "reported for the whole process. Run separate invocations to compare memory use across batch sizes.\n\n" +
-            "The benchmark uses the default CPU thread count.",
+            "The benchmark uses the default CPU thread count. Measurements for damaged recordings use the decoded\n" +
+            "audio and are marked PARTIAL. Exit code 3 means a measurement was reported with damage or a failed pass.\n" +
+            "Exit code 1 means no measurement was produced.",
     };
 
     public static readonly CommandSpec Doctor = new()

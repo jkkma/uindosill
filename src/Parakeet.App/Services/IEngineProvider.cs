@@ -664,7 +664,8 @@ public sealed class EngineProvider : IEngineProvider
     /// bundled Python too, so without one there is nothing behind the opt-in.
     /// </remarks>
     public bool SupportsTranslation(ModelDescriptor? recogniser) =>
-        TranslationModelFor(recogniser, out _) is not null && HasBundledPython;
+        TranslationTarget.IsEnglishOnly(recogniser?.Languages) ||
+        (TranslationModelFor(recogniser, out _) is not null && HasBundledPython);
 
     /// <summary>
     /// The translation entry for <paramref name="recogniser"/>, installed — or null and the
@@ -744,6 +745,11 @@ public sealed class EngineProvider : IEngineProvider
     /// <inheritdoc />
     public string? DescribeUnavailableTranslation(ModelDescriptor? recogniser)
     {
+        if (TranslationTarget.IsEnglishOnly(recogniser?.Languages))
+        {
+            return null;
+        }
+
         if (TranslationModelFor(recogniser, out var whyNot) is null)
         {
             return whyNot;
@@ -756,6 +762,11 @@ public sealed class EngineProvider : IEngineProvider
 
     public ITranscriptTranslator? CreateTranslator(ModelDescriptor? recogniser)
     {
+        if (TranslationTarget.IsEnglishOnly(recogniser?.Languages))
+        {
+            return new EnglishPassThroughTranslator();
+        }
+
         // The same all-or-nothing question as above, asked again at the point of use: the Models
         // tab can remove the entry between the window opening and Start being pressed.
         if (TranslationModelFor(recogniser, out _) is not { } model || !HasBundledPython)

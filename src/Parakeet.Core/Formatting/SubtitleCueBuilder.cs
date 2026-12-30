@@ -245,7 +245,7 @@ public static class SubtitleCueBuilder
                 continue;
             }
 
-            if (segment.Words.Count > 0 && !WordsAreTooCoarseToCutWith(segment) && WordsCoverText(segment))
+            if (WordsCanTimeCues(segment))
             {
                 AppendWordTimedCues(cues, segment, options);
             }
@@ -263,6 +263,9 @@ public static class SubtitleCueBuilder
 
         return StripTrailingStops(tidied);
     }
+
+    internal static bool WordsCanTimeCues(TranscriptSegment segment) =>
+        segment.Words.Count > 0 && !WordsAreTooCoarseToCutWith(segment) && WordsCoverText(segment);
 
     private static void LimitToAudioEnd(List<SubtitleCue> cues, TimeSpan end)
     {

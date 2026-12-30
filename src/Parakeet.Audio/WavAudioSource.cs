@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using Parakeet.Audio.Integrity;
 using Parakeet.Core.Audio;
 
 namespace Parakeet.Audio;
@@ -74,15 +75,18 @@ public sealed class WavAudioSource : IAudioSource
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
     private readonly long _dataOffset;
-    private readonly long _dataLength;
+    private readonly long _declaredLength;
+    private long _dataLength;
     private bool _consumed;
 
-    private WavAudioSource(Stream stream, bool leaveOpen, WavFormat format, long dataOffset, long dataLength)
+    private WavAudioSource(
+        Stream stream, bool leaveOpen, WavFormat format, long dataOffset, long dataLength, long declaredLength)
     {
         _stream = stream;
         _leaveOpen = leaveOpen;
         _dataOffset = dataOffset;
         _dataLength = dataLength;
+        _declaredLength = declaredLength;
         Format = format;
     }
 
@@ -92,7 +96,23 @@ public sealed class WavAudioSource : IAudioSource
 
     public int Channels => Format.Channels;
 
-    public TimeSpan? Duration => AudioMath.SamplesToTime(_dataLength / Format.BlockAlign, Format.SampleRate);
+    public TimeSpan? Duration => LengthOf(_dataLength);
+
+    /// <summary>
+    /// Set when the header states more audio than the file holds, which is how a copy or a
+    /// recording that was cut off reads. Zeroed or altered samples are not detectable: any bytes
+    /// are valid PCM.
+    /// </summary>
+    public string? Damage => AudioInspection.Describe(
+        new AudioInspection
+        {
+            Declared = LengthOf(_declaredLength),
+            Held = LengthOf(_dataLength),
+            Incomplete = _declaredLength > _dataLength,
+        },
+        LengthOf(_dataLength));
+
+    public string? RecordingWarning => Damage is { } reason ? $"Partial transcript. {reason}" : null;
 
     /// <summary>Total mono frames in the file.</summary>
     public long FrameCount => _dataLength / Format.BlockAlign;
@@ -123,11 +143,13 @@ public sealed class WavAudioSource : IAudioSource
             throw new ArgumentException("The WAVE reader needs a readable, seekable stream.", nameof(stream));
         }
 
-        var (format, dataOffset, dataLength) = ParseHeader(stream);
-        return new WavAudioSource(stream, leaveOpen, format, dataOffset, dataLength);
+        var (format, dataOffset, dataLength, declaredLength) = ParseHeader(stream);
+        return new WavAudioSource(stream, leaveOpen, format, dataOffset, dataLength, declaredLength);
     }
 
-    private static (WavFormat Format, long DataOffset, long DataLength) ParseHeader(Stream stream)
+    private TimeSpan LengthOf(long bytes) => AudioMath.SamplesToTime(bytes / Format.BlockAlign, Format.SampleRate);
+
+    private static (WavFormat Format, long DataOffset, long DataLength, long DeclaredLength) ParseHeader(Stream stream)
     {
         stream.Position = 0;
 
@@ -236,8 +258,10 @@ public sealed class WavAudioSource : IAudioSource
 
         // A data chunk whose declared size runs past the end of the file is common in
         // recordings that were cut off. Truncating to what is actually there recovers the
-        // audio; trusting the header reads garbage past the end.
+        // audio; trusting the header reads garbage past the end. The declared size is kept, so
+        // that what was recovered can be reported as less than all of it.
         var available = stream.Length - dataOffset;
+        var declaredLength = IsPlaceholder(dataLength) ? available : Math.Max(dataLength, 0);
         if (dataLength < 0 || dataLength > available)
         {
             dataLength = available;
@@ -250,8 +274,19 @@ public sealed class WavAudioSource : IAudioSource
             throw new AudioDecodeException("WAVE file contains no audio frames.");
         }
 
-        return (format, dataOffset, dataLength);
+        return (format, dataOffset, dataLength, Math.Max(declaredLength, dataLength));
     }
+
+    /// <summary>
+    /// True for the sizes a writer leaves when it does not know the length: a live capture, or a
+    /// conversion written to a pipe. They promise nothing, so nothing is missing from them.
+    /// </summary>
+    /// <remarks>
+    /// The all-ones value and half of it are what tools write, some after taking off the header or
+    /// rounding to a block; hence ranges. No 64-bit size over a few exabytes is a length either.
+    /// </remarks>
+    private static bool IsPlaceholder(long size) =>
+        size is (>= 0x7FFF_0000 and <= 0x8000_0000) or (>= 0xFFFF_0000 and <= uint.MaxValue) or >= 1L << 62;
 
     /// <summary>
     /// True when the eight bytes at <paramref name="position"/> read as a chunk header — four
@@ -294,6 +329,14 @@ public sealed class WavAudioSource : IAudioSource
         }
     }
 
+    /// <summary>The rest of KSDATAFORMAT_SUBTYPE_WAVEFORMATEX, after the format tag.</summary>
+    private static ReadOnlySpan<byte> WaveFormatTail =>
+        [0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
+
+    /// <summary>The same for the ambisonic B-format, which holds ordinary PCM or float samples.</summary>
+    private static ReadOnlySpan<byte> AmbisonicTail =>
+        [0x00, 0x00, 0x21, 0x07, 0xD3, 0x11, 0x86, 0x44, 0xC8, 0xC1, 0xCA, 0x00, 0x00, 0x00];
+
     private static WavFormat ParseFormatChunk(Stream stream, long size)
     {
         if (size < 16)
@@ -318,7 +361,15 @@ public sealed class WavAudioSource : IAudioSource
                 throw new AudioDecodeException("WAVE_FORMAT_EXTENSIBLE fmt chunk is truncated.");
             }
 
-            // The SubFormat GUID starts with the real format tag in its first two bytes.
+            // The SubFormat GUID is the real format tag followed by a fixed tail. With any other
+            // tail the first two bytes are not a format tag, and reading them as one decodes some
+            // other encoding as PCM noise. A tail of zeros is a writer that filled in only the tag.
+            var tail = span[26..40];
+            if (!tail.SequenceEqual(WaveFormatTail) && !tail.SequenceEqual(AmbisonicTail) && tail.ContainsAnyExcept((byte)0))
+            {
+                throw new AudioDecodeException($"Unsupported WAVE encoding: sub-format {new Guid(span[24..40])}.");
+            }
+
             formatTag = BinaryPrimitives.ReadUInt16LittleEndian(span[24..26]);
         }
 
@@ -384,6 +435,8 @@ public sealed class WavAudioSource : IAudioSource
             var read = await _stream.ReadAsync(buffer.AsMemory(carry, want), ct).ConfigureAwait(false);
             if (read == 0)
             {
+                // The file became shorter while it was being read.
+                _dataLength -= remaining + carry;
                 break;
             }
 

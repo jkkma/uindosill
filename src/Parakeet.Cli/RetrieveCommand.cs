@@ -50,7 +50,7 @@ internal static class RetrieveCommand
             return ExitCodes.UsageError;
         }
 
-        var document = CliInputs.ReadTranscript(transcriptPath);
+        var document = CliInputs.ReadTranscript(context, transcriptPath);
 
         var options = wide ? TranscriptWindowOptions.Wide
             : baseline ? TranscriptWindowOptions.Default : TranscriptWindowOptions.Cover;

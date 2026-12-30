@@ -37,6 +37,25 @@ public class TranslationTests
         new() { Segments = segments, SourceName = "call.wav", ModelId = "tdt-0.6b-v3-f16" };
 
     [Fact]
+    public async Task KnownEnglishKeepsTheSourceSegmentsAndNeverLoadsTheTranslator()
+    {
+        await using var translator = new FakeTranscriptTranslator(new FakeTranslatorOptions { FailOnLoad = true });
+        var source = Document(Spoken(0, 1, "  Revenue rose.  It was $24.8 billion. ", "A"), Spoken(1, 2, "")) with
+        {
+            Language = "en-US",
+        };
+
+        var english = await TranscriptTranslation.TranslateAsync(source, translator);
+
+        Assert.Same(source.Segments, english.Segments);
+        Assert.Equal("en", english.TranslatedTo);
+        Assert.Null(source.TranslatedTo);
+        Assert.Null(english.TranslationBackend);
+        Assert.Null(english.TranslationModelId);
+        Assert.Equal(0, translator.LoadCount);
+    }
+
+    [Fact]
     public void ContextCannotExceedTheAvailableHistory()
     {
         var requests = TranslationRequest.Build(

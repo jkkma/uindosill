@@ -311,6 +311,40 @@ public class LinkTests
         Assert.NotNull(main.Ask.VideoNotice);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestoredAudioReopensOnlyWhenItsRecordingIsSelected(bool selectStale)
+    {
+        var player = new FakeMediaPlayer
+        {
+            CanDrawVideo = false,
+            BeforeOpenAsync = (path, _) => File.Exists(path)
+                ? Task.CompletedTask
+                : Task.FromException(new PlaybackException("Downloaded audio is missing.")),
+        };
+        var (viewModel, _, main) = Create(player: player);
+        viewModel.Url = "https://www.youtube.com/watch?v=LzExSq9DU9w";
+        await viewModel.FetchUrlCommand.ExecuteAsync(null);
+        var stale = Assert.Single(viewModel.Jobs);
+        var otherPath = TestTemp.NewPath("other.wav");
+        File.Copy(stale.Path, otherPath);
+        viewModel.AddFiles([otherPath]);
+        File.Delete(stale.Path);
+
+        main.Ask.SelectedRecording = null;
+        var selected = selectStale ? stale : viewModel.Jobs[1];
+        main.Ask.SelectedRecording = selected;
+        Assert.Equal(selectStale ? null : otherPath, player.Path);
+
+        viewModel.Url = "https://youtu.be/LzExSq9DU9w";
+        await viewModel.FetchUrlCommand.ExecuteAsync(null);
+
+        Assert.Same(selected, main.Ask.SelectedRecording);
+        Assert.Equal(selectStale ? stale.Path : otherPath, player.Path);
+        Assert.Null(main.Ask.PlaybackNotice);
+    }
+
     [AvaloniaFact]
     public void TheLinkBoxAndItsButtonAreBoundRatherThanMerelyDrawn()
     {
@@ -331,8 +365,10 @@ public class LinkTests
 
         var box = window.FindControl<TextBox>("LinkBox");
         var button = window.FindControl<Button>("FetchLink");
+        var cancel = window.FindControl<Button>("CancelFetchLink");
         Assert.NotNull(box);
         Assert.NotNull(button);
+        Assert.NotNull(cancel);
 
         Assert.False(button!.IsEnabled);
 
@@ -342,6 +378,7 @@ public class LinkTests
         Assert.Equal("https://example.com/watch?v=abc", main.Transcribe.Url);
         Assert.True(button.IsEnabled);
         Assert.NotNull(button.Command);
+        Assert.Same(main.Transcribe.FetchUrlCancelCommand, cancel.Command);
     }
 
     private static (TranscribeViewModel Transcribe, FakeMediaUrlFetcher Fetcher, MainWindowViewModel Main) Create(

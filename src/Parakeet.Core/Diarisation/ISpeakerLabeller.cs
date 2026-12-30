@@ -14,6 +14,9 @@ public sealed record SpeakerLabellingOptions
     /// </summary>
     public int? SpeakerCount { get; init; }
 
+    /// <summary>Opens the same recording for an optional acoustic recheck after the first pass fills all slots.</summary>
+    public Func<IAudioSource>? ReopenAudio { get; init; }
+
     /// <summary>
     /// A word that no turn overlaps at all is still attributed to the nearest turn if the gap
     /// between the word's edge and the turn is at most this. Turn boundaries and word boundaries
@@ -64,6 +67,9 @@ public sealed record SpeakerLabellerLimits
     /// <summary>The most distinct voices the model can keep apart, when it has such a limit.</summary>
     public int? MaxSpeakers { get; init; }
 
+    /// <summary>Whether the model can recheck a subset of voices in fresh sessions at its per-pass limit.</summary>
+    public bool SupportsCapacityRecheck { get; init; }
+
     /// <summary>
     /// How long a recording this labeller's output has actually been established on, when that is
     /// known. Null means no such bound has been measured — not "any length".
@@ -103,12 +109,12 @@ public sealed record SpeakerLabellerCapabilities
     public bool SupportsFixedSpeakerCount { get; init; }
 
     /// <summary>
-    /// The most distinct voices the model can keep apart, when it has such a limit. A file with more
-    /// speakers than this is labelled with the surplus voices merged into the others, and the caller
-    /// must say so rather than present the labels as complete.
+    /// The most distinct voices the model can keep apart in one pass, when it has such a limit.
     /// </summary>
     /// <remarks>Null means the labeller has no architectural cap.</remarks>
     public int? MaxSpeakers { get; init; }
+
+    public bool SupportsCapacityRecheck { get; init; }
 
     /// <summary>
     /// How long a recording this labeller's output has actually been established on, when that is
@@ -126,6 +132,7 @@ public sealed record SpeakerLabellerCapabilities
         Name = ModelId ?? EngineName,
         SupportsFixedSpeakerCount = SupportsFixedSpeakerCount,
         MaxSpeakers = MaxSpeakers,
+        SupportsCapacityRecheck = SupportsCapacityRecheck,
         ReliableUpTo = ReliableUpTo,
     };
 }

@@ -29,6 +29,9 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
         {
             writer.WriteStartObject();
 
+            // Missing audio affects the meaning of the text, even when provenance is omitted.
+            WriteOptionalString(writer, "recordingWarning", document.RecordingWarning);
+
             if (options.IncludeMetadata)
             {
                 writer.WriteString("source", document.SourceName);
@@ -55,6 +58,7 @@ public sealed class JsonTranscriptFormatter : ITranscriptFormatter
                 WriteOptionalString(writer, "speechDetector", document.SpeechDetector);
 
                 WriteOptionalString(writer, "speakerModel", document.SpeakerModelId);
+                WriteOptionalString(writer, "speakerCapacityWarning", document.SpeakerCapacityWarning);
 
                 // The provider that actually labelled the speakers is known after load.
                 WriteOptionalString(writer, "speakerBackend", document.SpeakerBackend?.ToString().ToLowerInvariant());

@@ -237,7 +237,12 @@ A source build includes no interpreter by default.
 
 The translator accepts `auto`, `cpu`, `cuda` or `webgpu`. The sidecar resolves availability.
 For transcription with speaker labels, `--speaker-backend` chooses the labeller's compute device.
-Nemotron runs on CPU or Vulkan and labels up to eight speakers. Use CPU for Nemotron when
+Nemotron runs on CPU or Vulkan and distinguishes up to eight speakers per pass. On long recordings
+where a few voices dominate and all eight slots fill, Uindosill can reread the file and recheck
+the remaining voices with the same model. These extra passes can separate more speakers, but
+voices can still be split or merged. Review the warning in JSON or Markdown. Set the speaker
+count to eight or fewer to disable these extra passes (`--speaker-count 8` on the CLI).
+For an uncapped clustering model, choose pyannote Community-1. Use CPU for Nemotron when
 transcribing on CUDA. Standalone `diarise` and `translate` use `--backend` for their single engine.
 Run `uindosill --help` for the command list or append `--help` to a command for its options.
 

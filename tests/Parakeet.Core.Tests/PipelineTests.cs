@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Parakeet.Core.Audio;
 using Parakeet.Core.Jobs;
 using Parakeet.Core.Licensing;
@@ -491,6 +492,53 @@ public class TranscriptWriterTests
             new TranscriptionJob { InputPath = Path.Combine(temp.Path, "a", "call.wav"), StemSuffix = ".en" },
         };
         Assert.Empty(TranscriptWriter.FindOutputCollisions(plainAndTranslated));
+    }
+
+    [Theory]
+    [InlineData("call.wav", "call.mp3")]
+    [InlineData(".wav", ".mp3")]
+    public void SameDestinationThroughAnAliasedDirectoryIsFound(string firstName, string secondName)
+    {
+        using var temp = new TempDirectory();
+        var actual = Directory.CreateDirectory(Path.Combine(temp.Path, "actual")).FullName;
+        var alias = Path.Combine(temp.Path, "alias");
+        if (OperatingSystem.IsWindows())
+        {
+            // A junction works without the privilege needed to create Windows symbolic links.
+            using var command = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
+            {
+                ArgumentList = { "/d", "/c", "mklink", "/J", "alias", "actual" },
+                WorkingDirectory = temp.Path,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(command);
+            var output = command.StandardOutput.ReadToEnd();
+            var error = command.StandardError.ReadToEnd();
+            command.WaitForExit();
+            Assert.True(command.ExitCode == 0, output + error);
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(alias, actual);
+        }
+
+        try
+        {
+            var first = new TranscriptionJob { InputPath = Path.Combine(actual, firstName), Overwrite = OverwritePolicy.Overwrite };
+            var second = new TranscriptionJob { InputPath = Path.Combine(alias, secondName) };
+            var separate = second with { OutputDirectory = Path.Combine(temp.Path, "separate") };
+            var withoutExports = second with { Formats = [] };
+
+            var collision = Assert.Single(TranscriptWriter.FindOutputCollisions([first, separate, second, withoutExports]));
+            Assert.Equal(new[] { first, second }, collision);
+        }
+        finally
+        {
+            Directory.Delete(alias);
+        }
     }
 
     [Fact]

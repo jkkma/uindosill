@@ -64,6 +64,32 @@ public class JsonTranscriptReaderTests
     };
 
     [Fact]
+    public void RecordingWarningRoundTripsWithoutChangingTheWordsOrPlainFormats()
+    {
+        const string warning = "Partial transcript. The file is incomplete: it holds 00:01:00 of a 00:02:00 recording.";
+        var intact = Document();
+        var partial = intact with { RecordingWarning = warning };
+        Assert.Null(JsonTranscriptReader.Read("""{"segments":[]}""").RecordingWarning);
+        Assert.DoesNotContain("recordingWarning", TranscriptFormats.Json.Format(intact), StringComparison.Ordinal);
+        Assert.DoesNotContain("Partial transcript", TranscriptFormats.Markdown.Format(intact), StringComparison.Ordinal);
+        foreach (var metadata in new[] { true, false })
+        {
+            var options = new TranscriptFormatOptions { IncludeMetadata = metadata };
+            var json = TranscriptFormats.Json.Format(partial, options);
+            var read = JsonTranscriptReader.Read(json);
+            Assert.Equal(warning, read.RecordingWarning);
+            Assert.Equal(intact.Text, read.Text);
+            Assert.Equal(intact.Segments.SelectMany(s => s.Words), read.Segments.SelectMany(s => s.Words));
+            Assert.Contains("> **Warning** " + warning, TranscriptFormats.Markdown.Format(read, options), StringComparison.Ordinal);
+        }
+        foreach (var id in new[] { "txt", "srt", "vtt", "vtt-words", "rttm" })
+        {
+            var formatter = TranscriptFormats.Get(id);
+            Assert.Equal(formatter.Format(intact), formatter.Format(partial));
+        }
+    }
+
+    [Fact]
     public void ReadingWhatTheFormatterWroteReproducesTheDocument()
     {
         var original = Document();

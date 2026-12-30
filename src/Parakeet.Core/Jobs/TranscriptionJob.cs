@@ -154,6 +154,12 @@ public sealed record OptInPass(string Name, string Product)
     public static OptInPass Tidy { get; } = new("Tidying", "the tidied version");
 
     /// <summary>
+    /// Reading the recording. Not opt-in, but reported the same way when part of the file is missing
+    /// or damaged: the transcript of the rest is kept, and the file does not count as a whole one.
+    /// </summary>
+    public static OptInPass Recording { get; } = new("Reading the whole recording", "part of the recording");
+
+    /// <summary>
     /// Runs <paramref name="run"/> over <paramref name="document"/> and returns what it produced,
     /// or — when it throws anything but a cancellation — <paramref name="document"/> unchanged and
     /// the failure.
@@ -298,10 +304,10 @@ public static class TranscriptWriter
             return [];
         }
 
-        var directory = job.OutputDirectory ?? Path.GetDirectoryName(Path.GetFullPath(job.InputPath)) ?? ".";
+        var directory = OutputDirectoryFor(job);
         Directory.CreateDirectory(directory);
 
-        var stem = Path.GetFileNameWithoutExtension(job.InputPath) + job.StemSuffix;
+        var stem = OutputStemFor(job);
         var written = new List<string>(job.Formats.Count);
         var protectedPaths = TranscriptOutputPath.ForRead(job.InputPath).ToHashSet(TranscriptOutputPath.Comparer);
         bool Reserved(string path)
@@ -331,30 +337,31 @@ public static class TranscriptWriter
     }
 
     /// <summary>
-    /// Groups of jobs that would write to the same stem in the same directory — two inputs of one
-    /// name in different folders under one output directory, or <c>a.wav</c> beside <c>a.mp3</c> —
-    /// so a caller can refuse before the second quietly replaces, skips, or is renamed beside the
-    /// first after the first was decoded.
+    /// Groups of jobs that would write to the same stem in the same resolved directory, so a caller
+    /// can refuse before decoding. This includes directory aliases that lead to one destination.
     /// </summary>
     public static IReadOnlyList<IReadOnlyList<TranscriptionJob>> FindOutputCollisions(IEnumerable<TranscriptionJob> jobs)
     {
         ArgumentNullException.ThrowIfNull(jobs);
 
-        // Windows paths compare without case; elsewhere they do not. The comparison is over the
-        // destination, not the input, because that is where the collision happens.
-        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
+        // Give every stem the same extension so it is resolved as a file path even when the
+        // stem is empty, as with an input named .wav.
         return jobs
             .Where(job => job.Formats.Count > 0)
             .GroupBy(
-                job => Path.Combine(
-                    Path.GetFullPath(job.OutputDirectory ?? Path.GetDirectoryName(Path.GetFullPath(job.InputPath)) ?? "."),
-                    Path.GetFileNameWithoutExtension(job.InputPath) + job.StemSuffix),
-                comparer)
+                job => TranscriptOutputPath.ForWrite(Path.Combine(
+                    OutputDirectoryFor(job), OutputStemFor(job) + TranscriptFormats.PlainText.FileExtension)),
+                TranscriptOutputPath.Comparer)
             .Where(group => group.Count() > 1)
             .Select(group => (IReadOnlyList<TranscriptionJob>)group.ToList())
             .ToList();
     }
+
+    private static string OutputDirectoryFor(TranscriptionJob job) =>
+        job.OutputDirectory ?? Path.GetDirectoryName(Path.GetFullPath(job.InputPath)) ?? ".";
+
+    private static string OutputStemFor(TranscriptionJob job) =>
+        Path.GetFileNameWithoutExtension(job.InputPath) + job.StemSuffix;
 
     internal static string? ResolvePath(
         string directory, string stem, string extension, OverwritePolicy policy, Func<string, bool>? reserved = null)

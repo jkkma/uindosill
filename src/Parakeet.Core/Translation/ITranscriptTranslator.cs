@@ -9,6 +9,13 @@ public static class TranslationTarget
 {
     /// <summary>BCP-47 tag of the target, as the catalogue and the transcript's provenance spell it.</summary>
     public const string LanguageTag = "en";
+
+    public static bool IsEnglish(string? language) =>
+        language?.Equals(LanguageTag, StringComparison.OrdinalIgnoreCase) == true ||
+        language?.StartsWith(LanguageTag + "-", StringComparison.OrdinalIgnoreCase) == true;
+
+    public static bool IsEnglishOnly(IReadOnlyList<string>? languages) =>
+        languages is { Count: > 0 } && languages.All(IsEnglish);
 }
 
 /// <summary>What a caller may ask of a translation pass.</summary>
