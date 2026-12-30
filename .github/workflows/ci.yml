@@ -37,7 +37,10 @@ jobs:
       - name: Restore
         run: dotnet restore Uindosill.slnx -p:RuntimeIdentifiers=
 
+      # These short CI build hosts finish sooner with tiered PGO disabled.
       - name: Build
+        env:
+          DOTNET_TieredPGO: '0'
         run: dotnet build Uindosill.slnx --configuration Release --no-restore -p:RuntimeIdentifiers=
 
       - name: Test
@@ -140,9 +143,13 @@ jobs:
           fi
 
       - name: Publish CLI
+        env:
+          DOTNET_TieredPGO: '0'
         run: dotnet publish src/Parakeet.Cli --configuration Release -r ${{ matrix.rid }} -o out/cli-${{ matrix.rid }} --no-restore
 
       - name: Publish desktop app
+        env:
+          DOTNET_TieredPGO: '0'
         run: dotnet publish src/Parakeet.App --configuration Release -r ${{ matrix.rid }} -o out/app-${{ matrix.rid }} --no-restore
 
       # Since single-file was turned on, neither hostfxr.dll nor a file count says anything: the
