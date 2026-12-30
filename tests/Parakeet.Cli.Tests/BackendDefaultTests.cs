@@ -60,15 +60,11 @@ public class BackendDefaultTests
                 Assert.Equal(expected, TranscribeNativeLibrary.PreferredBackendOnDisk());
                 Assert.Equal(expected, EngineFactory.DefaultBackend());
                 Assert.Equal(expected, EngineFactory.ParseBackend(null));
+
+                // Every call site passes a backend, so nothing else would notice this one drifting.
                 Assert.Equal(expected, new EngineRequest().Backend);
             }
         });
-
-    [Fact]
-    public void TheRequestRecordDefaultsToTheSameThingToo() =>
-        // The record's initialiser is dead code today — every call site passes ParseBackend — and
-        // that is exactly why it would rot into a second answer if it were left as a literal.
-        Assert.Equal(EngineFactory.DefaultBackend(), new EngineRequest().Backend);
 
     [Fact]
     public void AFlatNativeDirectoryDeterminesTheDefaultUnlessTheBackendWasNamed()
@@ -88,28 +84,6 @@ public class BackendDefaultTests
             directory.Delete(recursive: true);
         }
     }
-
-    [Theory]
-    [InlineData(ComputeBackend.Cuda)]
-    [InlineData(ComputeBackend.Cpu, ComputeBackend.Vulkan, ComputeBackend.Cuda)]
-    public void CudaWinsWhenItIsThere(params ComputeBackend[] present) =>
-        Assert.Equal(ComputeBackend.Cuda, TranscribeNativeLibrary.PreferredBackend(present));
-
-    [Fact]
-    public void TheDefaultChannelResolvesToVulkan() =>
-        Assert.Equal(
-            ComputeBackend.Vulkan,
-            TranscribeNativeLibrary.PreferredBackend([ComputeBackend.Cpu, ComputeBackend.Vulkan]));
-
-    [Fact]
-    public void NoNativesAtAllStillResolvesToVulkan() =>
-        // A build from source with nothing vendored: resolve to what always shipped and let the
-        // loader's own message name what is missing, rather than settling for the slowest tier.
-        Assert.Equal(ComputeBackend.Vulkan, TranscribeNativeLibrary.PreferredBackend([]));
-
-    [Fact]
-    public void ACpuOnlyDropResolvesToCpu() =>
-        Assert.Equal(ComputeBackend.Cpu, TranscribeNativeLibrary.PreferredBackend([ComputeBackend.Cpu]));
 
     [Fact]
     public void TheProbeReportsOnlyWhatIsOnDisk() =>

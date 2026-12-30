@@ -258,10 +258,16 @@ public sealed class PythonSidecarTests
     {
         // The difference between a bug report and a hang. Nothing will ever answer, so every pending
         // request has to be told so — and told it with the child's own last words attached.
+        //
+        // stdout and stderr are read by two tasks, so the end of one can be noticed before the last
+        // of the other. Closing stdout first makes that order certain instead of a matter of load:
+        // a host that reports the death as soon as stdout ends has nothing to report here.
         var (fake, sidecar) = await FakeSidecarProcess.StartAsync(HelloOnly(
             new
             {
                 op = "label",
+                closeStdout = true,
+                delayMilliseconds = 200,
                 stderr = new[] { "Traceback (most recent call last):", "MemoryError" },
                 exit = 3,
             }));
@@ -271,42 +277,58 @@ public sealed class PythonSidecarTests
         var failure = await Assert.ThrowsAsync<PythonSidecarException>(() => sidecar.SendAsync("label", _ => { }));
 
         Assert.Contains("exited unexpectedly", failure.Message, StringComparison.Ordinal);
-
-        // The child's last words are read by an independent task, and nothing orders it against the
-        // stdout reader that composes the message above — so on a loaded machine the traceback can
-        // still be in flight when the exception is built. What is asserted is that the tail is kept
-        // and reaches the report, not that it wins a race: a test that demanded the latter would
-        // fail in CI for a reason that is not a defect.
-        var tail = await Eventually(() =>
-            sidecar.DescribeStandardError() is { } text && text.Contains("MemoryError", StringComparison.Ordinal)
-                ? text
-                : null);
-
-        Assert.Contains("Traceback (most recent call last):", tail, StringComparison.Ordinal);
+        Assert.Contains("Traceback (most recent call last):", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("MemoryError", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task TheTailOfTheChildsStandardErrorIsKeptForTheMessageThatReportsItsDeath()
     {
-        var (fake, sidecar) = await FakeSidecarProcess.StartAsync(new
+        // The channel closes and stderr never does, which is what a process the child started and
+        // left behind looks like from here. The message carries what was said, and waiting for more
+        // of it has a limit: without one this request, and every one after it, would hang.
+        using var fake = FakeSidecarProcess.Scripted(new
         {
             stderr = new[] { "onnxruntime: falling back", "and then this" },
-            rules = new[] { new { op = "hello", emit = new[] { FakeSidecarProcess.Handshake } } },
+            rules = new object[]
+            {
+                new { op = "hello", emit = new[] { FakeSidecarProcess.Handshake } },
+                new { op = "label", closeStdout = true },
+            },
         });
-        using var staged = fake;
-        await using var child = sidecar;
+        await using var sidecar = new PythonSidecar(fake.Resolution) { LastWordsLimit = TimeSpan.FromMilliseconds(500) };
+        await sidecar.StartAsync();
 
-        // The child writes its stderr before the handshake, but the reader is a separate task, so
-        // the lines can still be in flight. Waiting for the text is what the host itself does — it
-        // only ever reads this after the child has gone — and a poll here is not a race, it is the
-        // same wait with a bound on it.
-        var tail = await Eventually(() =>
-            sidecar.DescribeStandardError() is { } text && text.Contains("and then this", StringComparison.Ordinal)
-                ? text
-                : null);
+        // One request gets past the first check while the channel is open, and is still being built
+        // when the channel closes and the next request is told. The child goes on reading, so without
+        // a second check its write would succeed and nothing would ever answer it.
+        var building = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var told = new ManualResetEventSlim();
+        var late = Task.Run(() => sidecar.SendAsync("late", _ =>
+        {
+            building.SetResult();
+            told.Wait(TimeSpan.FromSeconds(30));
+        }));
 
-        Assert.Contains("Last output from the Python engines", tail, StringComparison.Ordinal);
-        Assert.Contains("onnxruntime: falling back", tail, StringComparison.Ordinal);
+        PythonSidecarException failure;
+        try
+        {
+            await building.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            failure = await Assert.ThrowsAsync<PythonSidecarException>(
+                () => sidecar.SendAsync("label", _ => { }).WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            told.Set();
+        }
+
+        var refused = await Assert.ThrowsAsync<PythonSidecarException>(
+            () => late.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(failure.Message, refused.Message);
+        Assert.Contains("Last output from the Python engines", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("onnxruntime: falling back", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("and then this", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -317,7 +339,7 @@ public sealed class PythonSidecarTests
             {
                 op = "slow",
                 announce = new[] { """{"id":{id},"type":"progress","completed":1,"total":99}""" },
-                delayMilliseconds = 5000,
+                holdUntil = "cancelled",
                 emit = new[] { """{"id":{id},"type":"result"}""" },
             },
             new { op = "shutdown", stderr = new[] { "graceful shutdown" } },
@@ -334,10 +356,20 @@ public sealed class PythonSidecarTests
         var slow = sidecar.SendAsync(
             "slow", _ => { }, new SynchronousProgress(received), cancel.Token);
 
-        await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await cancel.CancelAsync();
+        try
+        {
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await cancel.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slow);
+            // Bounded, because the child stops holding on its own after thirty seconds: a cancel
+            // that only took effect once the reply was in would otherwise pass, late.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => slow.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            fake.Release("cancelled");
+        }
 
         // The half the name promises and the half that matters more. Cancelling unblocks this side;
         // it does not reach into the child, which finishes what it was doing and then reads the next
@@ -354,7 +386,7 @@ public sealed class PythonSidecarTests
     public async Task ACancelLandingMidWriteLeavesTheLineWholeAndTheChannelUsable()
     {
         // The test above cancels a request that is already on the wire; this one cancels a
-        // request still crossing it. A child asleep in a rule's delay is a child not reading its
+        // request still crossing it. A child held in the middle of a rule is not reading its
         // stdin, so the pipe behind it fills and a long enough line parks the writer part-way
         // through — which is the real shape of a cancel during translation, where the whole
         // segment travels in the line with every non-ASCII character escaped to six. Before the
@@ -365,12 +397,12 @@ public sealed class PythonSidecarTests
             new
             {
                 op = "nap",
+                awaitNext = true,
                 announce = new[] { """{"id":{id},"type":"progress","completed":1,"total":99}""" },
 
-                // Long enough that a stalled test process cannot see the child wake, drain the
-                // pipe and answer before the 200 ms token below fires; the bounded waits at the
-                // bottom keep the worst case a slow test, not a hung one.
-                delayMilliseconds = 5000,
+                // Held until the cancel below has landed, so that the child cannot drain the pipe
+                // and answer first however stalled the test process is.
+                holdUntil = "cancelled",
                 emit = new[] { """{"id":{id},"type":"result"}""" },
             },
             new { op = "wide", emit = new[] { """{"id":{id},"type":"result"}""" } },
@@ -378,22 +410,34 @@ public sealed class PythonSidecarTests
         using var staged = fake;
         await using var child = sidecar;
 
-        // Waited for, as above: the announce is the child saying it has the nap in hand — and,
-        // because announce comes before the delay, that it has now stopped reading.
-        var napping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var nap = sidecar.SendAsync("nap", _ => { }, new SynchronousProgress(napping));
-        await napping.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // The announce is the child saying that the start of the next line has reached it, and that
+        // it has now stopped reading.
+        var crossing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nap = sidecar.SendAsync("nap", _ => { }, new SynchronousProgress(crossing));
 
-        // Megabytes against a pipe of kilobytes: the write is parked mid-line when the token
-        // fires, and the caller comes back at once rather than waiting out the child's sleep —
-        // the line itself finishes later, whole, once the child wakes and drains the pipe.
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        // Megabytes against a pipe of kilobytes: the write is parked mid-line when the cancel
+        // lands, and the caller comes back at once rather than waiting for the child — the line
+        // itself finishes later, whole, once the child is let go and drains the pipe.
+        using var cancel = new CancellationTokenSource();
         var wide = sidecar.SendAsync(
             "wide",
             writer => writer.WriteString("payload", new string('x', 4 * 1024 * 1024)),
             null,
             cancel.Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wide);
+        try
+        {
+            await crossing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await cancel.CancelAsync();
+
+            // Bounded, because the child stops holding on its own after thirty seconds: a caller
+            // made to wait for its whole line would otherwise still see its cancel, late.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => wide.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            fake.Release("cancelled");
+        }
 
         // The bounded waits are the regression check: a torn line makes the child silent for
         // every request after it, and silence here should be a failed test, not a hung one.
@@ -667,21 +711,5 @@ public sealed class PythonSidecarTests
 
             _first?.TrySetResult();
         }
-    }
-
-    private static async Task<T> Eventually<T>(Func<T?> read, int milliseconds = 5000) where T : class
-    {
-        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (read() is { } value)
-            {
-                return value;
-            }
-
-            await Task.Delay(10);
-        }
-
-        throw new TimeoutException($"Nothing arrived within {milliseconds} ms.");
     }
 }

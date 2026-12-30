@@ -53,13 +53,10 @@ engine.
 
 *Exit:* `dotnet test` green on Linux with no weights present.
 
-**Status:** met. The current Release suite has 2616 tests. In the offline Linux run,
-2602 passed and 14 skipped. The Windows CI expectation is 2592 passed, 24 skipped.
-That estimate counts each theory case in the release workflow's build before vendoring, with no
-opt-in model or fixture paths set.
-The last observed Windows run recorded 2377 passed, 12 skipped before these changes. The suite
-exercises platform-specific file locking, links and Media Foundation. Other figures below reflect
-historical runs.
+**Status:** met. The suite exercises platform-specific file locking, links and Media Foundation.
+[Linux CI](https://github.com/jkkma/uindosill/actions/workflows/ci.yml) and the
+[Windows release workflow](https://github.com/jkkma/uindosill/actions/workflows/release.yml)
+summarize the TRX results for each run. A previous Windows run recorded 2377 passed and 12 skipped.
 
 **Tests that need an artefact are opt-in.** Earlier tests ran whenever they found an artefact in the
 expected location, so the results depended on what happened to be installed. Pass the FLEURS
@@ -103,7 +100,7 @@ converter the speaker measurement is scored with.
 
 *Exit:* usable on its own; `bench` reproduces Phase 0.
 
-**Status:** The suite includes 291 CLI tests. The end-to-end tests use a fake recogniser.
+**Status:** The end-to-end CLI tests use a fake recogniser.
 `bench` sweeps batch size and reports the default CPU thread count. `transcribe --threads`
 sets the session thread count for Cohere Transcribe 2.
 

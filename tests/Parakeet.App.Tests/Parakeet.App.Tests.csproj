@@ -1,5 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- Not the runtime's defaults and not what the app ships with: these two reach this test host
+       only, for speed. The UI tests all share one thread, and a run of seconds does not earn back
+       profiling methods in order to recompile them, or collecting garbage on a background
+       thread. No test depends on either: the suite passes without them, only more slowly. -->
+  <PropertyGroup>
+    <TieredPGO>false</TieredPGO>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Avalonia.Headless" />
     <!-- Avalonia.Headless.XUnit 12.x requires xUnit v3, which is what this repository uses. -->

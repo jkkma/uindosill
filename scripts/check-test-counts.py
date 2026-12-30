@@ -1,33 +1,17 @@
 #!/usr/bin/env python3
-"""Hold the test counts written into the documentation against the counts the suite reports.
+"""Validate and summarize the suite's TRX results.
 
-Compare current README and phase status counts to the whole suite and the CLI assembly.
-On Linux, check the documented Linux result. On Windows, check the distinct Windows CI
-expectation. Missing or duplicate current claims fail the guard.
-
-Dated milestone records in PHASES and UNPROVEN describe runs at earlier revisions. They
-keep those results even as the current suite grows.
-
-Reads the TRX files `dotnet test --logger trx` leaves under `tests/*/TestResults/`, and runs the
-suite itself if none are there — or if the ones there are older than the assemblies they would be
-counted as, which is the same situation wearing a green tick. Pass --no-run to fail instead, which
-is what CI does: the workflow has already run the tests by this point, and a silent re-run would
-hide a reordered job.
-
-Only a directory whose project still exists is counted — `tests/<Project>/TestResults/` beside a
-`tests/<Project>/*.csproj`. Retiring a project moves the sources to `attic/` and leaves its
-gitignored `bin/`, `obj/` and `TestResults/` behind in the working copy, where the leftover TRX and
-the leftover DLL are perfectly consistent with each other and sail through the staleness guard
-above. Pass --self-check to exercise that rule against a synthetic tree.
+Read the newest report in `tests/<Project>/TestResults/` for each live test project. If reports
+are absent or older than their assemblies, run the Release suite to produce them. CI passes
+--no-run after running the whole solution without a filter. TRX describes the tests selected
+for execution and cannot establish which other tests were discoverable. Pass --self-check to
+exercise result discovery and staleness checks against a synthetic tree.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -39,32 +23,9 @@ TRX_GLOB = "tests/*/TestResults/*.trx"
 PROJECT_GLOB = "tests/*/*.csproj"
 TRX_NS = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
 
-# Each claim names its file, optional level-two heading prefix, and the TRX counters captured.
-README = "README.md"
-PHASES = "docs/PHASES.md"
-CORE = "Phase 1 — core"
-CLI = "Phase 3 — CLI"
-CLAIMS = (
-    (README, None, r"(?m)^\| \*\*Current source: (\d+) tests\*\* \|", ("total",)),
-    (PHASES, CORE, r"The current Release suite has (\d+) tests\.", ("total",)),
-    (PHASES, CLI, r"The suite includes (\d+) CLI tests\.", ("Parakeet.Cli.Tests",)),
-)
-PASS_SKIP = ("passed", "skipped")
-LINUX_PASS_SKIP = (
-    (README, None, r"(?m)^\| \*\*Current source:[^\n]*? (\d+) passed and (\d+) skipped on Linux", PASS_SKIP),
-    (PHASES, CORE, r"In the offline Linux run,\s+(\d+) passed and (\d+) skipped\.", PASS_SKIP),
-)
-WINDOWS_PASS_SKIP = (
-    (PHASES, CORE, r"The Windows CI expectation is (\d+) passed,\s+(\d+) skipped\.", PASS_SKIP),
-)
-
 
 def project_dirs(root: Path = ROOT) -> set[Path]:
-    """The test projects that still exist: the directories under `tests/` holding a `*.csproj`.
-
-    This is the same set the `missing` check uses, and it is deliberately the same set: a project
-    counts if and only if it is one the solution can build.
-    """
+    """Find the live test project directories under `tests/`."""
     return {csproj.parent for csproj in root.glob(PROJECT_GLOB)}
 
 
@@ -132,7 +93,7 @@ def stale_trx(files: list[Path]) -> list[tuple[str, Path]]:
 
 
 def run_suite() -> None:
-    print("No TRX files found; running the suite to produce them.", flush=True)
+    print("TRX results are missing or stale. Running the Release suite.", flush=True)
     subprocess.run(
         [
             "dotnet", "test", "Uindosill.slnx",
@@ -150,15 +111,47 @@ def read_counters(files: list[Path]) -> tuple[dict[str, int], dict[str, int]]:
     per_project: dict[str, int] = {}
 
     for path in files:
-        counters = ET.parse(path).getroot().find(f"{TRX_NS}ResultSummary/{TRX_NS}Counters")
-        if counters is None:
-            sys.exit(f"error: {path} has no <Counters> element; is it a TRX file?")
+        try:
+            run = ET.parse(path).getroot()
+        except (ET.ParseError, OSError) as error:
+            raise ValueError(f"Cannot read TRX file {path}. {error}") from error
 
-        total = int(counters.get("total", 0))
-        executed = int(counters.get("executed", 0))
+        if run.tag != f"{TRX_NS}TestRun":
+            raise ValueError(f"{path} has no TRX <TestRun> root.")
+        summary = run.find(f"{TRX_NS}ResultSummary")
+        if summary is None:
+            raise ValueError(f"{path} has no TRX <ResultSummary> element.")
+        counters = summary.find(f"{TRX_NS}Counters")
+        if counters is None:
+            raise ValueError(f"{path} has no TRX <Counters> element.")
+
+        try:
+            total, executed, passed, failed = (
+                int(counters.attrib[name]) for name in ("total", "executed", "passed", "failed")
+            )
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"{path} has missing or invalid TRX counters. {error}") from error
+        if total == 0:
+            raise ValueError(f"{path} reports zero tests.")
+        if not 0 <= executed <= total or min(passed, failed) < 0 or passed + failed != executed:
+            raise ValueError(f"{path} has inconsistent TRX counters.")
+
+        results = run.find(f"{TRX_NS}Results")
+        # The solution's xUnit reports have one flat result per test. Other TRX reporters may
+        # include containers with nested data rows, which a count of top-level results cannot check.
+        if results is not None and len(results) != total and all(
+            row.tag == f"{TRX_NS}UnitTestResult" and row.find(f"{TRX_NS}InnerResults") is None
+            for row in results
+        ):
+            raise ValueError(f"{path} reports {total} tests and contains {len(results)} individual results.")
+
+        outcome = summary.get("outcome")
+        if outcome not in ("Completed", "Passed") and not (outcome == "Failed" and failed):
+            raise ValueError(f"{path} reports an unsuccessful TRX outcome ({outcome!r}).")
+
         totals["total"] += total
-        totals["passed"] += int(counters.get("passed", 0))
-        totals["failed"] += int(counters.get("failed", 0))
+        totals["passed"] += passed
+        totals["failed"] += failed
         # Skips are total-minus-executed rather than the notExecuted attribute, which xUnit's
         # dynamic skips (Assert.SkipUnless) leave at zero while still not executing the test.
         totals["skipped"] += total - executed
@@ -167,10 +160,6 @@ def read_counters(files: list[Path]) -> tuple[dict[str, int], dict[str, int]]:
         per_project[path.parent.parent.name] = total
 
     return totals, per_project
-
-
-def line_of(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
 
 
 def _fake_trx(path: Path, *, total: int, executed: int, mtime: float) -> None:
@@ -196,13 +185,10 @@ def _fake_dll(path: Path, *, mtime: float) -> None:
 
 
 def self_check() -> int:
-    """Check result discovery and documented counts against a synthetic tree.
+    """Check TRX discovery and counters against a synthetic tree.
 
-    Every failure this script guards against needs a working copy in a specific state — a retired
-    project's leftovers, a results file older than its assembly — and a checkout is in exactly one
-    state at a time. So the states are built here instead: a live project with two results files of
-    different ages, and beside it the gitignored remains of a retired one, consistent with
-    themselves and belonging to nothing.
+    Exercise a live project with two reports of different ages alongside a retired project's
+    leftover report and build. Rebuild the assemblies to exercise staleness.
 
     It touches nothing outside a temporary directory and needs no toolchain, which is what makes it
     cheap enough for CI to run beside the real check.
@@ -247,49 +233,6 @@ def self_check() -> int:
         expect("skipped is total minus executed", totals["skipped"] == 1)
         expect("the orphan contributes no per-assembly line", per_project == {"Live.Tests": 7})
 
-        (root / "docs").mkdir()
-        phases = root / "docs/PHASES.md"
-        live_readme = "| **Current source: 7 tests** | 6 passed and 1 skipped on Linux. |"
-        historical = ("## The honest summary\nOn 2026-08-25, 900 tests ran, with 895 passed and 5 skipped.\n"
-                      "At the time the suite included 100 CLI tests. Windows run recorded 894 passed, 6 skipped.\n")
-        current = (
-            "## Phase 1 — core — **DONE**\n"
-            "The current Release suite has 7 tests. In the offline Linux run,\n6 passed and 1 skipped. "
-            "The Windows CI expectation is 7 passed, 0 skipped.\n"
-            "## Phase 3 — CLI — **DONE**\nThe suite includes 3 CLI tests.\n"
-        )
-        phases.write_text(current + historical, encoding="utf-8")
-        expected = {**totals, "Parakeet.Cli.Tests": 3}
-        readme = root / "README.md"
-        for text, status in [
-            (live_readme, 0),
-            (live_readme.replace("7 tests", "6 tests"), 1),
-            (live_readme.replace("6 passed", "5 passed"), 1),
-            ("no count", 1),
-        ]:
-            readme.write_text(text, encoding="utf-8")
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                result = check_claims(root, expected, windows=False)
-            expect(
-                f"README.md with '{text}' is {'accepted' if status == 0 else 'rejected'}",
-                result == status and "README.md" in output.getvalue(),
-            )
-
-        readme.write_text(live_readme, encoding="utf-8")
-        windows_expected = {**expected, "passed": 7, "skipped": 0}
-        with contextlib.redirect_stdout(io.StringIO()):
-            expect("Windows checks its own pass and skip expectation", check_claims(root, windows_expected, windows=True) == 0)
-            expect("Windows rejects Linux counts", check_claims(root, expected, windows=True) == 1)
-            expect("Linux rejects Windows counts", check_claims(root, windows_expected, windows=False) == 1)
-            phases.write_text(current.replace("The Windows CI expectation is 7 passed, 0 skipped.", "") + historical, encoding="utf-8")
-            expect("Windows requires its own current expectation", check_claims(root, windows_expected, windows=True) == 1)
-            phases.write_text(current.replace("Phase 3 — CLI", "Unrelated section") + historical, encoding="utf-8")
-            expect("A historical CLI count cannot replace a removed current status section", check_claims(root, expected, windows=False) == 1)
-            phases.write_text(current.replace("The suite includes 3 CLI tests.", "The suite includes 2 CLI tests.") + historical, encoding="utf-8")
-            expect("A stale current CLI count fails even with archival figures present", check_claims(root, expected, windows=False) == 1)
-            phases.write_text(current.replace("The suite includes 3 CLI tests.", "The suite includes 3 CLI tests. The suite includes 4 CLI tests.") + historical, encoding="utf-8")
-            expect("Two competing claims in the same live section fail", check_claims(root, expected, windows=False) == 1)
-
         expect("results newer than their assembly are not stale", stale_trx(files) == [])
 
         # The live assembly is rebuilt: the guard from 7abad16 must still fire.
@@ -326,25 +269,28 @@ def main() -> int:
     parser.add_argument(
         "--no-run",
         action="store_true",
-        help="fail if no TRX files exist rather than running the suite to produce them",
+        help="validate existing TRX files without running the suite",
     )
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="check TRX discovery and documented counts against a synthetic tree and exit",
+        help="check TRX discovery and counters against a synthetic tree and exit",
     )
     args = parser.parse_args()
 
     if args.self_check:
         return self_check()
 
+    projects = project_dirs()
     files, orphans = find_trx()
     stale = stale_trx(files)
 
-    # Missing and stale are the same situation — there are no results for the code as it stands —
-    # so they get the same treatment: run the suite, unless the caller said not to.
-    if (not files or stale) and not args.no_run:
-        run_suite()
+    if projects and not args.no_run and (len(files) < len(projects) or stale):
+        try:
+            run_suite()
+        except subprocess.CalledProcessError as error:
+            print(f"::error::The Release suite exited with status {error.returncode}.")
+            return 1
         files, orphans = find_trx()
         stale = stale_trx(files)
 
@@ -352,8 +298,11 @@ def main() -> int:
     # and this is the only place that looks at them.
     if orphans:
         listed = ", ".join(str(d.relative_to(ROOT)).replace("\\", "/") for d in orphans)
-        print(f"note: not counting {listed} — no *.csproj beside them, so they are a retired "
-              f"project's leftovers rather than results.")
+        print(f"note: ignoring orphaned test results in {listed} (no *.csproj beside them).")
+
+    if not projects:
+        print(f"::error::No test projects found under {PROJECT_GLOB}.")
+        return 1
 
     if not files:
         print(f"::error::No TRX files under {TRX_GLOB}. Run the suite with --logger trx first.")
@@ -371,85 +320,34 @@ def main() -> int:
         )
         return 1
 
-    totals, per_project = read_counters(files)
-
-    # A project whose results are missing makes every total here too low, and the documents would
-    # be blamed for it. Fail on the real cause instead: this is a partial run, not a stale number.
-    missing = sorted({d.name for d in project_dirs()} - per_project.keys())
+    reported = {path.parent.parent for path in files}
+    missing = sorted(project.name for project in projects - reported)
     if missing:
-        print(
-            f"::error::No test results for {', '.join(missing)}. That is a partial run rather "
-            f"than a stale document — run the whole suite before checking the counts."
-        )
+        print(f"::error::No test results for {', '.join(missing)}. Run the whole suite with --logger trx.")
         return 1
 
-    print(
+    try:
+        totals, per_project = read_counters(files)
+    except ValueError as error:
+        print(f"::error::{error}")
+        return 1
+
+    report = (
         f"{totals['total']} tests: {totals['passed']} passed, {totals['skipped']} skipped, "
-        f"{totals['failed']} failed, across {len(files)} assemblies"
+        f"{totals['failed']} failed, across {len(files)} assemblies."
     )
+    print(report)
     for name, count in sorted(per_project.items()):
         print(f"  {count:>5}  {name}")
-    print()
 
-    return check_claims(ROOT, {**totals, **per_project}, windows=os.name == "nt")
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary_path).open("a", encoding="utf-8") as summary:
+            summary.write(f"### Test results\n\n{report}\n\n")
 
-
-def check_claims(root: Path, expected: dict[str, int], *, windows: bool) -> int:
-    annotate = os.environ.get("GITHUB_ACTIONS") == "true"
-    failures = 0
-    pass_skip = WINDOWS_PASS_SKIP if windows else LINUX_PASS_SKIP
-
-    for relative, heading, pattern, counters in (*CLAIMS, *pass_skip):
-        text = (root / relative).read_text(encoding="utf-8")
-        scope, offset = text, 0
-        if heading is not None:
-            headings = list(re.finditer(
-                rf"^## {re.escape(heading)}(?= —|$)[^\n]*\n(.*?)(?=^## |\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            ))
-            if len(headings) != 1:
-                failures += 1
-                message = f"{relative} requires one current section for {heading}, found {len(headings)}."
-                print(f"::error file={relative}::{message}" if annotate else f"FAIL  {message}")
-                continue
-            scope, offset = headings[0].group(1), headings[0].start(1)
-
-        matches = list(re.finditer(pattern, scope))
-        if len(matches) != 1:
-            failures += 1
-            message = f"{relative} requires one current claim matching /{pattern}/, found {len(matches)}."
-            print(f"::error file={relative}::{message}" if annotate else f"FAIL  {message}")
-            continue
-
-        match = matches[0]
-        line = line_of(text, offset + match.start())
-        claimed = [int(group) for group in match.groups()]
-        want = [expected[counter] for counter in counters]
-        phrase = " ".join(match.group(0).split())
-
-        if claimed == want:
-            print(f"  ok    {relative}:{line}  \"{phrase}\"")
-            continue
-
-        failures += 1
-        detail = ", ".join(
-            f"{counter} is {right}, document says {left}"
-            for counter, left, right in zip(counters, claimed, want)
-            if left != right
-        )
-        message = f"\"{phrase}\" is out of date: {detail}."
-        print(
-            f"::error file={relative},line={line}::{message}"
-            if annotate
-            else f"  FAIL  {relative}:{line}  {message}"
-        )
-
-    if failures:
-        print(f"\n{failures} stale test count(s). Update the documents to the numbers above.")
+    if totals["failed"]:
+        print("::error::The TRX results contain failed tests.")
         return 1
 
-    print("\nEvery documented test count matches the suite.")
     return 0
 
 

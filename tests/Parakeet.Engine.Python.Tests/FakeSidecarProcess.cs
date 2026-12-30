@@ -74,6 +74,9 @@ internal sealed class FakeSidecarProcess : IDisposable
         return new FakeSidecarProcess(directory);
     }
 
+    /// <summary>Lets go of a rule that is holding until <paramref name="signal"/>.</summary>
+    public void Release(string signal) => File.Create(Path.Combine(_directory, signal)).Dispose();
+
     /// <summary>
     /// The resolution to hand a <see cref="PythonSidecar"/>.
     /// </summary>

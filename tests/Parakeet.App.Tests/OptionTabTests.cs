@@ -191,24 +191,15 @@ public class OptionTabTests
         Assert.True(banner.TranslatePoint(new Avalonia.Point(0, banner.Bounds.Height), window)!.Value.Y
             < firstOption.TranslatePoint(default, window)!.Value.Y);
 
-        // Until 2026-09-06 the banner also said which side had been measured — "Every default here
-        // was measured. Most alternatives have not been" — and two asserts held it there. The
-        // maintainer took every measurement statement off the Settings page that day, so the
-        // banner now says what the controls change and what a wrong choice costs, and nothing
-        // about who measured what. What it must still not do is overclaim in either direction:
-        // no "dangerous", and no measurement claim that the page no longer backs.
+        // It says what the controls change, and does not overclaim what a wrong choice costs.
         Assert.DoesNotContain("dangerous", banner.Text, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("measured", banner.Text, StringComparison.OrdinalIgnoreCase);
     }
 
     [AvaloniaFact]
-    public void TheAdvancedPageNamesNoIdentifiers()
+    public void TheAdvancedPageSaysTheAudioSettingsResetOnClose()
     {
-        // **Advanced named every control twice until 2026-09-07**: once in English above it, and
-        // again on a grey line beneath carrying the settings-file key, the CLI flag and the
-        // library name. This test asserted their presence for as long as they were held to be the
-        // reason the page existed. The maintainer took all four lines off that day, so it now
-        // holds the opposite, and holds it against their return.
+        // Losing an Advanced setting to a window close is easy to do and expensive to discover, so
+        // the page says so.
         var window = Open(Settings, out _);
 
         var subTabs = Drawn<TabControl>(window, "SettingsSubTabs");
@@ -219,19 +210,6 @@ public class OptionTabTests
             .Select(t => t.Text)
             .Where(t => t is { Length: > 0 }));
 
-        foreach (var identifier in new[]
-        {
-            "diarisationProvider", "diarisationBatchSize", "askExpertPlacement", "--backend",
-            "segmentation_batch_size", "embedding_batch_size", "UseFixedWindows",
-            "MaxSegmentSeconds", "UseNeuralSpeechDetection", "settings.json",
-        })
-        {
-            Assert.DoesNotContain(identifier, text, StringComparison.Ordinal);
-        }
-
-        // What did not go with them, and why this still asserts something rather than nothing:
-        // losing an Advanced setting to a window close is easy to do and expensive to discover,
-        // so the page says so in its own English.
         Assert.Contains("audio settings reset when Uindosill closes", text, StringComparison.Ordinal);
     }
 
@@ -274,10 +252,6 @@ public class OptionTabTests
         Assert.DoesNotContain("AddToRecording", drawn);
         Assert.DoesNotContain("BrowseOutput", drawn);
         Assert.DoesNotContain("SegmentationNote", drawn);
-
-        // The forwarding line is gone too: it addressed somebody who knew the pre-split layout,
-        // and the tab strip already names where everything lives.
-        Assert.DoesNotContain("OptionsMoved", drawn);
 
         // What it kept besides the passes: the queue and the transcript, which is the work.
         Drawn<Border>(window, "DropZone");

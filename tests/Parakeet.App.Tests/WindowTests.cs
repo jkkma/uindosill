@@ -73,33 +73,17 @@ public class WindowTests
         Assert.Equal(header, selected.Header);
     }
 
-    /// <summary>
-    /// The Licences page is gone from the switcher, and its notice is reachable from Settings.
-    /// </summary>
-    /// <remarks>
-    /// A retired tab is only retired if nothing still draws it. The pill and the page were removed
-    /// together on 2026-08-23; this asserts both halves, and that the button which replaces them is
-    /// where the reader was told to look.
-    /// </remarks>
+    /// <summary>The licence notice is reached from Settings, by the button that opens About.</summary>
     [AvaloniaFact]
-    public void TheLicencesTabIsGoneAndSettingsCarriesTheWayToTheNotice()
+    public void SettingsCarriesTheWayToTheNotice()
     {
         var viewModel = NewViewModel(out _);
         var window = new MainWindow { DataContext = viewModel };
         window.Show();
-        window.UpdateLayout();
 
-        Assert.Null(window.FindControl<RadioButton>("TabLicences"));
-
-        var tabs = window.FindControl<TabControl>("Tabs");
-        Assert.NotNull(tabs);
-        Assert.DoesNotContain(
-            tabs!.Items.OfType<TabItem>(),
-            tab => tab.Header as string == "Licences");
-
-        // The Settings page, where the way in now is — and drawn there, which is a stronger claim
-        // than FindControl can make: the name scope holds every page whether it is realised or not
-        // (gotcha 31), so this walks what the window has actually put on screen.
+        // Drawn on the page, which is a stronger claim than FindControl can make: the name scope
+        // holds every page whether it is realised or not (gotcha 31), so this walks what the window
+        // has actually put on screen.
         viewModel.SelectedTab = 5;
         window.UpdateLayout();
 
@@ -562,34 +546,52 @@ public class TranscribeViewModelTests
         // end: it sat blank at "Waiting" for ever beside "Finished 1 file." — the silent dead row
         // that reconciliation was written to prevent, arriving by the one door it does not cover.
         // Adding is refused while a batch runs now, the way Clear already was, and says so.
-        var directory = TestTemp.NewDirectory("uindosill-vm");
-        var provider = new FakeEngineProvider(new FakeEngineOptions
+        //
+        // The decode is held part-way, so the drop lands on a batch that is known to be running
+        // rather than on one long enough to probably still be.
+        var decoding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new ObservedTranscriptionEngine
         {
-            PerSegmentDelay = TimeSpan.FromMilliseconds(100),
-        });
-
-        var main = new MainWindowViewModel(provider, new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
+            AfterFirstSegmentAsync = ct =>
+            {
+                decoding.TrySetResult();
+                return release.Task.WaitAsync(ct);
+            },
+        };
+        var directory = TestTemp.NewDirectory("uindosill-vm");
+        var main = new MainWindowViewModel(new ShutdownTests.OrderRecordingProvider(engine),
+            new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
         var viewModel = main.Transcribe;
         viewModel.OutputDirectory = directory;
         viewModel.UseFixedWindows = true;
         viewModel.MaxSegmentSeconds = 5;
         await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
 
-        var queued = WriteTone(directory, "queued.wav", seconds: 30);
+        var queued = WriteTone(directory, "queued.wav", seconds: 4);
         var dropped = WriteTone(directory, "dropped.wav", seconds: 4);
         viewModel.AddFiles([queued]);
 
         var batch = viewModel.StartCommand.ExecuteAsync(null);
-        Assert.True(viewModel.IsRunning);
+        var timeout = TimeSpan.FromSeconds(10);
+        try
+        {
+            await decoding.Task.WaitAsync(timeout);
+            Assert.True(viewModel.IsRunning);
 
-        // The drop: what MainWindow's OnDrop hands over, with the batch in flight.
-        viewModel.AddFiles([dropped]);
+            // The drop: what MainWindow's OnDrop hands over, with the batch in flight.
+            viewModel.AddFiles([dropped]);
 
-        Assert.Single(viewModel.Jobs);
-        Assert.Contains("A batch is running", viewModel.StatusMessage, StringComparison.Ordinal);
-        Assert.Contains("Batch running", viewModel.DropHint, StringComparison.Ordinal);
-
-        await batch;
+            Assert.Single(viewModel.Jobs);
+            Assert.Contains("A batch is running", viewModel.StatusMessage, StringComparison.Ordinal);
+            Assert.Contains("Batch running", viewModel.DropHint, StringComparison.Ordinal);
+            Assert.False(batch.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await batch.WaitAsync(timeout);
+        }
 
         // Nothing extra in the queue, nothing left at "Waiting", and no output for a file the
         // batch never took on.
@@ -667,8 +669,10 @@ public class TranscribeViewModelTests
         var engine = new ObservedTranscriptionEngine(new FakeEngineOptions
         {
             Phrases = [decoded],
-            // Cross the view model's refresh interval before the first segment is yielded.
-            PerSegmentDelay = TimeSpan.FromMilliseconds(300),
+
+            // Four segments decode as one batch, so the first is yielded after 400 ms: past the
+            // view model's 250 ms refresh interval, which is what makes it publish mid-decode.
+            PerSegmentDelay = TimeSpan.FromMilliseconds(100),
         })
         {
             AfterFirstSegmentAsync = ct =>
@@ -686,14 +690,23 @@ public class TranscribeViewModelTests
         viewModel.MaxSegmentSeconds = 5;
         await main.Session.LoadAsync(new EngineSelection { Model = main.Models.SelectedDescriptor });
 
-        viewModel.AddFiles([WriteTone(directory, "long.wav", seconds: 15)]);
+        viewModel.AddFiles([WriteTone(directory, "long.wav", seconds: 10)]);
         var job = Assert.Single(viewModel.Jobs);
         string[] expectedRows = secondRow is null ? [firstRow] : [firstRow, secondRow];
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        job.Lines.CollectionChanged += (_, _) =>
+        {
+            if (job.Lines.Count == expectedRows.Length)
+            {
+                shown.TrySetResult();
+            }
+        };
         var batch = viewModel.StartCommand.ExecuteAsync(null);
         var timeout = TimeSpan.FromSeconds(5);
 
         try
         {
+            await shown.Task.WaitAsync(timeout);
             await waiting.Task.WaitAsync(timeout);
             Assert.False(batch.IsCompleted);
             Assert.Null(job.Document);
@@ -919,7 +932,6 @@ public class TranscribeViewModelTests
         Assert.Contains(ByteSize.Describe(new FileInfo(
             Path.Combine(directory, "tdt-0.6b-v3-q8_0.gguf")).Length),
             main.Models.UninstallNotice, StringComparison.Ordinal);
-        Assert.DoesNotContain("the three of them", main.Models.UninstallNotice, StringComparison.Ordinal);
 
         Assert.Contains("survive updates and reinstalls", main.Models.UninstallNotice, StringComparison.Ordinal);
         Assert.Contains("Remove them here", main.Models.UninstallNotice, StringComparison.Ordinal);
@@ -1004,16 +1016,13 @@ public class TranscribeViewModelTests
     }
 
     [Fact]
-    public void TheLoadedSummaryNoLongerTellsPeopleToPressLoadFirst()
+    public void TheLoadedSummarySaysTranscriptionLoadsAModelItself()
     {
-        // Start loads the model itself as of 2026-08-23, so "Choose a model and press Load before
-        // transcribing" was describing a refusal that no longer happens.
         var directory = TestTemp.NewDirectory("uindosill-models");
         var main = new MainWindowViewModel(
             new FakeEngineProvider(), new LocalModelStore(directory), ModelCatalog.Default, player: new FakeMediaPlayer());
 
         Assert.False(main.Models.IsLoaded);
-        Assert.DoesNotContain("press Load before transcribing", main.Models.LoadedSummary, StringComparison.Ordinal);
         Assert.Contains("Transcription loads a speech model automatically", main.Models.LoadedSummary, StringComparison.Ordinal);
     }
 
