@@ -562,9 +562,11 @@ meant to touch a preview API.
 
 It reads the reports `dotnet test --logger trx` leaves under `tests/*/TestResults/` and rejects
 reports that predate their assembly. By default, missing or stale reports trigger a suite run.
-CI runs the full solution without a filter and passes `--no-run` to validate its reports. TRX
-records the selected tests. A successful filtered run can produce a consistent report for each
-project, so use the unfiltered command below when checking the whole suite.
+CI runs every project without a filter, in two legs: `Parakeet.App.Tests`, and the rest of the
+solution. Each passes `--no-run` with `--only` or `--except` to validate its own reports, and the two
+name the same project, so a new one lands in the second leg by default. TRX records the selected
+tests. A successful filtered run can produce a consistent report for each project, so use the
+unfiltered command below when checking the whole suite.
 
 On 2026-08-20 it reported **549 tests and 94 CLI tests** against documents claiming 637 and 125, from
 TRX left by an earlier run, and the suite had in fact just passed 637. Two minutes went into looking
@@ -596,7 +598,7 @@ That rule and the staleness rule are both exercised by `python3 scripts/check-te
 --self-check`, which builds a live project and a retired one's leftovers in a temporary directory
 and needs no toolchain. It exists because each failure needs the working copy in one particular
 shape and a checkout is only ever in one shape at a time, so the real tree can demonstrate neither.
-CI runs it beside the TRX results check.
+CI runs it in the `script-checks` job.
 
 ## 29. Scripted logits mean nothing in absolute terms, because the search takes a log-softmax first
 
