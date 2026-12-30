@@ -123,8 +123,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      # This is the only build and test that runs for a tag. ci.yml is `on: push: branches: ["**"]`,
-      # and a tag ref matches no branch pattern — so pushing v1.0.0 starts this workflow and nothing
+      # This is the only build and test that runs for a tag. ci.yml only handles pushes to master,
+      # pull requests and manual dispatches, so pushing v1.0.0 starts this workflow and nothing
       # else. The suite has usually run on Linux for the commit being tagged, but nothing enforces
       # that, and a tag pushed on its own would otherwise reach a release with no test run at all.
       # It is also the only place the suite runs on Windows. Keep it unfiltered so the TRX

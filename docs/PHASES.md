@@ -308,9 +308,10 @@ import table, which is Windows. `vpk` compresses deltas with zstd — bundled on
 in the 1.2.0 line produces patches `Update.exe` cannot apply (velopack/velopack#1008). And packing
 Windows releases on Linux does work — `vpk`'s `[win]` directive, which the script passes
 unconditionally — so nothing is being worked around. The Linux `build-and-test` and
-`publish-windows` jobs in `ci.yml` still run on every push, so the cross-publish constraint this
-repository is built on is still proved continuously; the release job is the one place that opts out
-of it, for reasons written down rather than assumed.
+`publish-windows` jobs in `ci.yml` run on pushes to `master`, on pull requests, and on manual
+dispatches. A pull request tests the merge ref. To test a feature branch head before opening a pull
+request, select the branch in **Actions → CI → Run workflow**. The release job runs on Windows for
+the packaging requirements above.
 
 The release carries both `Setup.exe`s, both full packages, the delta packages, both
 `releases.<channel>.json` feeds, and the CLI zip — decision 3, the installer is the desktop app

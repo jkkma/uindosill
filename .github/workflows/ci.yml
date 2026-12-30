@@ -2,13 +2,14 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [master]
   pull_request:
+  # To check a branch before opening a PR, select it in Actions → CI → Run workflow.
   workflow_dispatch:
 
-# Cancel superseded runs on feature branches and PRs without dropping pending master runs
-# (each master run gets a unique group via github.run_id so queued master pushes never cancel
-# one another), mixing push (branch head) with pull_request (merge ref), or colliding across forks.
+# Cancel superseded PR runs and manual runs on the same feature branch. Keep PR merge refs
+# separate from branch heads tested by manual runs. Each master run retains a unique group
+# so queued master pushes never cancel one another.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
