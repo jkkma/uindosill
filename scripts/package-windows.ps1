@@ -146,6 +146,22 @@ $companionDrops = @(
 function Write-Step([string] $Text) { Write-Host "`n== $Text" -ForegroundColor Cyan }
 function Write-Note([string] $Text) { Write-Host "   $Text" -ForegroundColor DarkGray }
 
+# Compiles all the installers at once. Each compile packs one solid stream with about two threads, so
+# both channels fit a four-processor runner. Output is kept apart per channel, and the first failure
+# stops the other compile.
+function Invoke-InstallerCompiler([string] $Compiler, [object[]] $Installers) {
+    $Installers | ForEach-Object -ThrottleLimit 2 -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $arguments = $_.arguments
+        $output = & $using:Compiler @arguments 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $_.path -PathType Leaf)) {
+            throw "Inno Setup did not produce an installer for channel '$($_.channel)':`n$output"
+        }
+        [pscustomobject]@{ channel = $_.channel; path = $_.path; output = $output.Trim(); seconds = $clock.Elapsed.TotalSeconds }
+    }
+}
+
 function Remove-StagedDirectory([string] $Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
 
@@ -342,6 +358,7 @@ $bundleStagingDir = Join-Path $bundleStagingRoot 'python'
 $bundleArchive = Join-Path $OutputDirectory 'python-bundle.zip'
 $bundleManifest = Join-Path $OutputDirectory 'python-bundle.json'
 $bundleAssembled = $false
+$installers = @()
 
 foreach ($channel in $Channels) {
     $backends = $backendsFor[$channel]
@@ -732,7 +749,6 @@ foreach ($channel in $Channels) {
     $payloadBytes = (Get-ChildItem -LiteralPath $publishDir -Recurse -File -Force |
             Measure-Object -Property Length -Sum).Sum
 
-    Write-Step "Packing '$channel' $Version"
     $installerBase = "$packId-$channel-Setup"
     $stagingDir = Join-Path $channelRoot 'installer'
     New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
@@ -742,7 +758,7 @@ foreach ($channel in $Channels) {
     }
 
     $compilerArgs = @(
-        '/Qp'
+        '/Q'
         "/O$stagingDir"
         "/F$installerBase"
         "/DPackageId=$packId"
@@ -756,21 +772,23 @@ foreach ($channel in $Channels) {
         "/DPayloadBytes=$([long] $payloadBytes)"
         $installerScript
     )
-    & $InnoSetupCompiler @compilerArgs
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedInstaller -PathType Leaf)) {
-        throw "Inno Setup did not produce an installer for channel '$channel'."
-    }
+    $installers += [pscustomobject]@{ channel = $channel; path = $stagedInstaller; arguments = $compilerArgs }
+}
 
-    $size = (Get-Item -LiteralPath $stagedInstaller).Length
+Write-Step "Packing $($installers.channel -join ' and ') $Version"
+foreach ($compiled in Invoke-InstallerCompiler $InnoSetupCompiler $installers) {
+    if ($compiled.output) { Write-Host $compiled.output }
+    $name = Split-Path -Leaf $compiled.path
+    $size = (Get-Item -LiteralPath $compiled.path).Length
     if ($size -eq 0 -or $size -ge 2GB) {
-        throw "$installerBase.exe is $size bytes. Release assets must be nonempty and under 2 GiB."
+        throw "$name is $size bytes. Release assets must be nonempty and under 2 GiB."
     }
-    $installerVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($stagedInstaller).ProductVersion.TrimEnd()
+    $installerVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($compiled.path).ProductVersion.TrimEnd()
     if ($installerVersion -cne $Version) {
-        throw "$installerBase.exe reports version '$installerVersion', but this package is $Version."
+        throw "$name reports version '$installerVersion', but this package is $Version."
     }
-    Move-Item -LiteralPath $stagedInstaller -Destination $releaseDir -Force
-    Write-Host ("     {0,-54} {1,13:N0} bytes" -f "$installerBase.exe", $size)
+    Move-Item -LiteralPath $compiled.path -Destination $releaseDir -Force
+    Write-Host ("     {0,-54} {1,13:N0} bytes in {2:N0} s" -f $name, $size, $compiled.seconds)
 }
 
 Write-Step 'Packing the bundled Python as its own download'
