@@ -379,6 +379,44 @@ Test-Case 'a damaged cached model is downloaded again' {
     Assert-That (-not (Test-Path -LiteralPath $cached)) 'A download that failed its check entered the cache.'
 }
 
+Test-Case 'both installers compile at once and one failure stops the other' {
+    . ([scriptblock]::Create((Get-FunctionText 'package-windows.ps1' 'Invoke-InstallerCompiler')))
+    $folder = Join-Path $root 'compile'
+    [void] [IO.Directory]::CreateDirectory($folder)
+    $compiler = Join-Path $folder 'compiler.ps1'
+    # Stands in for ISCC: each compile waits until the other one has started.
+    Write-Text $compiler @'
+param([string] $Channel, [string] $Other, [string] $Mode)
+Set-Content "$PSScriptRoot/$Channel.started" ''
+for ($i = 0; $i -lt 100 -and -not (Test-Path "$PSScriptRoot/$Other.started"); $i++) { Start-Sleep -Milliseconds 100 }
+if ($i -eq 100) { "$Channel ran alone"; exit 4 }
+if ($Mode -eq 'slow') { Start-Sleep -Seconds 30 }
+if ($Mode -ne 'missing') { Set-Content "$PSScriptRoot/$Channel.exe" $Channel }
+"$Channel warning"
+exit ($Mode -eq 'fail' ? 2 : 0)
+'@
+    function Invoke-Pair([string] $First, [string] $Second) {
+        Get-ChildItem -LiteralPath $folder -File | Where-Object Name -NE 'compiler.ps1' | Remove-Item
+        Invoke-InstallerCompiler (Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')) @(
+            foreach ($pair in @('win', 'win-cuda', $First), @('win-cuda', 'win', $Second)) {
+                [pscustomobject]@{ channel = $pair[0]; path = Join-Path $folder "$($pair[0]).exe"
+                    arguments = @('-NoProfile', '-NonInteractive', '-File', $compiler) + $pair }
+            })
+    }
+    $built = @(Invoke-Pair 'good' 'good' | Sort-Object channel)
+    Assert-That (($built.channel -join ',') -eq 'win,win-cuda') "Built: $($built.channel -join ',')."
+    Assert-That (($built.output -join ',') -eq 'win warning,win-cuda warning') 'The compiler output was mixed or lost.'
+    foreach ($item in $built) { Assert-That ((Read-Text $item.path).Trim() -eq $item.channel) 'A result names the wrong file.' }
+
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Assert-Throws "channel 'win'" { Invoke-Pair 'fail' 'slow' }
+    Assert-Throws "channel 'win-cuda'" { Invoke-Pair 'slow' 'missing' }
+    Assert-That ($clock.Elapsed.TotalSeconds -lt 25) 'A failed compile waited for the other one.'
+    # A stopped stand-in leaves its .NET debugger sockets behind.
+    Get-ChildItem -LiteralPath $temp | Remove-Item -Force
+    Assert-Throws 'absent' { Invoke-InstallerCompiler (Join-Path $folder 'absent') @([pscustomobject]@{ channel = 'win'; path = 'none'; arguments = @() }) }
+}
+
 # ---- vendor-llm-natives.ps1 ----
 Copy-Script 'vendor-download.ps1' | Out-Null
 $archives = Join-Path $root 'archives'
