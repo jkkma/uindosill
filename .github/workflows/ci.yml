@@ -22,8 +22,22 @@ jobs:
   # Everything in this repository builds and tests on Linux with no weights and no display.
   # That is a design constraint, not a convenience: a test that needs 670 MB of weights is a
   # test CI will never run.
+  #
+  # The desktop app's tests share one UI thread and take about as long as every other project's
+  # together, so they build and run in their own leg. `rest` is the solution without the app, not a
+  # list of projects: a project added to Uindosill.slnx is in it without anybody remembering to say so.
   build-and-test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: app
+            target: tests/Parakeet.App.Tests
+            projects: --only Parakeet.App.Tests
+          - suite: rest
+            target: rest.slnx
+            projects: --except Parakeet.App.Tests
     steps:
       - uses: actions/checkout@v7
 
@@ -31,28 +45,47 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Take the app out of the solution
+        if: matrix.suite == 'rest'
+        run: grep -v '/Parakeet\.App[./]' Uindosill.slnx > rest.slnx
+
       # Parakeet.Cli and Parakeet.App declare RuntimeIdentifiers for self-contained Windows/Linux
       # publishes. Clearing RuntimeIdentifiers here keeps Linux build-and-test from downloading and
       # unpacking unused win-x64, win-arm64 and linux-x64 self-contained runtime/host packs.
       - name: Restore
-        run: dotnet restore Uindosill.slnx -p:RuntimeIdentifiers=
+        run: dotnet restore ${{ matrix.target }} -p:RuntimeIdentifiers=
 
       # These short CI build hosts finish sooner with tiered PGO disabled.
       - name: Build
         env:
           DOTNET_TieredPGO: '0'
-        run: dotnet build Uindosill.slnx --configuration Release --no-restore -p:RuntimeIdentifiers=
+        run: dotnet build ${{ matrix.target }} --configuration Release --no-restore -p:RuntimeIdentifiers=
 
       - name: Test
-        run: dotnet test Uindosill.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx"
+        run: dotnet test ${{ matrix.target }} --configuration Release --no-build --logger "trx;LogFileName=results.trx"
 
-      # Keep the test step unfiltered. TRX only reports the tests the runner selected.
+      # Keep the test step unfiltered. TRX only reports the tests the runner selected. The two legs
+      # pass --only and --except with the same project, so between them no project goes unchecked.
       - name: Validate and summarize test results
-        run: python3 scripts/check-test-counts.py --no-run
+        run: python3 scripts/check-test-counts.py --no-run ${{ matrix.projects }}
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.suite }}
+          path: "**/TestResults/*.trx"
+          if-no-files-found: ignore
+
+  # Checks on the repository's own scripts. None of them needs the .NET toolchain or a build.
+  script-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
 
       # The states that script guards against each need a working copy in one specific shape — a
       # retired project's gitignored leftovers, a results file older than its assembly — and CI's
-      # workspace is clean, so the step above exercises neither. This builds both in a temporary
+      # workspace is clean, so the test legs exercise neither. This builds both in a temporary
       # directory. It needs no toolchain and takes under a second; a guard nobody tests is the
       # thing this repository keeps rediscovering.
       - name: Self-check TRX validation
@@ -72,14 +105,6 @@ jobs:
 
       - name: Release verification must check the full installer and CLI assets
         run: python3 scripts/check-release-assets.py --self-check
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results
-          path: "**/TestResults/*.trx"
-          if-no-files-found: ignore
 
   # The Windows executables cross-publish from Linux. This job exists to catch the failure the
   # brief warns about and this repository has already made once: a RuntimeIdentifier no longer

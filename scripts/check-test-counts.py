@@ -4,8 +4,10 @@
 Read the newest report in `tests/<Project>/TestResults/` for each live test project. If reports
 are absent or older than their assemblies, run the Release suite to produce them. CI passes
 --no-run after running the whole solution without a filter. TRX describes the tests selected
-for execution and cannot establish which other tests were discoverable. Pass --self-check to
-exercise result discovery and staleness checks against a synthetic tree.
+for execution and cannot establish which other tests were discoverable. CI splits the suite in two
+and passes --only and --except with the same project, so each leg answers for its own projects and
+none is left out. Pass --self-check to exercise result discovery, project selection and staleness
+checks against a synthetic tree.
 """
 
 from __future__ import annotations
@@ -27,6 +29,24 @@ TRX_NS = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
 def project_dirs(root: Path = ROOT) -> set[Path]:
     """Find the live test project directories under `tests/`."""
     return {csproj.parent for csproj in root.glob(PROJECT_GLOB)}
+
+
+def select_projects(
+    projects: set[Path], only: str | None = None, excluded: str | None = None
+) -> set[Path]:
+    """Narrow the live projects to one, or to all but one.
+
+    An unknown name is an error rather than an empty or a full selection: after a rename, the two
+    halves of a split suite would otherwise stop adding up to the whole.
+    """
+    name = only or excluded
+    if name is None:
+        return projects
+
+    named = {project for project in projects if project.name == name}
+    if not named:
+        raise ValueError(f"No test project is named {name}.")
+    return named if only else projects - named
 
 
 def find_trx(root: Path = ROOT) -> tuple[list[Path], list[Path]]:
@@ -235,6 +255,24 @@ def self_check() -> int:
 
         expect("results newer than their assembly are not stale", stale_trx(files) == [])
 
+        # Splitting the suite across CI legs is only sound while the two selections make a whole.
+        (root / "tests" / "Other.Tests").mkdir()
+        (root / "tests" / "Other.Tests" / "Other.Tests.csproj").write_text("<Project />\n", encoding="utf-8")
+        everything = project_dirs(root)
+        only = select_projects(everything, only="Live.Tests")
+        others = select_projects(everything, excluded="Live.Tests")
+        expect(
+            "--only and --except split the projects with no gap or overlap",
+            only == {live} and only | others == everything and not only & others,
+        )
+        for option in ("only", "excluded"):
+            try:
+                select_projects(everything, **{option: "Renamed.Tests"})
+                refused = False
+            except ValueError:
+                refused = True
+            expect(f"an unknown project is refused as {option}", refused)
+
         # The live assembly is rebuilt: the guard from 7abad16 must still fire.
         os.utime(live / "bin" / "Release" / "net10.0" / "Live.Tests.dll", (3000, 3000))
         expect(
@@ -276,13 +314,26 @@ def main() -> int:
         action="store_true",
         help="check TRX discovery and counters against a synthetic tree and exit",
     )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only", metavar="PROJECT", help="validate this test project alone")
+    selection.add_argument(
+        "--except", dest="excluded", metavar="PROJECT", help="validate every test project but this one"
+    )
     args = parser.parse_args()
 
     if args.self_check:
         return self_check()
+    if (args.only or args.excluded) and not args.no_run:
+        parser.error("--only and --except validate existing reports. Pass --no-run with them.")
 
-    projects = project_dirs()
+    try:
+        projects = select_projects(project_dirs(), args.only, args.excluded)
+    except ValueError as error:
+        print(f"::error::{error}")
+        return 1
+
     files, orphans = find_trx()
+    files = [path for path in files if path.parent.parent in projects]
     stale = stale_trx(files)
 
     if projects and not args.no_run and (len(files) < len(projects) or stale):
