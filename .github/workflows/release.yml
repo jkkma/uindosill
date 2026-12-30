@@ -497,6 +497,8 @@ jobs:
             packaging/releases/release-verification.json
           if-no-files-found: error
           retention-days: 7
+          # The installers and zips are already compressed; compressing them again saved 0.5%.
+          compression-level: 0
 
       # Always upload to a private draft, even when the requested action is publication.
       - name: Stage and verify the draft release
