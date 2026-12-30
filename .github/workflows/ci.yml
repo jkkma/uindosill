@@ -93,11 +93,25 @@ jobs:
   # docs/NATIVE-BINARIES.md, and fails if a pin it trusts is missing from that table. Only win-x64:
   # upstream publishes no win-arm64 asset, so that leg's artefact still carries no natives and
   # docs/NATIVE-BINARIES.md says so.
+  #
+  # The CLI and the app publish in separate legs because neither needs the other's output.
   publish-windows:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         rid: [win-x64, win-arm64]
+        project: [Cli, App]
+        include:
+          - project: Cli
+            executable: uindosill
+            output: cli
+          - project: App
+            executable: Uindosill
+            output: app
+    env:
+      PROJECT: src/Parakeet.${{ matrix.project }}
+      PUBLISH_DIR: out/${{ matrix.output }}-${{ matrix.rid }}
     steps:
       - uses: actions/checkout@v7
 
@@ -105,29 +119,22 @@ jobs:
         with:
           global-json-file: global.json
 
-      # Restore CLI and App together in one NuGet pass scoped to this leg's RID (skipping unused
-      # cross-RID runtime/host packs) while win-x64 vendors natives into native/ (disjoint from
-      # obj/ and NUGET_PACKAGES). Keep RuntimeIdentifiers override on restore only: passing it
-      # globally to dotnet publish breaks incremental republish of onnxruntime native DLLs.
-      - name: Restore publish graph and vendor win-x64 natives
+      # Restore only this leg's RID (skipping unused cross-RID runtime/host packs) while win-x64
+      # vendors natives into native/ (disjoint from obj/ and NUGET_PACKAGES). Keep the
+      # RuntimeIdentifiers override on restore only: passing it globally to dotnet publish breaks
+      # incremental republish of onnxruntime native DLLs.
+      - name: Restore the project and vendor win-x64 natives
         shell: bash
         run: |
           set -euo pipefail
-          slnx="$RUNNER_TEMP/publish-${{ matrix.rid }}.slnx"
           vendor_log="$RUNNER_TEMP/vendor-${{ matrix.rid }}.log"
-          cat > "$slnx" <<EOF
-          <Solution>
-            <Project Path="$PWD/src/Parakeet.Cli/Parakeet.Cli.csproj" />
-            <Project Path="$PWD/src/Parakeet.App/Parakeet.App.csproj" />
-          </Solution>
-          EOF
           vendor_pid=""
           if [ "${{ matrix.rid }}" = "win-x64" ]; then
             pwsh -NoProfile -File ./scripts/vendor-natives.ps1 > "$vendor_log" 2>&1 &
             vendor_pid=$!
           fi
           restore_status=0
-          dotnet restore "$slnx" \
+          dotnet restore "$PROJECT" \
             -p:RuntimeIdentifier="${{ matrix.rid }}" \
             -p:RuntimeIdentifiers="${{ matrix.rid }}" \
             -p:Configuration=Release || restore_status=$?
@@ -137,20 +144,14 @@ jobs:
             cat "$vendor_log"
             rm -f "$vendor_log"
           fi
-          rm -f "$slnx"
           if [ "$vendor_status" -ne 0 ] || [ "$restore_status" -ne 0 ]; then
             exit 1
           fi
 
-      - name: Publish CLI
+      - name: Publish
         env:
           DOTNET_TieredPGO: '0'
-        run: dotnet publish src/Parakeet.Cli --configuration Release -r ${{ matrix.rid }} -o out/cli-${{ matrix.rid }} --no-restore
-
-      - name: Publish desktop app
-        env:
-          DOTNET_TieredPGO: '0'
-        run: dotnet publish src/Parakeet.App --configuration Release -r ${{ matrix.rid }} -o out/app-${{ matrix.rid }} --no-restore
+        run: dotnet publish "$PROJECT" --configuration Release -r ${{ matrix.rid }} -o "$PUBLISH_DIR" --no-restore
 
       # Since single-file was turned on, neither hostfxr.dll nor a file count says anything: the
       # runtime is inside the executable and the publish is a few dozen files. The executable's own
@@ -160,27 +161,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for pair in "out/cli-${{ matrix.rid }}:uindosill" "out/app-${{ matrix.rid }}:Uindosill"; do
-            dir="${pair%%:*}"
-            stem="${pair##*:}"
-            exe="$dir/$stem"
-            [ -f "$exe.exe" ] && exe="$exe.exe"
+          exe="$PUBLISH_DIR/${{ matrix.executable }}.exe"
+          if [ ! -f "$exe" ]; then
+            echo "::error::$exe was not published."
+            exit 1
+          fi
 
-            if [ ! -f "$exe" ]; then
-              echo "::error::$dir has no $stem executable."
-              exit 1
-            fi
+          bytes=$(stat -c%s "$exe")
+          count=$(find "$PUBLISH_DIR" -type f | wc -l)
+          echo "$PUBLISH_DIR: $count files, $(( bytes / 1048576 )) MB executable"
 
-            bytes=$(stat -c%s "$exe")
-            count=$(find "$dir" -type f | wc -l)
-            echo "$dir: $count files, $(( bytes / 1048576 )) MB executable"
-
-            if [ "$bytes" -lt 52428800 ]; then
-              echo "::error::$exe is $bytes bytes — a framework-dependent build, which needs the exact .NET runtime on every machine."
-              echo "A RuntimeIdentifier does not imply SelfContained on .NET 8+. See Directory.Build.targets."
-              exit 1
-            fi
-          done
+          if [ "$bytes" -lt 52428800 ]; then
+            echo "::error::$exe is $bytes bytes — a framework-dependent build, which needs the exact .NET runtime on every machine."
+            echo "A RuntimeIdentifier does not imply SelfContained on .NET 8+. See Directory.Build.targets."
+            exit 1
+          fi
 
       # An unchanged single-file bundle can skip the step that discovers loose files.
       # A second publish must keep the native decoder, runtime libraries and notices.
@@ -189,13 +184,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for project in Cli App; do
-            dir="out/${project,,}-win-x64"
-            find "$dir" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/before.txt"
-            dotnet publish "src/Parakeet.$project" -c Release -r win-x64 -o "$dir" --no-restore
-            find "$dir" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/after.txt"
-            diff -u "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt"
-          done
+          find "$PUBLISH_DIR" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/before.txt"
+          dotnet publish "$PROJECT" -c Release -r win-x64 -o "$PUBLISH_DIR" --no-restore
+          find "$PUBLISH_DIR" -type f -printf '%P\n' | sort > "$RUNNER_TEMP/after.txt"
+          diff -u "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt"
 
       # The vendoring step above put the natives in native/; this checks they came out the other
       # side, in both apps, in the layout the loader searches. LICENSE is asserted alongside the
@@ -207,21 +199,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in out/cli-win-x64 out/app-win-x64; do
-            for file in transcribe.dll ggml.dll ggml-base.dll ggml-cpu-x64.dll ggml-vulkan.dll LICENSE ggml-LICENSE.txt miniz-LICENSE.txt silero_vad-LICENSE.txt; do
-              path="$dir/native/win-x64/asr/$file"
-              if [ ! -s "$path" ]; then
-                echo "::error::$path is missing or empty."
-                exit 1
-              fi
-            done
+          for file in transcribe.dll ggml.dll ggml-base.dll ggml-cpu-x64.dll ggml-vulkan.dll LICENSE ggml-LICENSE.txt miniz-LICENSE.txt silero_vad-LICENSE.txt; do
+            path="$PUBLISH_DIR/native/win-x64/asr/$file"
+            if [ ! -s "$path" ]; then
+              echo "::error::$path is missing or empty."
+              exit 1
+            fi
           done
 
       # Single-file Windows publishes and PDBs compress ~2.5-2.7x; level 1 cuts single-threaded
       # zlib CPU roughly in half while keeping nearly all of level 6's size reduction.
       - uses: actions/upload-artifact@v7
         with:
-          name: uindosill-${{ matrix.rid }}
+          name: uindosill-${{ matrix.output }}-${{ matrix.rid }}
           path: out/
           retention-days: 7
           compression-level: 1
