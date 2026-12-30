@@ -109,9 +109,9 @@ public class DerCommandTests
     public async Task DerMatchesReferencesByStemFromADirectory()
     {
         using var harness = new Harness();
-        var aReference = harness.WriteText("refs/a.rttm", Reference);
+        var aReference = harness.WriteText(Path.Combine("refs", "a.rttm"), Reference);
         const string secondFile = "SPEAKER second 1 30.000 8.000 <NA> <NA> A <NA> <NA>\n";
-        var bReference = harness.WriteText("refs/b.rttm", secondFile);
+        var bReference = harness.WriteText(Path.Combine("refs", "b.rttm"), secondFile);
         var a = harness.WriteText("hyps/a.rttm", Hypothesis);
         var b = harness.WriteText("hyps/b.rttm", secondFile);
         var references = Path.Combine(harness.Directory, "refs");
