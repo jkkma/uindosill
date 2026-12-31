@@ -149,18 +149,24 @@ public sealed record SubtitleOptions
     /// </summary>
     public string SpeakerPrefixFormat { get; init; } = "{0}: ";
 
+    // Set only for rendering. Cue and word identities stay null, and the normal capacity
+    // calculations reserve room for the marker just as they do for a known speaker's name.
+    internal string? UnattributedSpeakerLabel { get; init; }
+
     public int Capacity => Math.Max(1, MaxLineLength * MaxLines);
 
     /// <summary>The prefix a cue for <paramref name="speaker"/> carries, or empty when there is none.</summary>
     public string SpeakerPrefix(string? speaker) =>
-        speaker is null ? string.Empty : string.Format(System.Globalization.CultureInfo.InvariantCulture, SpeakerPrefixFormat, speaker);
+        (speaker ?? UnattributedSpeakerLabel) is { } label
+            ? string.Format(CultureInfo.InvariantCulture, SpeakerPrefixFormat, label)
+            : string.Empty;
 
     /// <summary>
     /// The characters left for words once the speaker prefix has taken its share of the cue.
     /// Never below one line's worth: a very long name still leaves room to say something.
     /// </summary>
     internal int CapacityFor(string? speaker) =>
-        speaker is null ? Capacity : Math.Max(MaxLineLength, Capacity - SpeakerPrefix(speaker).Length);
+        Math.Max(MaxLineLength, Capacity - SpeakerPrefix(speaker).Length);
 
     /// <summary>
     /// <see cref="CapacityFor(string?)"/> in the unit the text is actually measured in: columns for
@@ -176,9 +182,7 @@ public sealed record SubtitleOptions
         }
 
         var full = MaxCjkColumns * MaxLines;
-        return speaker is null
-            ? full
-            : Math.Max(MaxCjkColumns, full - CjkLineBreaking.Columns(SpeakerPrefix(speaker)));
+        return Math.Max(MaxCjkColumns, full - CjkLineBreaking.Columns(SpeakerPrefix(speaker)));
     }
 
     public void Validate()

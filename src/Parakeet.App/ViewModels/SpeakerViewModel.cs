@@ -31,6 +31,13 @@ public sealed class SpeakerViewModel : ObservableObject
     /// <summary>The palette slot assigned in order of first appearance.</summary>
     public int Chip { get; }
 
+    /// <summary>A pending replacement must not erase edits made after the user agreed to rerun.</summary>
+    public bool IsBeingReplaced
+    {
+        get;
+        internal set => SetProperty(ref field, value);
+    }
+
     /// <summary>
     /// What the window calls this voice. The reader's name for it where they have given one, and
     /// <see cref="Label"/> where they have not.

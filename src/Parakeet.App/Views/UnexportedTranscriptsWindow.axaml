@@ -1,0 +1,21 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Parakeet.App.Views.UnexportedTranscriptsWindow"
+        Title="Unexported transcripts"
+        Width="520" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource GroundBrush}" Foreground="{DynamicResource InkBrush}"
+        FontFamily="{DynamicResource SansFamily}">
+  <StackPanel Margin="24" Spacing="12">
+    <TextBlock Name="Summary" Classes="title" TextWrapping="Wrap" />
+    <TextBlock Name="Warning" TextWrapping="Wrap" />
+    <TextBlock Name="Recording" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+    <TextBlock Text="Go to Export to save each recording separately. Choose a format that includes the transcript text."
+               TextWrapping="Wrap" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Name="Discard" />
+      <Button Name="Cancel" Content="Cancel" IsCancel="True" IsDefault="True" />
+      <Button Name="GoToExport" Classes="primary" Content="Go to Export" />
+    </StackPanel>
+  </StackPanel>
+</Window>

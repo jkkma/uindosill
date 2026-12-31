@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Parakeet.Core.Diarisation;
 using Parakeet.Core.Formatting;
+using Parakeet.Core.Tidying;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.Core.Tests;
@@ -532,6 +533,7 @@ public class RttmAndLabelTests
         Assert.Equal("Speaker 2", renamed[0].Speaker);   // SPEAKER_01 was heard second
         Assert.Equal("Speaker 1", renamed[1].Speaker);
         Assert.Equal("Speaker 1", renamed[2].Speaker);
+        Assert.Throws<ArgumentException>(() => SpeakerTurns.RenameByFirstAppearance(turns, "same name"));
     }
 }
 
@@ -593,6 +595,25 @@ public class SpeakerAssignmentTests
         Assert.Equal("A", result[0].Words[0].Speaker);   // 0.1 s before the turn
         Assert.Null(result[1].Speaker);
         Assert.Null(result[1].Words[0].Speaker);         // 0.6 s after it: past the 0.5 s tolerance
+    }
+
+    [Fact]
+    public void DetachedSpeechBetweenDistantTurnsStaysUnknownEvenIfBothBelongToTheSameSpeaker()
+    {
+        var segment = new TranscriptSegment
+        {
+            Start = TimeSpan.FromSeconds(3),
+            End = TimeSpan.FromSeconds(4),
+            Text = "one two",
+            Words = [Word("one", 3.2, 3.4), Word("two", 3.4, 3.6)],
+        };
+
+        foreach (var next in new[] { "A", "B" })
+        {
+            var result = Assert.Single(SpeakerAssignment.Apply([segment], [Turn(0, 2, "A"), Turn(5, 7, next)]));
+            Assert.Null(result.Speaker);
+            Assert.Equal(segment.Words, result.Words);
+        }
     }
 
     [Fact]
@@ -741,6 +762,79 @@ public class SpeakerAssignmentTests
 
 public class SpeakerLabellingPipelineTests
 {
+    [Fact]
+    public async Task VisibleVoicesComeBeforeWordOnlyAndTurnOnlyVoicesInEveryOutput()
+    {
+        // Four 4-second turns. The first has no text. The next two share one unsplittable
+        // segment, where the third voice dominates. The fourth voice has an untimed line.
+        var document = new TranscriptDocument
+        {
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1), Text = " " },
+                new()
+                {
+                    Start = TimeSpan.FromSeconds(5), End = TimeSpan.FromSeconds(10), Text = "Hello — there",
+                    Words =
+                    [
+                        new() { Text = "Hello", Start = TimeSpan.FromSeconds(5), End = TimeSpan.FromSeconds(6) },
+                        new() { Text = "there", Start = TimeSpan.FromSeconds(8), End = TimeSpan.FromSeconds(10) },
+                    ],
+                },
+                new() { Start = TimeSpan.FromSeconds(13), End = TimeSpan.FromSeconds(14), Text = "Welcome" },
+            ],
+        };
+        var samples = TestAudio.Build((16, true));
+        await using var labeller = new FakeSpeakerLabeller();
+        var options = new SpeakerLabellingOptions { SpeakerCount = 4, DisplayNameFormat = "V{0:00}" };
+        var result = await SpeakerLabelling.LabelAsync(document, labeller, new ArrayAudioSource(samples), options);
+
+        Assert.Equal(4, result.RequestedSpeakerCount);
+        Assert.Empty(result.SpeakerFolds);
+        Assert.Equal(["V04", "V01", "V02"], result.Segments.Select(s => s.Speaker));
+        Assert.Equal(["V03", "V01"], result.Segments[1].Words.Select(w => w.Speaker));
+        Assert.Equal(["V04", "V03", "V01", "V02"], result.SpeakerTurns.Select(t => t.Speaker));
+        var json = JsonTranscriptReader.Read(TranscriptFormats.Json.Format(result));
+        Assert.Equal(result.SpeakerTurns, json.SpeakerTurns);
+        Assert.Equal(result.Segments[1].Words, json.Segments[1].Words);
+        Assert.Equal(result.SpeakerTurns.Select(t => t.Speaker), TranscriptFormats.Rttm.Format(result)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split(' ')[7]));
+
+        var raw = await SpeakerLabelling.LabelAsync(
+            document, labeller, new ArrayAudioSource(samples), options with { DisplayNameFormat = null });
+        Assert.Equal("SPEAKER_02", raw.Segments[1].Speaker);
+        Assert.Equal(raw.SpeakerTurns.Select(t => (t.Start, t.End)), result.SpeakerTurns.Select(t => (t.Start, t.End)));
+    }
+
+    [Fact]
+    public async Task RenumberingKeepsTheSameWinnerOnAnExactCrosstalkTieInTheTidyPass()
+    {
+        // The last two turns are 4–10 and 8–10. The last word ties on overlap AND end time.
+        // The first voice in turn order wins it even after becoming the second voice in text.
+        await using var labeller = new FakeSpeakerLabeller(new() { Overlap = TimeSpan.FromSeconds(2) });
+        var document = new TranscriptDocument
+        {
+            Segments =
+            [
+                new()
+                {
+                    Start = TimeSpan.FromSeconds(6), End = TimeSpan.FromSeconds(10), Text = "one two",
+                    Words =
+                    [
+                        new() { Text = "one", Start = TimeSpan.FromSeconds(6), End = TimeSpan.FromSeconds(7) },
+                        new() { Text = "two", Start = TimeSpan.FromSeconds(8), End = TimeSpan.FromSeconds(9) },
+                    ],
+                },
+            ],
+        };
+
+        var result = await SpeakerLabelling.LabelAsync(document, labeller, new ArrayAudioSource(TestAudio.Build((10, true))));
+        Assert.Equal(["Speaker 2", "Speaker 1", "Speaker 2"], result.SpeakerTurns.Select(t => t.Speaker));
+        Assert.Equal(["Speaker 1", "Speaker 2"], result.Segments.Select(s => s.Speaker));
+        var tidy = TranscriptTidy.WithSpeakersOf(document, result);
+        Assert.Equal(result.Segments.SelectMany(s => s.Words), tidy.Segments.SelectMany(s => s.Words));
+    }
+
     [Fact]
     public async Task TheFakeLabellerReadsTheAudioAndTakesTurnsDeterministically()
     {
@@ -1354,6 +1448,34 @@ public class SpeakerFormattingTests
     };
 
     [Fact]
+    public void OnlyHumanReadableFormatsMarkAnUnassignedLineInAnAttributedTranscript()
+    {
+        var source = Labelled();
+        var gap = new TranscriptSegment
+        {
+            Start = TimeSpan.FromSeconds(3), End = TimeSpan.FromSeconds(4), Text = "maybe",
+            Words = [Word("maybe", 3, 4, null)],
+        };
+        var document = source with { Segments = [source.Segments[0], gap, source.Segments[1]] };
+        Assert.Contains("Unknown speaker: maybe", TranscriptFormats.PlainText.Format(document), StringComparison.Ordinal);
+        Assert.Contains("**Unknown speaker:** maybe", TranscriptFormats.Markdown.Format(document), StringComparison.Ordinal);
+        Assert.Contains("Unknown speaker: maybe", TranscriptFormats.Srt.Format(document), StringComparison.Ordinal);
+        Assert.Contains("Unknown speaker: maybe", TranscriptFormats.Vtt.Format(document), StringComparison.Ordinal);
+        Assert.Contains("Unknown speaker: <c>maybe</c>", TranscriptFormats.WordTimedVtt.Format(document), StringComparison.Ordinal);
+        Assert.Equal(TranscriptFormats.Rttm.Format(source), TranscriptFormats.Rttm.Format(document));
+        var restored = JsonTranscriptReader.Read(TranscriptFormats.Json.Format(document));
+        Assert.Null(restored.Segments[1].Speaker);
+        Assert.Null(restored.Segments[1].Words[0].Speaker);
+
+        // Even a successful labeller can have only turn evidence outside the text.
+        var noVoices = document with { Segments = [gap] };
+        foreach (var format in TranscriptFormats.All)
+        {
+            Assert.DoesNotContain("Unknown speaker", format.Format(noVoices), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void PlainTextAndMarkdownNameTheSpeaker()
     {
         var text = TranscriptFormats.PlainText.Format(Labelled());
@@ -1630,5 +1752,8 @@ public class SpeakerFormattingTests
         Assert.Equal(options.Capacity, options.CapacityFor(null));
         Assert.Equal(options.Capacity - "Speaker 1: ".Length, options.CapacityFor("Speaker 1"));
         Assert.Equal(options.MaxLineLength, options.CapacityFor(new string('x', 200)));   // never below one line
+        var marked = options with { UnattributedSpeakerLabel = "Unknown speaker" };
+        Assert.Equal(options.Capacity - "Unknown speaker: ".Length, marked.CapacityFor(null));
+        Assert.Equal(options.CapacityFor("Unknown speaker", "語"), marked.CapacityFor(null, "語"));
     }
 }

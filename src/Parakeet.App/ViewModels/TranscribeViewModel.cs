@@ -47,6 +47,8 @@ public sealed record SpokenLanguageChoice(string? Code)
     };
 }
 
+internal enum TranscriptAction { Close, Clear, RunAgain, Retry, Restart }
+
 public sealed partial class TranscribeViewModel : ObservableObject
 {
     /// <summary>
@@ -74,6 +76,8 @@ public sealed partial class TranscribeViewModel : ObservableObject
     private TaskCompletionSource? _runFinished;
     private TaskCompletionSource? _fetchFinished;
     private bool _isShuttingDown;
+
+    internal Func<TranscriptAction, Task<bool>>? ConfirmDiscardAsync { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStart))]
@@ -941,6 +945,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
     {
         get
         {
+            if (IsRunning)
+            {
+                return "Wait for the batch to finish or cancel it on the Transcribe tab before exporting.";
+            }
+
             if (_exportResult is { } result)
             {
                 return result;
@@ -1005,6 +1014,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
         var source = job.Document;
         var english = job.NamedTranslation();
         var tidied = job.NamedTidy();
+        var speakerNames = job.Speakers.Select(s => s.Name).ToArray();
 
         // The command guards itself as well as its CanExecute, because ExecuteAsync runs from a
         // shortcut or a test whether or not the button is lit.
@@ -1024,9 +1034,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
         }
 
         var written = new List<string>();
+        var complete = true;
 
         async Task WriteAsync(TranscriptDocument version, TranscriptionJob export)
         {
+            var before = written.Count;
             if (_writeTranscript is { } write)
             {
                 written.AddRange(await write(version, export, cancellationToken).ConfigureAwait(true));
@@ -1036,6 +1048,10 @@ public sealed partial class TranscribeViewModel : ObservableObject
                 await TranscriptWriter.WriteAsync(version, export, ct: cancellationToken, onWritten: written.Add)
                     .ConfigureAwait(true);
             }
+
+            // RTTM contains only speaker turns. Every version needs a transcript file.
+            complete &= written.Count - before == export.Formats.Count
+                && export.Formats.Any(id => id != TranscriptFormats.Rttm.Id);
         }
 
         try
@@ -1092,6 +1108,12 @@ public sealed partial class TranscribeViewModel : ObservableObject
                     OutputDirectory = outputDirectory,
                     StemSuffix = TranscriptTidy.FileInfix,
                 }).ConfigureAwait(true);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (complete && IsCurrentRun(job, source))
+            {
+                job.ExportedSpeakerNames = speakerNames;
             }
 
             if (IsCurrentRun(job, source) && ReferenceEquals(SelectedJob, job))
@@ -1267,7 +1289,7 @@ public sealed partial class TranscribeViewModel : ObservableObject
     /// Queues files, and refuses to while a batch is running.
     /// </summary>
     /// <remarks>
-    /// Refused the way <see cref="Clear"/> is refused, and for a sharper reason than symmetry:
+    /// Refused the way <see cref="ClearAsync"/> is refused, and for a sharper reason than symmetry:
     /// <see cref="StartAsync"/> takes its work from a snapshot of the queue made before the first
     /// file is opened, so a row added after that is in neither the snapshot nor the results, and
     /// the reconciliation at the end of the batch has nothing to match it against. It sat blank at
@@ -1564,9 +1586,10 @@ public sealed partial class TranscribeViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void Clear()
+    private async Task ClearAsync()
     {
-        if (IsRunning)
+        if (IsRunning || _isShuttingDown
+            || (ConfirmDiscardAsync is { } confirm && !await confirm(TranscriptAction.Clear).ConfigureAwait(true)))
         {
             return;
         }
@@ -1628,14 +1651,30 @@ public sealed partial class TranscribeViewModel : ObservableObject
             return;
         }
 
-        // Loading belongs to the run: Cancel and shutdown must cover it before the first await.
+        // A cancelled or failed rerun can leave an exportable result even on a row Start retries.
+        if (ConfirmDiscardAsync is { } confirm
+            && !await confirm(rerun ? TranscriptAction.RunAgain : TranscriptAction.Retry).ConfigureAwait(true))
+        {
+            return;
+        }
+
+        // Loading belongs to the run: Cancel and shutdown must cover it before the first load await.
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _runFinished = finished;
+        // Lock only the old chips in rows this run can replace. Other recordings and the
+        // new chips created by a successful result remain editable throughout the batch.
+        var replacing = Jobs.Where(row => rerun || row.State != JobState.Completed)
+            .SelectMany(row => row.Speakers).ToArray();
         try
         {
             IsRunning = true;
+            foreach (var voice in replacing)
+            {
+                voice.IsBeingReplaced = true;
+            }
+
             await StartCoreAsync(_selection(), rerun, cancellation.Token).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -1644,6 +1683,11 @@ public sealed partial class TranscribeViewModel : ObservableObject
         }
         finally
         {
+            foreach (var voice in replacing)
+            {
+                voice.IsBeingReplaced = false;
+            }
+
             _cancellation = null;
             IsRunning = false;
             RefreshQueueState();

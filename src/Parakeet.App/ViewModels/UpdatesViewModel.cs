@@ -15,6 +15,7 @@ public sealed partial class UpdatesViewModel : ObservableObject
     private readonly IAppUpdater _updater;
     private readonly AppSettingsStore _settings;
     private readonly Func<Task>? _shutdown;
+    internal Func<Task<bool>>? ConfirmRestartAsync { get; init; }
     private CancellationTokenSource? _activeOperationCts;
     private Task? _launchCheck;
 
@@ -439,6 +440,15 @@ public sealed partial class UpdatesViewModel : ObservableObject
                 throw new OperationCanceledException(ct);
             }
 
+            // A transcript can finish during the download. Check immediately before the
+            // irreversible shutdown, while cancellation still leaves the app fully usable.
+            if (ConfirmRestartAsync is { } confirm && !await confirm().ConfigureAwait(true))
+            {
+                Status = "Restart cancelled. You can install the update later.";
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
             IsApplying = true;
             Status = "Installing the update. Uindosill will reopen when setup finishes.";
 

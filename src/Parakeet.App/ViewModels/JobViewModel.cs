@@ -210,6 +210,13 @@ public sealed partial class JobViewModel : ObservableObject
     /// <summary>Whether there is a transcript to put back inside the recording.</summary>
     public bool CanExport => Document is not null;
 
+    // OutputFiles also includes muxes and files left by a failed export. Only a complete
+    // transcript export establishes a baseline, and reverting a rename restores it.
+    internal string[]? ExportedSpeakerNames { get; set; }
+
+    internal bool HasUnexportedTranscript => Document is not null
+        && (ExportedSpeakerNames is null || !Speakers.Select(s => s.Name).SequenceEqual(ExportedSpeakerNames));
+
     /// <summary>
     /// The retained transcript with the reader's names on it, or null when there is none.
     /// </summary>
@@ -372,6 +379,7 @@ public sealed partial class JobViewModel : ObservableObject
         // transcript live, its citation chips seeking into a run the row no longer showed
         // (found 2026-08-30).
         Document = null;
+        ExportedSpeakerNames = null;
         TranslatedDocument = null;
         TidiedDocument = null;
         Lines.Clear();
@@ -515,6 +523,7 @@ public sealed partial class JobViewModel : ObservableObject
         FinishedTranscriptLines target)
     {
         var lines = new List<TranscriptLineViewModel>();
+        var unknown = document.UnattributedSpeakerLabel;
 
         foreach (var segment in document.Segments.Where(s => !s.IsEmpty))
         {
@@ -534,7 +543,7 @@ public sealed partial class JobViewModel : ObservableObject
             // `SidecarTranscriptTranslator` writes an empty list, because translating loses the
             // timing of individual words — so the English pane gets one line per segment with
             // segment times and no word times, which is exactly what it is entitled to.
-            lines.AddRange(TranscriptLineViewModel.LinesFor(segment, voice));
+            lines.AddRange(TranscriptLineViewModel.LinesFor(segment, voice, unknown));
         }
 
         target.ReplaceWith(lines);
@@ -583,8 +592,9 @@ public sealed partial class JobViewModel : ObservableObject
     internal static string Render(TranscriptDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
+        var unknown = document.UnattributedSpeakerLabel;
         return string.Join(" ", document.Segments
             .Where(s => !s.IsEmpty)
-            .Select(s => s.Speaker is { } speaker ? $"{speaker}: {s.Text.Trim()}" : s.Text.Trim()));
+            .Select(s => (s.Speaker ?? unknown) is { } speaker ? $"{speaker}: {s.Text.Trim()}" : s.Text.Trim()));
     }
 }

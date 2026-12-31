@@ -134,8 +134,9 @@ public class TranscriptNoticeTests
         Assert.True(lines.ItemCount > 0, "the canned run produced no lines to draw");
         Assert.False(notice.IsVisible);
 
-        // Clear takes the rows and their lines, and the invitation comes back.
-        main.Transcribe.ClearCommand.Execute(null);
+        // After saving, Clear takes the rows and their lines, and the invitation comes back.
+        await main.Transcribe.ExportFilesCommand.ExecuteAsync(null);
+        await main.Transcribe.ClearCommand.ExecuteAsync(null);
         window.UpdateLayout();
 
         Assert.Equal(0, lines.ItemCount);

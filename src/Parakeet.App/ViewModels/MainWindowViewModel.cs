@@ -315,7 +315,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Updates = new UpdatesViewModel(
             appUpdater,
             _settings,
-            shutdown: () => ShutdownCoreAsync(cancelUpdates: false));
+            shutdown: () => ShutdownCoreAsync(cancelUpdates: false))
+        {
+            ConfirmRestartAsync = () => Transcribe.ConfirmDiscardAsync?.Invoke(TranscriptAction.Restart)
+                ?? Task.FromResult(true),
+        };
 
         // Everything the About window says, built here because this is the only place that knows
         // all three of the version, the model directory and the settings file. It is handed the

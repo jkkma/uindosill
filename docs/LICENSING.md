@@ -60,10 +60,10 @@ that; a recipient of a GPL build may take the Uindosill source under either set 
 cannot be separated from the GPL is the *combination* with libmpv. So:
 
 - `LICENSE` states both, and which governs which kind of copy.
-- A build that has **not** vendored libmpv contains no GPL component and is MIT throughout. This is
-  not a theoretical case: `MediaPlayers.ForThisBuild()` picks the audio-only player when the library
-  is absent, and the About window's Licences pane lists libmpv only when it is present, so a reader can tell which
-  kind of copy they have by looking.
+- Builds without libmpv distribute Uindosill under MIT. Bundled components keep their own licences.
+  The Windows CLI ZIP carries the LGPL-3.0-or-later FFmpeg command-line tool and its licence text.
+  `MediaPlayers.ForThisBuild()` picks the audio-only player when libmpv is absent, and the About
+  window's Licences pane lists libmpv only when present.
 - The GPL notices travel with the binary rather than with the repository.
 
 **Three GPL notice files ship beside `libmpv-2.dll`, and `scripts/vendor-mpv.ps1` refuses to finish without

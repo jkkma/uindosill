@@ -146,7 +146,8 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
     /// citation unit and the unit every recorded figure counts — and this reads it by the sentence.
     /// </para>
     /// </remarks>
-    internal static IEnumerable<TranscriptLineViewModel> LinesFor(TranscriptSegment segment, SpeakerViewModel? voice)
+    internal static IEnumerable<TranscriptLineViewModel> LinesFor(
+        TranscriptSegment segment, SpeakerViewModel? voice, string? unattributedLabel = null)
     {
         ArgumentNullException.ThrowIfNull(segment);
 
@@ -157,15 +158,21 @@ public sealed partial class TranscriptLineViewModel : ObservableObject
                 continue;
             }
 
-            yield return new TranscriptLineViewModel(voice, piece.Text.Trim(), piece.Start, piece.End, piece.Words);
+            yield return new TranscriptLineViewModel(voice, piece.Text.Trim(), piece.Start, piece.End, piece.Words)
+            {
+                UnattributedLabel = voice is null ? unattributedLabel : null,
+            };
         }
     }
 
     /// <summary>
-    /// The voice this segment belongs to, or null on a transcript that was never labelled.
+    /// The voice this segment belongs to, or null when no speaker was assigned.
     /// </summary>
     /// <remarks>Bind through Voice.Name for live renames.</remarks>
     public SpeakerViewModel? Voice { get; }
+
+    /// <summary>A read-only marker for a gap in speaker coverage. It has no editable voice or chip.</summary>
+    public string? UnattributedLabel { get; private init; }
 
     /// <summary>The speaker's name as the window shows it, or null on an unlabelled transcript.</summary>
     /// <remarks>Reads the current name without raising its own notification.</remarks>

@@ -88,6 +88,7 @@ public class ExportCompletionTests
         Assert.Equal(expectedExport, vm.ExportNotice);
         Assert.Equal(expectedMux, vm.AddToRecordingNotice);
         Assert.Equal(!fail && transition == "selection" ? 1 : 0, row.OutputFiles.Count);
+        Assert.Equal(remux || fail || transition != "selection", row.HasUnexportedTranscript);
     }
 
     [Fact]
@@ -109,6 +110,7 @@ public class ExportCompletionTests
 
         Assert.Equal(new[] { "original", "original English", "original tidy" }, writer.Documents.Select(document => document.Text));
         Assert.Empty(row.OutputFiles);
+        Assert.True(row.HasUnexportedTranscript);
         Assert.DoesNotContain("Wrote", vm.ExportNotice, StringComparison.Ordinal);
     }
 
@@ -128,6 +130,44 @@ public class ExportCompletionTests
         Assert.True(File.Exists(written));
         Assert.Equal(written, Assert.Single(row.OutputFiles));
         Assert.Contains("Wrote 1 file before export failed", vm.ExportNotice, StringComparison.Ordinal);
+        Assert.True(row.HasUnexportedTranscript);
+    }
+
+    [Fact]
+    public async Task ACancelledExportCannotMarkTheResultSaved()
+    {
+        var writer = new BlockingWriter();
+        var vm = new TranscribeViewModel(new FakeEngineProvider(), () => new EngineSelection(),
+            writeTranscript: writer.WriteAsync);
+        var row = CompletedRecording("cancel.mp4");
+        vm.Jobs.Add(row);
+        vm.SelectedJob = row;
+        var export = vm.ExportFilesCommand.ExecuteAsync(null);
+        await writer.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.ExportFilesCommand.Cancel();
+        await export;
+        Assert.True(row.HasUnexportedTranscript);
+    }
+
+    [Fact]
+    public async Task ASlowExportSavesOnlyTheSpeakerNamesItStartedWith()
+    {
+        var writer = new BlockingWriter();
+        var vm = new TranscribeViewModel(new FakeEngineProvider(), () => new EngineSelection(),
+            writeTranscript: writer.WriteAsync);
+        var row = CompletedRecording("edit.mp4", withVersions: true);
+        vm.Jobs.Add(row);
+        vm.SelectedJob = row;
+        var speaker = Assert.Single(row.Speakers);
+        speaker.Name = "First name";
+        var export = vm.ExportFilesCommand.ExecuteAsync(null);
+        await writer.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        speaker.Name = "New name";
+        writer.Release.SetResult();
+        await export;
+        Assert.True(row.HasUnexportedTranscript);
+        speaker.Name = "First name";
+        Assert.False(row.HasUnexportedTranscript);
     }
 
     private static JobViewModel CompletedRecording(string name, bool withVersions = false)
@@ -144,7 +184,7 @@ public class ExportCompletionTests
     {
         static TranscriptDocument Document(string words) => new()
         {
-            Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(2), Text = words }],
+            Segments = [new TranscriptSegment { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(2), Text = words, Speaker = "Speaker 1" }],
         };
 
         var spoken = Document(text);

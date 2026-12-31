@@ -51,23 +51,31 @@ public static class SpeakerAssignment
         }
 
         var sorted = turns.OrderBy(t => t.Start).ThenBy(t => t.End).ToArray();
+        // Break exact ties as before, by the original turn-order names. Display numbers can
+        // change after attribution, so comparing them directly on a tidy pass could switch voices.
+        var tieNames = options.DisplayNameFormat is { } format
+            ? SpeakerTurns.DisplayNames(sorted.Select(t => t.Speaker), format)
+            : null;
+        IComparer<string> tieOrder = tieNames is null
+            ? StringComparer.Ordinal
+            : Comparer<string>.Create((a, b) => string.CompareOrdinal(tieNames[a], tieNames[b]));
         var result = new List<TranscriptSegment>(segments.Count);
 
         foreach (var segment in segments)
         {
             if (segment.Words.Count == 0)
             {
-                result.Add(segment with { Speaker = MostByDuration(sorted, segment.Start, segment.End) });
+                result.Add(segment with { Speaker = MostByDuration(sorted, segment.Start, segment.End, tieOrder) });
                 continue;
             }
 
             var words = segment.Words
-                .Select(w => w with { Speaker = Dominant(sorted, w.Start, w.End, options) })
+                .Select(w => w with { Speaker = Dominant(sorted, w.Start, w.End, options, tieOrder) })
                 .ToList();
 
             if (!TranscriptSegment.WordsReproduceText(words, segment.Text))
             {
-                result.Add(segment with { Words = words, Speaker = MostByDuration(words) });
+                result.Add(segment with { Words = words, Speaker = MostByDuration(words, tieOrder) });
                 continue;
             }
 
@@ -103,7 +111,8 @@ public static class SpeakerAssignment
     /// within the tolerance; otherwise null. A word inside crosstalk ties by construction, so that
     /// first tie-break is the whole of the decision there; the class remarks say why it is the end.
     /// </summary>
-    internal static string? Dominant(SpeakerTurn[] sortedTurns, TimeSpan start, TimeSpan end, SpeakerLabellingOptions options)
+    private static string? Dominant(
+        SpeakerTurn[] sortedTurns, TimeSpan start, TimeSpan end, SpeakerLabellingOptions options, IComparer<string> tieOrder)
     {
         SpeakerTurn? best = null;
         var bestOverlap = TimeSpan.Zero;
@@ -122,7 +131,7 @@ public static class SpeakerAssignment
             {
                 if (best is null || overlap > bestOverlap
                     || (overlap == bestOverlap && (turn.End > best.End
-                        || (turn.End == best.End && string.CompareOrdinal(turn.Speaker, best.Speaker) < 0))))
+                        || (turn.End == best.End && tieOrder.Compare(turn.Speaker, best.Speaker) < 0))))
                 {
                     best = turn;
                     bestOverlap = overlap;
@@ -153,7 +162,7 @@ public static class SpeakerAssignment
     /// talks most is not always the one whose single longest turn is longest. Ties go to the label
     /// that sorts first. Null when nobody talks during it.
     /// </summary>
-    internal static string? MostByDuration(SpeakerTurn[] sortedTurns, TimeSpan start, TimeSpan end)
+    private static string? MostByDuration(SpeakerTurn[] sortedTurns, TimeSpan start, TimeSpan end, IComparer<string> tieOrder)
     {
         var totals = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
         foreach (var turn in sortedTurns)
@@ -168,10 +177,10 @@ public static class SpeakerAssignment
             totals[turn.Speaker] = total + overlap;
         }
 
-        return DurationWinner(totals);
+        return DurationWinner(totals, tieOrder);
     }
 
-    private static string? MostByDuration(List<TranscriptWord> words)
+    private static string? MostByDuration(List<TranscriptWord> words, IComparer<string> tieOrder)
     {
         var totals = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
         foreach (var word in words)
@@ -185,11 +194,11 @@ public static class SpeakerAssignment
             totals[word.Speaker] = total + (word.End > word.Start ? word.End - word.Start : TimeSpan.Zero);
         }
 
-        return DurationWinner(totals);
+        return DurationWinner(totals, tieOrder);
     }
 
-    private static string? DurationWinner(Dictionary<string, TimeSpan> totals) =>
-        totals.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal).FirstOrDefault().Key;
+    private static string? DurationWinner(Dictionary<string, TimeSpan> totals, IComparer<string> tieOrder) =>
+        totals.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, tieOrder).FirstOrDefault().Key;
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
@@ -200,8 +209,8 @@ public static class SpeakerAssignment
 public static class SpeakerLabelling
 {
     /// <summary>
-    /// Labels <paramref name="audio"/> with <paramref name="labeller"/>, renames the voices for
-    /// display when the options ask for it, attributes the document's words and segments, and
+    /// Labels <paramref name="audio"/> with <paramref name="labeller"/>, attributes the document's
+    /// words and segments, renames the voices for display when the options ask for it, and
     /// returns a document that also carries the raw turns, the labeller's model id and backend, and
     /// what the requested speaker count did to the labels, all as provenance. The caller opens
     /// <paramref name="audio"/> — a fresh source, because the one the transcript came from has been
@@ -230,14 +239,10 @@ public static class SpeakerLabelling
         IReadOnlyList<SpeakerFold> folds = [];
         var counted = options.SpeakerCount is { } wanted ? SpeakerTurns.FoldDownTo(raw, wanted, out folds) : raw;
 
-        var turns = options.DisplayNameFormat is { } format
-            ? SpeakerTurns.RenameByFirstAppearance(counted, format)
-            : counted;
-
-        return document with
+        var labelled = document with
         {
-            Segments = SpeakerAssignment.Apply(document.Segments, turns, options),
-            SpeakerTurns = turns,
+            Segments = SpeakerAssignment.Apply(document.Segments, counted, options),
+            SpeakerTurns = counted,
             SpeakerModelId = labeller.Capabilities.ModelId,
             SpeakerCapacityWarning = DescribeCapacity(labeller.Capabilities, raw),
 
@@ -255,6 +260,21 @@ public static class SpeakerLabelling
             RequestedSpeakerCount = options.SpeakerCount,
             SpeakerFolds = folds,
         };
+
+        if (options.DisplayNameFormat is not { } format || counted.Count == 0)
+        {
+            return labelled;
+        }
+
+        // A diariser can detect a voice in an intro with no transcript. Number visible voices
+        // first, then any seen only in an unsplit segment's words, then the remaining turns.
+        // One map keeps word, segment and RTTM identities in sync without discarding evidence.
+        var visible = labelled.Segments.Where(s => !s.IsEmpty);
+        var speakers = visible.Select(s => s.Speaker)
+            .Concat(visible.SelectMany(s => s.Words).Select(w => w.Speaker))
+            .OfType<string>()
+            .Concat(SpeakerTurns.Speakers(counted));
+        return labelled.WithSpeakerNames(SpeakerTurns.DisplayNames(speakers, format));
     }
 
     /// <summary>

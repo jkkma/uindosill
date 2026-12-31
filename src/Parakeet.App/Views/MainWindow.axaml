@@ -56,6 +56,7 @@
              in MainWindow.axaml.cs — because a field that only commits when you click
              somewhere else is a field people think did not work. -->
         <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                 IsEnabled="{Binding !IsBeingReplaced}"
                  PlaceholderText="{Binding Label}"
                  MinWidth="72" />
       </Border>
@@ -583,6 +584,9 @@
                                   Classes.chip7="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=7}">
                             <TextBlock Text="{Binding Voice.Name}" />
                           </Border>
+                          <TextBlock Grid.Column="0" Margin="0,2,9,0" Classes="secondary"
+                                     Text="{Binding UnattributedLabel}"
+                                     IsVisible="{Binding UnattributedLabel, Converter={x:Static ObjectConverters.IsNotNull}}" />
                           <!-- Dimmed while its tidy is still to come, so a reader can tell a
                                raw line from a tidied one; plain the moment it lands. -->
                           <SelectableTextBlock Grid.Column="1" Text="{Binding Text}"
@@ -1462,6 +1466,9 @@
                                       Classes.chip7="{Binding Chip, Converter={StaticResource IndexMatch}, ConverterParameter=7}">
                                 <TextBlock Text="{Binding Voice.Name}" />
                               </Border>
+                              <TextBlock Grid.Column="1" Margin="0,2,9,0" Classes="secondary"
+                                         Text="{Binding UnattributedLabel}"
+                                         IsVisible="{Binding UnattributedLabel, Converter={x:Static ObjectConverters.IsNotNull}}" />
                               <!-- Inlines rather than Text, which is what lets one word inside a
                                    paragraph carry a ground of its own — the term that was searched
                                    for, and the word being said right now. Bound to Marked, which is

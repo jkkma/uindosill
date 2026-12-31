@@ -28,7 +28,7 @@ public static class AudioSources
     /// <remarks>
     /// WAVE always goes through the managed reader, on every platform: it handles RF64, odd bit
     /// depths and truncated data chunks predictably, and it is the path CI can exercise.
-    /// Everything else needs Media Foundation and therefore Windows.
+    /// On Windows, Ogg/Opus can use the bundled decoder. Other formats use Media Foundation.
     /// </remarks>
     public static IAudioSource Open(string path)
     {
@@ -48,6 +48,13 @@ public static class AudioSources
 
         if (OperatingSystem.IsWindows())
         {
+            if (detection.Container == AudioContainer.Ogg
+                && BundledFfmpeg.Find(AppContext.BaseDirectory) is { } ffmpeg
+                && OggOpusAudioSource.TryOpen(path, ffmpeg) is { } opus)
+            {
+                return opus;
+            }
+
             return MediaFoundationAudioSource.Open(path, detection);
         }
 
@@ -55,14 +62,25 @@ public static class AudioSources
     }
 
     /// <summary>Formats this build can open, for help text and file pickers.</summary>
-    public static IReadOnlyList<string> SupportedExtensions =>
-        OperatingSystem.IsWindows()
-            ?
+    public static IReadOnlyList<string> SupportedExtensions
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return [".wav", ".wave", ".rf64", ".bwf"];
+            }
+
+            string[] native =
             [
                 ".wav", ".wave", ".rf64", ".bwf",
                 ".mp3", ".m4a", ".m4b", ".aac", ".mp4", ".m4v", ".mov", ".wma", ".asf", ".wmv",
-            ]
-            : [".wav", ".wave", ".rf64", ".bwf"];
+            ];
+            return BundledFfmpeg.Find(AppContext.BaseDirectory) is not null
+                ? [.. native, ".ogg", ".oga", ".opus"]
+                : native;
+        }
+    }
 
     private static string Explain(string path, AudioFormatDetection detection)
     {

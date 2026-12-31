@@ -15,8 +15,8 @@ public sealed record TranscriptWord
     /// <summary>
     /// Who said it, when a speaker labeller has run and attributed this word; null otherwise. A
     /// display name (<c>Speaker 1</c>) or a diariser's own label, exactly as
-    /// <c>SpeakerAssignment</c> left it. Every formatter prints nothing about speakers while this
-    /// is null, so a transcript made without the opt-in is byte-identical to what it always was.
+    /// <c>SpeakerAssignment</c> left it. A display marker for unattributed speech never becomes
+    /// a speaker identity here.
     /// </summary>
     public string? Speaker { get; init; }
 

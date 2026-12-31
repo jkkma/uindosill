@@ -26,8 +26,8 @@ public sealed record SpeakerLabellingOptions
     public TimeSpan AttributionTolerance { get; init; } = TimeSpan.FromMilliseconds(500);
 
     /// <summary>
-    /// The display name given to the n-th distinct voice, numbered by first appearance. Null keeps
-    /// the labeller's own labels — a diariser's cluster ids, which is what a scorer wants to see.
+    /// The display name for the n-th distinct voice, in order of first appearance in nonempty
+    /// transcript segments, followed by voices found only on words or turns. Null keeps raw labels.
     /// </summary>
     public string? DisplayNameFormat { get; init; } = "Speaker {0}";
 

@@ -1,10 +1,75 @@
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.VisualTree;
 using Parakeet.App.ViewModels;
+using Parakeet.App.Views;
+using Parakeet.Core.Jobs;
 using Parakeet.Core.Transcription;
 
 namespace Parakeet.App.Tests;
 
 public class TranscriptLineTests
 {
+    [AvaloniaFact]
+    public void GapsInSpeakerCoverageGetAReadOnlyMarkerWithoutCreatingAnEditableVoice()
+    {
+        var job = new JobViewModel("example.wav");
+        var gap = new TranscriptSegment { Start = TimeSpan.FromSeconds(1), End = TimeSpan.FromSeconds(2), Text = "Maybe." };
+        var document = new TranscriptDocument
+        {
+            Segments =
+            [
+                new() { Start = TimeSpan.Zero, End = TimeSpan.FromSeconds(1), Text = "Ready?", Speaker = "Speaker 1" },
+                gap,
+            ],
+        };
+        job.Complete(new JobResult
+        {
+            Job = new TranscriptionJob { InputPath = job.Path },
+            State = JobState.Completed,
+            Document = document,
+        });
+
+        Assert.Equal("Speaker 1: Ready? Unknown speaker: Maybe.", job.Transcript);
+        Assert.Null(job.Lines[0].UnattributedLabel);
+        Assert.Equal("Unknown speaker", job.Lines[1].UnattributedLabel);
+        Assert.Null(job.Lines[1].Voice);
+        Assert.False(job.Lines[1].HasSpeaker);
+        Assert.Single(job.Speakers).Name = "Jo";
+        Assert.Equal("Jo", job.Lines[0].Speaker);
+        var named = job.Named();
+        Assert.NotNull(named);
+        Assert.Null(named.Segments[1].Speaker);
+        Assert.Equal("Maybe.", JobViewModel.Render(document with { Segments = [gap] }));
+
+        var main = WindowTests.NewViewModel(out _);
+        main.Transcribe.Jobs.Add(job);
+        main.Transcribe.SelectedJob = job;
+        var window = new MainWindow { DataContext = main };
+        window.Show();
+        try
+        {
+            AssertMarker("TranscriptLines");
+            main.SelectedTab = 4;
+            main.Ask.SelectedRecording = job;
+            AssertMarker("Cues");
+        }
+        finally
+        {
+            main.Transcribe.Jobs.Clear();
+            window.Close();
+        }
+
+        void AssertMarker(string listName)
+        {
+            window.UpdateLayout();
+            var list = window.GetVisualDescendants().OfType<ItemsControl>().Single(i => i.Name == listName);
+            var marker = Assert.Single(list.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.IsEffectivelyVisible && t.Text == "Unknown speaker");
+            Assert.True(marker.Bounds.Width > 0);
+        }
+    }
+
     [Theory]
     [InlineData("你好世界", "你好", "世界", 0, 2)]
     [InlineData("𠮷野さん", "𠮷野", "さん", 0, 3)]

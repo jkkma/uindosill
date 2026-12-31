@@ -82,6 +82,7 @@ public sealed class MarkdownFormatter : ITranscriptFormatter
             }
         }
 
+        var unknown = document.UnattributedSpeakerLabel;
         foreach (var segment in document.Segments)
         {
             if (segment.IsEmpty)
@@ -94,7 +95,7 @@ public sealed class MarkdownFormatter : ITranscriptFormatter
                 builder.Append("**[").Append(Timecode.ToClock(segment.Start)).Append("]** ");
             }
 
-            if (segment.Speaker is { } speaker)
+            if ((segment.Speaker ?? unknown) is { } speaker)
             {
                 builder.Append("**").Append(Escape(speaker)).Append(":** ");
             }

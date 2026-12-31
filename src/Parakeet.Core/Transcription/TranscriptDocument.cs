@@ -118,6 +118,13 @@ public sealed record TranscriptDocument
     public bool HasSpeakers => SpeakerModelId is not null || SpeakerTurns.Count > 0;
 
     /// <summary>
+    /// Display-only prefix for gaps in an otherwise attributed transcript. A labeller run
+    /// with no attributed text should not put an unknown marker on every line.
+    /// </summary>
+    public string? UnattributedSpeakerLabel => Segments.Any(s => !s.IsEmpty
+        && (s.Speaker is not null || s.Words.Any(w => w.Speaker is not null))) ? "Unknown speaker" : null;
+
+    /// <summary>
     /// BCP-47 tag of the language this transcript was translated into, or null when it is what the
     /// engine wrote. Only ever <c>en</c> today; carried as a tag rather than a flag so a document
     /// that grows a second target does not have to grow a second field.

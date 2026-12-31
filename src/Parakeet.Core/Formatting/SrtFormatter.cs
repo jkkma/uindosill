@@ -18,7 +18,8 @@ public sealed class SrtFormatter : ITranscriptFormatter
         ArgumentNullException.ThrowIfNull(document);
         options ??= TranscriptFormatOptions.Default;
 
-        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles, document.AudioDuration);
+        var subtitles = options.Subtitles with { UnattributedSpeakerLabel = document.UnattributedSpeakerLabel };
+        var cues = SubtitleCueBuilder.Build(document.Segments, subtitles, document.AudioDuration);
         var builder = new StringBuilder();
 
         for (var i = 0; i < cues.Count; i++)
@@ -32,7 +33,7 @@ public sealed class SrtFormatter : ITranscriptFormatter
 
             // The speaker, once, in front of the first line — see SubtitleOptions.SpeakerPrefixFormat
             // for why plain text and not markup. Empty when the document carries no speakers.
-            var prefix = options.Subtitles.SpeakerPrefix(cue.Speaker);
+            var prefix = subtitles.SpeakerPrefix(cue.Speaker);
             for (var line = 0; line < cue.Lines.Count; line++)
             {
                 if (line == 0)

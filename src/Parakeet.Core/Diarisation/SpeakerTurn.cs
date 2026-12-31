@@ -70,7 +70,7 @@ public sealed record SpeakerTurn
 /// </para>
 /// <para>
 /// <b>Both labels are the labeller's own, before any display renaming.</b> The fold runs on the
-/// diariser's cluster ids and <see cref="SpeakerTurns.RenameByFirstAppearance"/> runs after it, so
+/// diariser's cluster ids and display numbering runs after it, so
 /// <see cref="Dropped"/> names something that no longer exists by the time the transcript is
 /// written — its turns are under <see cref="Kept"/>. Renaming half the pair would be the only
 /// alternative, since a label that was merged away never earns a display name, and a record that
@@ -160,13 +160,24 @@ public static class SpeakerTurns
         ArgumentNullException.ThrowIfNull(turns);
         ArgumentException.ThrowIfNullOrWhiteSpace(format);
 
+        var names = DisplayNames(Speakers(turns), format);
+        return [.. turns.Select(t => t with { Speaker = names[t.Speaker] })];
+    }
+
+    internal static Dictionary<string, string> DisplayNames(IEnumerable<string> speakers, string format)
+    {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var speaker in Speakers(turns))
+        foreach (var speaker in speakers.Distinct(StringComparer.Ordinal))
         {
             names[speaker] = string.Format(CultureInfo.InvariantCulture, format, names.Count + 1);
         }
 
-        return [.. turns.Select(t => t with { Speaker = names[t.Speaker] })];
+        if (names.Values.Distinct(StringComparer.Ordinal).Count() != names.Count)
+        {
+            throw new ArgumentException("The display-name format must give each speaker a distinct name.", nameof(format));
+        }
+
+        return names;
     }
 
     /// <summary>

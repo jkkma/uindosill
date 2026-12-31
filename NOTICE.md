@@ -11,6 +11,14 @@ from the Settings tab, and `uindosill notice`. Both
 render it from `src/Parakeet.Core/Licensing/Attribution.cs`, so there is exactly one copy and it
 cannot drift.
 
+## FFmpeg command-line tool — LGPL-3.0-or-later
+
+The Windows desktop installers and CLI ZIP include the pinned FFmpeg executable for Ogg/Opus audio
+decoding. The desktop app also uses it to embed subtitle tracks in recordings. Uindosill runs it as
+a separate process. `ffmpeg-LICENSE.txt` ships beside the executable. See
+[Native binaries](docs/NATIVE-BINARIES.md#yt-dlp-deno-and-ffmpeg--links-oggopus-decoding-and-subtitle-tracks)
+for the build pin and file locations.
+
 ## Speech recognition weights — Apache-2.0
 
 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)

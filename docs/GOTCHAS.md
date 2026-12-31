@@ -70,9 +70,9 @@ sherpa-onnx exports 102 types and none of them decode audio. The decoding layer 
 
 **Here:** a pure-managed RIFF/WAVE reader (RIFF, RF64, BW64; 8/16/24/32-bit PCM; 32/64-bit float;
 `WAVE_FORMAT_EXTENSIBLE`) that runs everywhere and is tested in CI, plus Media Foundation via NAudio
-guarded at runtime by `OperatingSystem.IsWindows()` for mp3/m4a/aac/mp4. Content is sniffed by
-**magic bytes as well
-as extension**, because people rename files, and a mismatch is reported rather than guessed at.
+on Windows for inputs such as MP3, M4A, AAC and MP4. The Windows build with FFmpeg also decodes
+Opus audio in Ogg containers. The app checks **magic bytes and extensions** to identify the media
+and report mismatches when a file has been renamed.
 A truncated data chunk recovers what is actually in the file instead of trusting the header or
 refusing to open it, and `IAudioSource.Damage` says what is missing. Non-finite float samples are zeroed: one NaN turns a whole mel frame into NaN
 and the decode returns nothing with no error anywhere.
@@ -543,9 +543,9 @@ default is the vendor's to change.
 where a running batch is stopped, the model unloaded and the native backend released while the GPU
 driver is still alive — gotcha 19. `ApplyUpdatesAndRestart` never returns, so a CUDA user pressing
 *Download and restart* would have reached the native static teardown with a backend resident and
-aborted with `0xC0000409` after a perfectly good run. **Here:** `UpdatesViewModel` awaits the
-window's own `ShutdownAsync` between the download and the restart, and a test asserts that ordering
-rather than the two calls merely both happening.
+aborted with `0xC0000409` after a perfectly good run. **Here:** `UpdatesViewModel` checks for
+unexported transcripts before asking the window to shut down. After consent, it awaits `ShutdownAsync`
+before applying the update and restarting.
 
 ## 27. `OrtValue` exposes four members that are compile errors under `TreatWarningsAsErrors`
 

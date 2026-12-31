@@ -850,12 +850,10 @@ public static class Attributions
             License = "LGPL-3.0-or-later",
             Uri = new Uri("https://ffmpeg.org"),
             Notes =
-                "Shipped only by builds that vendor the muxer. Run as a separate process to put a transcript " +
-                "inside a recording as a subtitle track, which copies every stream and encodes nothing, so " +
-                "the LGPL build is enough and the GPL one, which would be GPLv3, is deliberately not used. A " +
-                "separate program rather than a linked library, so unlike libmpv it does not reach this " +
-                "application's own terms. Its licence text travels beside the binary; see " +
-                "docs/NATIVE-BINARIES.md for the pin and why it is not vendored beside yt-dlp.",
+                "Bundled with the Windows desktop installers and CLI ZIP. Uindosill runs it as a separate " +
+                "process to decode Ogg/Opus audio and to embed subtitle tracks in recordings in the desktop app. " +
+                "Its licence text ships beside the executable. See docs/NATIVE-BINARIES.md for the build pin " +
+                "and file locations.",
         },
         new ComponentLicence
         {

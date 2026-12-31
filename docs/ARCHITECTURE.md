@@ -15,7 +15,7 @@ Parakeet.Core           contracts + pure logic          (no dependencies at all)
    ▲     ▲     ▲     ▲
    │     │     │     └── Parakeet.Engine.Cohere         (transcribe.cpp and 16 kHz input)
    │     │     └──────── Parakeet.Engine.Python         (a child process; the diariser and the translator)
-   │     └────────────── Parakeet.Audio                 (WAVE reader + Media Foundation, one net10.0)
+   │     └────────────── Parakeet.Audio                 (WAVE reader, Media Foundation, FFmpeg for Ogg/Opus)
    └──────────────────── Parakeet.Cli / Parakeet.App
 ```
 
@@ -396,6 +396,14 @@ tests went to `attic/` with the C# translator and nothing in the suite replaces 
 
 Both labellers implement `ISpeakerLabeller` and return speaker turns from a second pass over the
 audio. The host uses those turns to attribute words in the transcript or write an RTTM file.
+
+When producing numbered speaker labels for a transcript, the pipeline numbers speakers by their
+first appearance in transcript segments. It then numbers speakers found only in timed words, followed
+by those found only in diarisation turns. The same names are applied to segments, words and turns.
+If the transcript contains attributed speech, unattributed passages display **Unknown speaker** in the
+desktop transcript, copied text, TXT, Markdown and subtitles. The marker represents missing
+attribution. JSON leaves the speaker field absent for such passages, and RTTM contains only the
+diarisation turns.
 
 ### Nemotron 3 Diarization
 

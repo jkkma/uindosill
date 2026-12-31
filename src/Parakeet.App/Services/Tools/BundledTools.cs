@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Parakeet.Audio;
 
 namespace Parakeet.App.Services.Tools;
 
@@ -27,8 +28,8 @@ public static class BundledTools
     /// <summary>Overrides the search, for a developer with the tools somewhere else.</summary>
     public const string DirectoryEnvironmentVariable = "UINDOSILL_TOOLS_DIR";
 
-    /// <summary>The same, for the muxer, which lives apart from the two above on purpose.</summary>
-    public const string FfmpegDirectoryEnvironmentVariable = "UINDOSILL_FFMPEG_DIR";
+    /// <summary>The FFmpeg directory override, separate from the downloader tools.</summary>
+    public const string FfmpegDirectoryEnvironmentVariable = BundledFfmpeg.DirectoryEnvironmentVariable;
 
     private static readonly object Gate = new();
 
@@ -39,15 +40,12 @@ public static class BundledTools
     public static string? DenoPath => Find("deno.exe");
 
     /// <summary>
-    /// The muxer that puts a transcript inside a recording, or null when this build did not vendor
-    /// it.
+    /// The executable for subtitle muxing and Ogg/Opus decoding, or null when this build did not
+    /// vendor it.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Independent of the two above. A build with ffmpeg and no yt-dlp adds transcripts to files
-    /// and cannot open links; a build with the reverse does the opposite. Neither half is a
-    /// prerequisite for the other, so they are asked about separately rather than through one
-    /// "tools are present" flag.
+    /// FFmpeg is located independently of the two link tools above.
     /// </para>
     /// <para>
     /// <b>It lives in a directory of its own, and that is the whole point of this method existing
@@ -56,8 +54,7 @@ public static class BundledTools
     /// directory and <c>ffmpeg n9.0.1</c> with ffmpeg next to it, on an identical PATH. So dropping
     /// the muxer into <c>tools/</c> would silently change what a download produces, and would
     /// retire the check that says both of this application's readers open what yt-dlp writes today.
-    /// Nothing here needs yt-dlp to have a muxer; the one thing that does is
-    /// <c>FfmpegSubtitleMuxer</c>, which runs it by absolute path.
+    /// Transcription of Ogg/Opus and <c>FfmpegSubtitleMuxer</c> run it by absolute path.
     /// </para>
     /// </remarks>
     public static string? FfmpegPath => FindFfmpeg(AppContext.BaseDirectory);
@@ -65,7 +62,7 @@ public static class BundledTools
     /// <summary>Whether a link can be fetched at all: both halves have to be there.</summary>
     public static bool CanFetchUrls => CanFetchUrlsFrom(AppContext.BaseDirectory);
 
-    internal static string? FindFfmpeg(string baseDirectory) => Find("ffmpeg.exe", FfmpegDirectories(baseDirectory));
+    internal static string? FindFfmpeg(string baseDirectory) => BundledFfmpeg.Find(baseDirectory);
 
     internal static bool CanFetchUrlsFrom(string baseDirectory) =>
         Find("yt-dlp.exe", CandidateDirectories(baseDirectory)) is not null
@@ -155,21 +152,6 @@ public static class BundledTools
 
         yield return Path.Combine(baseDirectory, "native", "win-x64", "tools");
         yield return Path.Combine(baseDirectory, "native", "tools");
-    }
-
-    /// <summary>
-    /// Where the muxer is looked for — deliberately not beside yt-dlp. See
-    /// <see cref="FfmpegPath"/>.
-    /// </summary>
-    private static IEnumerable<string> FfmpegDirectories(string baseDirectory)
-    {
-        if (Environment.GetEnvironmentVariable(FfmpegDirectoryEnvironmentVariable) is { Length: > 0 } fromEnvironment)
-        {
-            yield return Path.GetFullPath(fromEnvironment);
-        }
-
-        yield return Path.Combine(baseDirectory, "native", "win-x64", "ffmpeg");
-        yield return Path.Combine(baseDirectory, "native", "ffmpeg");
     }
 
     internal static async Task KillAndWaitAsync(Process process)

@@ -354,7 +354,8 @@ internal static class Commands
             "only the rest could be transcribed.\n\n" +
             "Recordings are segmented before decoding. The default cap is 30 seconds.\n\n" +
             "--speakers is an opt-in and stays off by default: it reads the file a second time and runs a second model,\n" +
-            "and it names voices 'Speaker 1', 'Speaker 2' in order of first appearance, a label, not an identity.\n" +
+            "and numbers voices 'Speaker 1', 'Speaker 2' in order of first appearance in the transcript.\n" +
+            "Turn-only voices come last. 'Unknown speaker' marks speech without a reliable attribution.\n" +
             "The pyannote pipeline puts no ceiling on how many voices it tells apart; it clusters rather than\n" +
             "tracks, so the count is something it returns rather than something it is bounded by, and it can\n" +
             "return more speakers than were present as readily as fewer. Nothing about its accuracy has been\n" +

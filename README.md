@@ -77,6 +77,13 @@ you remove them individually after upgrading.
    requires a Hugging Face account, an accepted user agreement and a token.
 3. Add a recording, choose the outputs you need, and start transcription.
 
+In a source build, Uindosill asks before closing, clearing the queue, replacing a transcript with
+a new run, or restarting for an update when you have unexported results or speaker name changes.
+Choose **Go to Export** to keep the app open and select the first affected recording. Export each
+recording with a format that includes transcript text, such as TXT, SRT or JSON. Choose a format
+that works for each available version, including translations and tidied copies. RTTM contains
+speaker turns only. If you change speaker names after exporting, export again to save the new names.
+
 Speech detection is included. Recognition, translation, speaker-labelling and Gemma weights are
 separate downloads. Local inference needs no cloud AI service; model downloads, pasted links and
 updates use the network. The startup update check can be disabled in **Updates**.
@@ -125,8 +132,10 @@ flowchart LR
 
 **C# / .NET 10** · **Avalonia + CommunityToolkit.Mvvm** · **P/Invoke** · **Python / PyTorch / ONNX Runtime** · **Inno Setup**
 
-Audio decoding uses a managed WAVE/RF64 reader and Windows Media Foundation. The self-contained
-Windows app and CLI cross-build from Linux; native speech recognition is shipped for Windows x64.
+Audio decoding uses a managed WAVE/RF64 reader and Windows Media Foundation. On Windows, builds
+with the bundled FFmpeg also read Ogg recordings with Opus audio (`.ogg`, `.oga`, `.opus`). The
+self-contained Windows app and CLI cross-build from Linux, and native speech recognition ships
+for Windows x64.
 The [architecture notes](docs/ARCHITECTURE.md) explain the contracts and tradeoffs, and
 [engine selection](docs/ENGINE-CHOICE.md) describes how local recognition works.
 
@@ -267,8 +276,9 @@ transcript, subtitles preserve the full text with segment timing.
 
 ## Licence
 
-The repository's source and the CLI distribution are **MIT**. Both desktop installers include
-GPL libmpv and are distributed as **GPLv2-or-later** combinations. Model weights have their own
-licences; see [LICENSE](LICENSE), [NOTICE.md](NOTICE.md) and the [licensing notes](docs/LICENSING.md).
+The repository's source and Uindosill CLI executable are **MIT**. Both desktop installers include
+GPL libmpv and are distributed as **GPLv2-or-later** combinations. The Windows CLI ZIP includes the
+**LGPL-3.0-or-later** FFmpeg command-line tool. Model weights have their own licences. See
+[LICENSE](LICENSE), [NOTICE.md](NOTICE.md) and the [licensing notes](docs/LICENSING.md).
 The release's source-provenance packet is explicitly partial: complete exact dependency-source
 reconstruction remains [unproven](docs/UNPROVEN.md#the-corresponding-source-inventory-is-still-incomplete).

@@ -21,7 +21,8 @@ public sealed class VttFormatter : ITranscriptFormatter
         ArgumentNullException.ThrowIfNull(document);
         options ??= TranscriptFormatOptions.Default;
 
-        var cues = SubtitleCueBuilder.Build(document.Segments, options.Subtitles, document.AudioDuration);
+        var subtitles = options.Subtitles with { UnattributedSpeakerLabel = document.UnattributedSpeakerLabel };
+        var cues = SubtitleCueBuilder.Build(document.Segments, subtitles, document.AudioDuration);
         var builder = new StringBuilder();
 
         builder.Append(Header(document, options.NewLine));
@@ -38,7 +39,7 @@ public sealed class VttFormatter : ITranscriptFormatter
             // The speaker, once, in front of the first line, as plain text: WebVTT's <v> voice span
             // was considered and not used — see SubtitleOptions.SpeakerPrefixFormat. Empty when the
             // document carries no speakers.
-            var prefix = EscapeText(options.Subtitles.SpeakerPrefix(cue.Speaker));
+            var prefix = EscapeText(subtitles.SpeakerPrefix(cue.Speaker));
             if (wordTimed && cue.LineWords.Count > 0)
             {
                 builder.Append(prefix);

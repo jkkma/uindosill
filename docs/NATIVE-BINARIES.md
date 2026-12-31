@@ -162,12 +162,13 @@ SourceForge mpv-player-windows builds, neither of which offers one — so taking
 building and maintaining a toolchain rather than pinning a file. That was weighed and declined; see
 the PHASES entry. If one ever appears, this is the section to change.
 
-## yt-dlp, Deno and ffmpeg — taking a link, and putting a transcript back in a file
+## yt-dlp, Deno and ffmpeg — links, Ogg/Opus decoding and subtitle tracks
 
 Paste a link and the application downloads its audio track, transcribes it like any other file, and
 — on the Ask tab — streams the picture back from the same link rather than keeping a copy of it.
 Hand it a finished transcript and it can put that back inside the recording as a subtitle track.
-Three binaries do those two jobs, vendored the same way the others are.
+The desktop installers include all three tools. The Windows CLI ZIP includes FFmpeg and its licence
+for decoding Ogg/Opus recordings.
 
 ```
 native/
@@ -181,11 +182,11 @@ ffmpeg beside its own executable before it looks at `PATH`. Measured 2026-08-23:
 binary reports `exe versions: none` alone in a directory and `exe versions: ffmpeg n9.0.1` with
 ffmpeg next to it, on an identical `PATH`. So dropping the muxer into `tools/` silently changes what
 a download produces — and retires the check below that says both of this application's readers open
-what yt-dlp writes today. Nothing here needs yt-dlp to have a muxer: the one thing that does is
-`FfmpegSubtitleMuxer`, which runs it by absolute path. `BundledTools` therefore searches two
-different directory lists, `UINDOSILL_FFMPEG_DIR` overrides the muxer's independently of
-`UINDOSILL_TOOLS_DIR`, and `BundledToolsTests.TheMuxerIsNotVendoredBesideYtDlp` fails if the two
-ever end up together.
+what yt-dlp writes today. The Windows Ogg/Opus decoder and `FfmpegSubtitleMuxer` share a lookup for
+`ffmpeg.exe`. They use its absolute path, looking in `UINDOSILL_FFMPEG_DIR` first when set, then in
+`native/win-x64/ffmpeg/` and `native/ffmpeg/` beside the application. The lookup is independent of
+`UINDOSILL_TOOLS_DIR` and `PATH`. `BundledToolsTests.TheMuxerIsNotVendoredBesideYtDlp` checks the
+separate directories.
 
 **yt-dlp is given the muxer anyway — by name, on the command line.** Keeping the binaries apart is
 not about withholding it; it is about the difference between a wiring decision and an accident of
@@ -198,9 +199,9 @@ file is written on that path.
 pwsh scripts/vendor-tools.ps1     # about 207 MB down, about 230 MB on disk
 ```
 
-**The three are independent.** A drop with ffmpeg and no yt-dlp adds transcripts to files and cannot
-open links; the reverse does the opposite. `BundledTools` asks about each separately rather than
-through one "the tools are present" flag, so a half-drop disables the half it affects and says so.
+FFmpeg provides Ogg/Opus decoding and desktop subtitle muxing independently of yt-dlp and Deno.
+On Windows, `AudioSources` identifies supported Ogg/Opus files by their contents. It uses Media
+Foundation when the executable is absent or the Ogg stream uses a different codec.
 
 **The pins, as of 2026-08-23; ffmpeg re-pinned 2026-09-06.**
 
@@ -272,22 +273,15 @@ layout, so `BundledTools.PrependToPath()` puts the tools directory at the front 
 a different yt-dlp already installed on the machine must not silently take over from the pinned one.
 
 **Audio is downloaded as m4a on purpose, and it is a measured choice.** YouTube's "best audio" is
-usually Opus in WebM, which `AudioSources.SupportedExtensions` does not list and which Media
-Foundation cannot decode on a stock Windows install — so a best-audio download would produce a file
-this application then refuses. The selector is
+usually Opus in WebM. WebM still uses Media Foundation, whose support for Opus depends on installed
+Windows decoders. The selector is
 `bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio`, which gets AAC where the site has it.
 
-**No ffmpeg is vendored, and that was checked rather than assumed.** Without ffmpeg on `PATH`,
-yt-dlp writes what it calls a DASH m4a and warns that *"Only some players support this container"*.
-Both of this application's readers were tested against one on 2026-08-23 — Media Foundation through
-`SystemAudioPlayer` and libmpv through `MpvMediaPlayer` — and **both open it and report the correct
-9:56 duration**. So the warning does not apply here, and roughly 100 MB of ffmpeg stays out of the
-installer. If a future container needs remuxing this is the decision to revisit.
-
-**That decision was revisited later on 2026-08-23 and half-reversed.** ffmpeg is vendored now — not
-for yt-dlp, whose DASH m4a still needs nothing, but because putting a transcript back inside a
-recording is a remux and there is no other way to do one. The paragraph above stands as the record
-of why it was not there: the reasoning was right and the requirement changed.
+**The first m4a test on 2026-08-23 ran without FFmpeg.** yt-dlp wrote a DASH m4a and warned that
+*"Only some players support this container"*. Media Foundation through `SystemAudioPlayer` and
+libmpv through `MpvMediaPlayer` both opened the file and reported the correct 9:56 duration.
+FFmpeg was added later that day to embed transcript subtitles. The bundled executable also decodes
+Ogg/Opus now.
 
 **What a download produces did change, and it was measured on the same video the same day.** Big
 Buck Bunny (Blender Foundation, CC-BY) — the 9:56 the paragraph above is about — downloaded twice

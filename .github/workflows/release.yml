@@ -311,10 +311,9 @@ jobs:
       # same backends as the default installer; the rest is dropped here and the result asserted,
       # because a size regression nobody measures is one nobody notices.
       #
-      # Since 2026-08-23 the same applies to yt-dlp, Deno, ffmpeg and libmpv: scripts/package-windows.ps1
-      # vendors them for the installer, so the CLI publish inherits them too. Nothing in the CLI can
-      # use any of them — links, video and muxing are all in the desktop application — so they are
-      # dropped rather than charged to every command-line download.
+      # scripts/package-windows.ps1 also vendors yt-dlp, Deno, FFmpeg and libmpv. Keep the pinned
+      # LGPL FFmpeg and its licence for Ogg Opus decoding. Drop the link import and player tools,
+      # which are used by the desktop application.
       #
       # And since 2026-08-24, the llm tree: the ask tier's llama-server drops are vendored for the
       # installer channels, the Ask panel is the only thing that starts that server, and no CLI verb
@@ -325,7 +324,7 @@ jobs:
         shell: pwsh
         run: |
           $native = 'packaging/cli-win-x64/native/win-x64'
-          foreach ($drop in 'cpu', 'vulkan', 'cuda', 'asr-cuda', 'tools', 'ffmpeg', 'mpv', 'llm') {
+          foreach ($drop in 'cpu', 'vulkan', 'cuda', 'asr-cuda', 'tools', 'mpv', 'llm') {
             if (Test-Path "$native/$drop") {
               Write-Host "dropping native/win-x64/$drop from the CLI zip"
               Remove-Item -LiteralPath "$native/$drop" -Recurse -Force
@@ -344,7 +343,7 @@ jobs:
           $size = (Get-Item 'packaging/releases/uindosill-cli-win-x64.zip').Length
           Write-Host "uindosill-cli-win-x64.zip: $([math]::Round($size / 1MB, 1)) MB"
           if ($size -gt 400MB) {
-            throw "The CLI zip is $([math]::Round($size / 1MB, 1)) MB. That is the CUDA drop coming along again."
+            throw "The CLI zip is $([math]::Round($size / 1MB, 1)) MB, above the 400 MB limit. Check for unintended native drops."
           }
 
       - name: Verify the extracted CLI zip
@@ -384,7 +383,32 @@ jobs:
           if ((Get-Content -Raw -LiteralPath $sentinel) -ne 'Keep this unrelated temporary file.') {
             throw 'Extracted CLI changed an unrelated temporary file.'
           }
-          Write-Host "Extracted CLI $reportedVersion passed the WAV/JSON/TXT smoke."
+
+          $ffmpegDir = Join-Path $extracted 'native/win-x64/ffmpeg'
+          foreach ($file in 'ffmpeg.exe', 'ffmpeg-LICENSE.txt') {
+            if (-not (Test-Path -LiteralPath (Join-Path $ffmpegDir $file) -PathType Leaf)) {
+              throw "The extracted CLI zip is missing native/win-x64/ffmpeg/$file."
+            }
+          }
+
+          # Encode the same one-second fixture with the shipped FFmpeg's native Opus encoder.
+          $ffmpeg = Join-Path $ffmpegDir 'ffmpeg.exe'
+          $opus = Join-Path $smoke 'clip-opus.opus'
+          & $ffmpeg -nostdin -v error -i (Join-Path $smoke 'clip.wav') `
+            -fflags +bitexact -flags:a +bitexact -c:a opus -strict experimental $opus
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the CLI smoke Ogg Opus file.' }
+
+          # Require tool discovery from the extracted ZIP even if the runner has FFmpeg installed.
+          $env:PATH = $null
+          $env:UINDOSILL_FFMPEG_DIR = $null
+          & $cli transcribe --fake --no-vad -f json --out $smoke $opus
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted CLI fake Ogg Opus transcription failed.' }
+          $transcript = Get-Content -Raw -LiteralPath (Join-Path $smoke 'clip-opus.json') | ConvertFrom-Json
+          if (@($transcript.segments).Count -eq 0 -or [math]::Abs($transcript.audioDurationSec - 1.0) -gt 0.01) {
+            throw "Extracted CLI failed to transcribe the one-second Ogg Opus fixture (decoded $($transcript.audioDurationSec) seconds)."
+          }
+
+          Write-Host "Extracted CLI $reportedVersion passed the WAV and Ogg Opus transcription smoke."
           Remove-Item -LiteralPath $smoke -Recurse -Force
 
       - name: Smoke-import the actual Python bundle and CUDA overlay

@@ -2198,6 +2198,8 @@ public class AskTabWindowTests
         window.DataContext = main;
         Assert.NotNull(chat.CopyToClipboard);
         window.Close();
+        Assert.NotNull(chat.CopyToClipboard);
+        Assert.Single(window.OwnedWindows).Close(TranscriptChoice.Discard);
         Dispatcher.UIThread.RunJobs();
         Assert.Null(chat.CopyToClipboard);
     }

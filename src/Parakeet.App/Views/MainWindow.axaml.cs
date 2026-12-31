@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
@@ -9,6 +10,7 @@ using Avalonia.Threading;
 using Parakeet.App.Services;
 using Parakeet.App.ViewModels;
 using Parakeet.Audio;
+using Parakeet.Core.Jobs;
 
 namespace Parakeet.App.Views;
 
@@ -36,6 +38,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _transport;
 
     private bool _shutdownRequested;
+    private bool _promptOpen;
+    private TranscribeViewModel? _queue;
     private bool _isClosed;
     private bool _seeking;
 
@@ -660,6 +664,8 @@ public partial class MainWindow : Window
 
         if (!_isClosed && DataContext is MainWindowViewModel viewModel)
         {
+            _queue = viewModel.Transcribe;
+            _queue.ConfirmDiscardAsync = ConfirmDiscardAsync;
             _watching = viewModel.Ask;
             _watching.PropertyChanged += OnAskChanged;
 
@@ -689,6 +695,12 @@ public partial class MainWindow : Window
 
     private void DetachViewModel()
     {
+        if (_queue?.ConfirmDiscardAsync == ConfirmDiscardAsync)
+        {
+            _queue.ConfirmDiscardAsync = null;
+        }
+
+        _queue = null;
         // Both halves, because a window whose data context is replaced must not keep answering
         // property changes — or copying frames — from the one it no longer shows.
         if (_watching is not null)
@@ -1004,6 +1016,11 @@ public partial class MainWindow : Window
     {
         base.OnOpened(e);
 
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            desktop.ShutdownRequested += OnShutdownRequested;
+        }
+
         // Apply native decoration only after the window handle exists.
         if (TryGetPlatformHandle() is { } handle)
         {
@@ -1029,19 +1046,107 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            desktop.ShutdownRequested -= OnShutdownRequested;
+        }
+
         _isClosed = true;
         _transport.Stop();
         DetachViewModel();
         base.OnClosed(e);
     }
 
-    /// <summary>
-    /// The first close request is turned into a shutdown: stop the batch, unload the model, release
-    /// the native backend, and only then close. Without this the process reached its native static
-    /// teardown with a CUDA backend still resident and aborted with <c>0xC0000409</c> — the app
-    /// "crashed on exit" after a good run (gotcha 19). A second request while that is under way
-    /// closes at once; the person asking twice has decided.
-    /// </summary>
+    private void CommitSpeakerEdit()
+    {
+        // Alt+F4 and a pending update can bypass the name editor's LostFocus binding.
+        if (FocusManager?.GetFocusedElement() is TextBox { DataContext: SpeakerViewModel speaker } editor)
+        {
+            speaker.Name = editor.Text ?? string.Empty;
+        }
+    }
+
+    // On Windows a Closing handler alone cannot veto the end of the OS session. Cancel
+    // synchronously at the lifetime level and let the normal close flow ask on the UI thread.
+    internal void OnShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
+    {
+        if (e.Cancel || _shutdownRequested)
+        {
+            return;
+        }
+
+        CommitSpeakerEdit();
+        if (_queue?.Jobs.Any(row => row.HasUnexportedTranscript) == true)
+        {
+            e.Cancel = true;
+            if (!_promptOpen)
+            {
+                Dispatcher.UIThread.Post(Close);
+            }
+        }
+    }
+
+    private async Task<bool> ConfirmDiscardAsync(TranscriptAction action)
+    {
+        // Never join another decision. In particular, shutdown awaits the updater, which
+        // might itself be trying to ask for permission to restart.
+        if (_promptOpen || _shutdownRequested || DataContext is not MainWindowViewModel main)
+        {
+            return false;
+        }
+
+        CommitSpeakerEdit();
+        var queue = main.Transcribe;
+        IEnumerable<JobViewModel> AtRisk() => queue.Jobs.Where(row => row.HasUnexportedTranscript
+            && (action != TranscriptAction.Retry || row.State != JobState.Completed));
+
+        _promptOpen = true;
+        try
+        {
+            while (true)
+            {
+                var rows = AtRisk().ToList();
+                if (rows.Count == 0)
+                {
+                    return true;
+                }
+
+                var snapshot = rows.ToDictionary(row => row,
+                    row => (row.Document, Names: row.Speakers.Select(s => s.Name).ToArray()));
+                var prompt = new UnexportedTranscriptsWindow();
+                var choice = await prompt.AskAsync(this, action, rows.Count, rows[0].DisplayName).ConfigureAwait(true);
+                if (_isClosed || !ReferenceEquals(DataContext, main))
+                {
+                    return false;
+                }
+
+                if (choice == TranscriptChoice.Export && AtRisk().FirstOrDefault() is { } first)
+                {
+                    queue.SelectedJob = first;
+                    main.SelectedTab = 2;
+                }
+
+                if (choice != TranscriptChoice.Discard)
+                {
+                    return false;
+                }
+
+                // A batch can finish more recordings or replace a previous run under the
+                // modal dialog. Consent covers only the results the user was warned about.
+                if (AtRisk().All(row => snapshot.TryGetValue(row, out var old)
+                    && ReferenceEquals(row.Document, old.Document)
+                    && row.Speakers.Select(s => s.Name).SequenceEqual(old.Names)))
+                {
+                    return true;
+                }
+            }
+        }
+        finally
+        {
+            _promptOpen = false;
+        }
+    }
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
@@ -1051,19 +1156,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        _shutdownRequested = true;
-        viewModel.Updates.CancelForClose();
         e.Cancel = true;
         _ = ShutdownThenCloseAsync(viewModel);
     }
 
     private async Task ShutdownThenCloseAsync(MainWindowViewModel viewModel)
     {
-        // Off the Closing call stack first. With nothing running and a fake engine everything below
-        // completes synchronously, and closing a window from inside its own Closing handler is a
-        // re-entrancy nobody should have to reason about.
-        await Task.Yield();
+        if (!await ConfirmDiscardAsync(TranscriptAction.Close).ConfigureAwait(true))
+        {
+            return;
+        }
 
+        // Only now may a second close force exit. Cancel the batch before yielding so a
+        // new result cannot land between the last check and the start of shutdown.
+        _shutdownRequested = true;
         try
         {
             await viewModel.ShutdownAsync().ConfigureAwait(true);
@@ -1074,7 +1180,12 @@ public partial class MainWindow : Window
         {
         }
 
-        Close();
+        // Leave the original Closing call stack even when shutdown was synchronous.
+        await Task.Yield();
+        if (!_isClosed)
+        {
+            Close();
+        }
     }
 
     private void OnDragOver(object? sender, DragEventArgs e) =>

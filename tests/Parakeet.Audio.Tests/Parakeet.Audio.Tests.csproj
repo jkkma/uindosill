@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Parakeet.Audio/Parakeet.Audio.csproj" />
+    <None Update="Fixtures/*.opus" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
