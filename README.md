@@ -43,10 +43,10 @@ they do not establish that it is correct. Model quality and its measured limits 
 
 ### Find text in a transcript
 
-In a source build, open a transcript in **Ask**. Press **Ctrl+F** to focus the search box and select
-its current query. **F3** and **Shift+F3** go to the next and previous match. **Enter** and
-**Shift+Enter** do the same in the search box and keep focus there. Use the clear button or press
-**Escape** while the search box has focus to clear the query.
+Open a transcript in **Ask**. Press **Ctrl+F** to focus the search box and select its current query.
+**F3** and **Shift+F3** go to the next and previous match. **Enter** and **Shift+Enter** do the same
+in the search box and keep focus there. Use the clear button or press **Escape** while the search box
+has focus to clear the query.
 
 Each matching line counts once. Moving through matches scrolls to and highlights the current line
 while the recording plays on or stays paused. Activate a match to jump to its timestamp.
@@ -77,8 +77,8 @@ you remove them individually after upgrading.
    requires a Hugging Face account, an accepted user agreement and a token.
 3. Add a recording, choose the outputs you need, and start transcription.
 
-In a source build, Uindosill asks before closing, clearing the queue, replacing a transcript with
-a new run, or restarting for an update when you have unexported results or speaker name changes.
+Uindosill asks before closing, clearing the queue, replacing a transcript with a new run, or
+restarting for an update when you have unexported results or speaker name changes.
 Choose **Go to Export** to keep the app open and select the first affected recording. Export each
 recording with a format that includes transcript text, such as TXT, SRT or JSON. Choose a format
 that works for each available version, including translations and tidied copies. RTTM contains

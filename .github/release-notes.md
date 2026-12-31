@@ -1,4 +1,30 @@
-## Uindosill 1.1.0
+## What's new in 1.1.1
+
+- Get a warning when a recording is cut short or damaged. Uindosill keeps the transcript of the part
+  it could read, and the command line returns exit code 3.
+- Transcribe Ogg recordings with Opus audio (`.ogg`, `.oga`, `.opus`) in the desktop app and the
+  command-line tool.
+- Confirm before closing, clearing the queue, running a recording again or restarting for an update
+  would discard unexported transcripts or speaker names. Cancelling a new run keeps the previous
+  completed transcript.
+- Number speakers in the order they first appear, and mark speech without a reliable speaker as
+  **Unknown speaker** in the transcript, text, Markdown and subtitles.
+- Let Nemotron recheck some long recordings that fill all eight speaker slots. It can separate more
+  voices, but may still split or merge them. Set the speaker count to eight or fewer to skip this.
+- Cancel a link download, and paste the same link again without downloading or queuing it twice.
+- Replay a recording reliably after it reaches the end.
+- Check Ask citations and summary claims more strictly against the transcript.
+- Keep every word in subtitle cues, and keep the original text and word timings in the English version
+  of a transcript already identified as English.
+- On the command line, refuse outputs that would overwrite each other or an input file, and refuse a
+  `--max-segment` value outside the supported range instead of adjusting it silently.
+- Recover or repeat an uninstall that was interrupted.
+
+Transcription accuracy, speaker accuracy and GPU speed were not measured again for this release.
+
+---
+
+## Uindosill 1.1
 
 Local speech-to-text for 64-bit Windows, with audio and video playback beside the transcript.
 
@@ -31,7 +57,7 @@ The Windows installers are for x64 PCs.
 
 ## Upgrading and downloading Cohere Transcribe 2
 
-**v1.0.3** already uses Inno Setup. Update from the **Updates** tab or run the new installer for
+**v1.0.3 and later** already use Inno Setup. Update from the **Updates** tab or run the new installer for
 your existing standard or CUDA flavour.
 
 An update needs room on the installation drive for a second unpacked copy of the application plus
